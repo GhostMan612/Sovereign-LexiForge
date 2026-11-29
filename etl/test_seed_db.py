@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Assertions for the compact seed lexicon produced by build_seed_db.py."""
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from build_seed_db import SEED_WORDS, build
+
+SCHEMA = Path(__file__).with_name("schema.sql")
+
+
+@pytest.fixture(scope="module")
+def db(tmp_path_factory):
+    path = tmp_path_factory.mktemp("lexicon") / "lexicon.db"
+    build(SCHEMA, path)
+    connection = sqlite3.connect(path)
+    yield connection
+    connection.close()
+
+
+def test_seed_contains_compact_word_set(db):
+    count = db.execute("SELECT COUNT(*) FROM words").fetchone()[0]
+    assert 50 <= count == len(SEED_WORDS)
+    assert db.execute("SELECT COUNT(*) FROM senses").fetchone()[0] >= count
+    assert db.execute("SELECT COUNT(*) FROM phonetics").fetchone()[0] == count
+
+
+def test_dossier_fields_are_real(db):
+    row = db.execute(
+        "SELECT lemma, ipa, syllable_text, syllable_count, stress_pattern, etymology_summary "
+        "FROM words WHERE lemma_lower = 'melancholy'"
+    ).fetchone()
+    assert row[0] == "melancholy"
+    assert row[1] and row[2] == "mel·an·chol·y"
+    assert row[3] == 4
+    assert row[4] == "1020"
+    assert "black bile" in row[5]
+    senses = db.execute(
+        "SELECT definition FROM senses WHERE word_id = (SELECT id FROM words WHERE lemma_lower = 'melancholy')"
+    ).fetchall()
+    assert len(senses) >= 2
+
+
+def test_tail_rhymes_match_across_words(db):
+    rows = db.execute(
+        """SELECT w.lemma FROM phonetics p JOIN words w ON w.id = p.word_id
+           WHERE p.rhyme_key_tail = (
+               SELECT p2.rhyme_key_tail FROM phonetics p2 JOIN words w2 ON w2.id = p2.word_id
+               WHERE w2.lemma_lower = 'folly' LIMIT 1
+           ) AND w.lemma_lower != 'folly'"""
+    ).fetchall()
+    assert {r[0] for r in rows} == {"melancholy"}
+
+
+def test_ontology_edges_are_resolved(db):
+    syn = db.execute(
+        """SELECT w.lemma FROM ontology_edges o JOIN words w ON w.id = o.dst_word_id
+           JOIN words src ON src.id = o.src_word_id
+           WHERE src.lemma_lower = 'melancholy' AND o.rel_type = 'SYN'"""
+    ).fetchall()
+    assert {"sorrow", "sadness"} <= {row[0] for row in syn}
+    ant = db.execute(
+        """SELECT w.lemma FROM ontology_edges o JOIN words w ON w.id = o.dst_word_id
+           JOIN words src ON src.id = o.src_word_id
+           WHERE src.lemma_lower = 'joy' AND o.rel_type = 'ANT'"""
+    ).fetchall()
+    assert "sorrow" in {row[0] for row in ant}
+
+
+def test_morphemes_and_doublets(db):
+    morphs = db.execute(
+        """SELECT m.form, m.meaning FROM word_morphemes wm
+           JOIN morphemes m ON m.id = wm.morpheme_id
+           JOIN words w ON w.id = wm.word_id
+           WHERE w.lemma_lower = 'melancholy' ORDER BY wm.position"""
+    ).fetchall()
+    assert morphs[0][0] == "melan-" and morphs[0][1] == "black"
+    doubles = db.execute(
+        """SELECT a.lemma, b.lemma FROM doublet_pairs d
+           JOIN words a ON a.id = d.word_id_a JOIN words b ON b.id = d.word_id_b"""
+    ).fetchall()
+    pairs = {frozenset(pair) for pair in doubles}
+    assert frozenset({"fragile", "frail"}) in pairs
+    assert frozenset({"guard", "ward"}) in pairs
+
+
+def test_recursive_pie_lineage(db):
+    nodes = db.execute(
+        """WITH RECURSIVE lineage(id, depth) AS (
+               SELECT e.parent_id, 1 FROM etymology_edges e
+               JOIN etymology_nodes n ON n.id = e.child_id
+               WHERE n.word_id = (SELECT id FROM words WHERE lemma_lower = 'heart')
+               UNION ALL
+               SELECT e.parent_id, lineage.depth + 1 FROM etymology_edges e
+               JOIN lineage ON e.child_id = lineage.id WHERE lineage.depth < 10
+           ) SELECT n.lang_code, n.lemma FROM lineage
+           JOIN etymology_nodes n ON n.id = lineage.id ORDER BY lineage.depth"""
+    ).fetchall()
+    assert [node[0] for node in nodes] == ["ang", "gem-pro", "ine-pro"]
+    assert nodes[-1][1] == "*ḱḗr"
+    assert db.execute("SELECT COUNT(*) FROM pie_roots").fetchone()[0] >= 10
+
+
+def test_downward_root_cousins(db):
+    """PIE *ḱḗr -> Proto-Germanic/Old French -> modern 'heart' and 'cordial'."""
+    node_id = db.execute(
+        "SELECT id FROM etymology_nodes WHERE lemma = '*ḱḗr'"
+    ).fetchone()[0]
+    cousins = db.execute(
+        """WITH RECURSIVE descendants(node_id, depth) AS (
+               SELECT ?, 0 UNION ALL
+               SELECT e.child_id, d.depth + 1 FROM etymology_edges e
+               JOIN descendants d ON e.parent_id = d.node_id WHERE d.depth < 10
+           ) SELECT n.lemma FROM descendants d JOIN etymology_nodes n ON n.id = d.node_id
+           WHERE d.depth > 0 AND n.word_id IS NOT NULL ORDER BY n.lemma""",
+        (node_id,),
+    ).fetchall()
+    assert {row[0] for row in cousins} == {"cordial", "heart"}
+
+
+def test_fts_reverse_search(db):
+    hits = db.execute(
+        "SELECT lemma FROM lexicon_fts WHERE lexicon_fts MATCH 'earth' LIMIT 5"
+    ).fetchall()
+    assert any(row[0] == "earth" for row in hits)

@@ -1,0 +1,49 @@
+# Android / Gradle
+android/.gradle/
+android/local.properties
+android/**/build/
+android/.idea/
+*.iml
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Large Binary Databases & Models (keep out of git; ship via release assets or first-run download)
+*.db
+*.db-wal
+*.db-shm
+# Exception: the compact offline seed ships with the app; full DBs stay out of git.
+!android/app/src/main/assets/lexicon.db
+*.gguf
+*.onnx
+*.jsonl
+*.jsonl.gz
+
+# Generic build / IDE (not just android/)
+build/
+.gradle/
+.idea/
+local.properties
+
+# OS junk
+Thumbs.db
+.DS_Store
+desktop.ini
+
+# Python
+.venv/
+venv/
+env/
+__pycache__/
+*.pyc
+.env
+etl/raw/
+
+# Signing extras & logs
+keystore.properties
+*.p12
+*.pem
+*.key
+*.log
+*.tmp

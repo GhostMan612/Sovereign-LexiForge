@@ -1,0 +1,67 @@
+{
+  "project": "Sovereign LexiForge",
+  "target_dir": "android/app/src/main/res/raw/",
+  "sfx_spec": {
+    "format": "ogg",
+    "channels": 1,
+    "sample_rate": 44100,
+    "peak_dbfs": -3.0
+  },
+  "bgm_spec": {
+    "format": "ogg",
+    "channels": 2,
+    "sample_rate": 44100,
+    "lufs": -16.0,
+    "seamless_loop": true
+  },
+  "cues": [
+    {
+      "id": "sfx_word_open",
+      "category": "sfx",
+      "duration_ms": 120,
+      "description": "Crisp tactile parchment-and-ink snap when opening a Word Dossier"
+    },
+    {
+      "id": "sfx_node_bloom",
+      "category": "sfx",
+      "duration_ms": 350,
+      "description": "Warm crystalline harmonic chime when an etymology root blooms cousin words"
+    },
+    {
+      "id": "sfx_pin_snap",
+      "category": "sfx",
+      "duration_ms": 90,
+      "description": "Magnetic mechanical click when pinning or linking Mind Map nodes"
+    },
+    {
+      "id": "sfx_syllable_tick",
+      "category": "sfx",
+      "duration_ms": 60,
+      "description": "Soft muted warm woodblock pulse synced to stressed syllables in Sound-It-Out mode"
+    },
+    {
+      "id": "sfx_voice_wake",
+      "category": "sfx",
+      "duration_ms": 220,
+      "description": "Rising resonant sub-bass and glass harmonic when Voice Orb activates"
+    },
+    {
+      "id": "sfx_voice_done",
+      "category": "sfx",
+      "duration_ms": 180,
+      "description": "Gentle resolving warm harmonic settle when AI finishes speaking"
+    },
+    {
+      "id": "bgm_title_ambient",
+      "category": "bgm",
+      "duration_ms": 60000,
+      "description": "Dark warm ambient Rhodes, muted cello drone, and subtle vinyl warmth for title/menu"
+    },
+    {
+      "id": "bgm_studio_lofi",
+      "category": "bgm",
+      "duration_ms": 90000,
+      "description": "Minimal atmospheric lo-fi writing pulse for Poem/Song Mind Map Studio"
+    }
+  ]
+}

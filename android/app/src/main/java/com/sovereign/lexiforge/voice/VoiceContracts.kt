@@ -1,0 +1,23 @@
+package com.sovereign.lexiforge.voice
+
+import kotlinx.coroutines.flow.StateFlow
+
+enum class SpeakMode { NORMAL, SOUND_IT_OUT, CADENCE }
+
+interface VoiceInputEngine {
+    val isListening: StateFlow<Boolean>
+    val partialTranscript: StateFlow<String>
+    fun startListening(onFinalResult: (String) -> Unit, onError: (String) -> Unit)
+    fun stopListening()
+    fun release() = Unit
+}
+
+interface VoiceOutputEngine {
+    val activeSyllableIndex: StateFlow<Int>
+    val isSpeaking: StateFlow<Boolean>
+    fun speakNormal(text: String)
+    fun soundItOut(syllables: List<String>)
+    fun speakCadence(lines: String)
+    fun stop()
+    fun release() = Unit
+}

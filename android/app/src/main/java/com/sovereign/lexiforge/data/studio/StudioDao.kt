@@ -1,0 +1,54 @@
+package com.sovereign.lexiforge.data.studio
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Upsert
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface StudioDao {
+    @Query("SELECT * FROM mind_maps ORDER BY updatedAt DESC")
+    fun observeMaps(): Flow<List<MindMapEntity>>
+
+    @Query("SELECT * FROM mind_maps WHERE id = :mapId")
+    suspend fun getMap(mapId: Long): MindMapEntity?
+
+    // Upsert (not REPLACE) so re-saving a map never cascades away its nodes, edges and lyrics.
+    @Upsert
+    suspend fun upsertMap(map: MindMapEntity)
+
+    @Query("SELECT * FROM map_nodes WHERE mapId = :mapId AND nodeType = 'seed' ORDER BY id ASC LIMIT 1")
+    suspend fun getSeedNode(mapId: Long): MapNodeEntity?
+
+    @Query("SELECT * FROM map_nodes WHERE mapId = :mapId")
+    fun observeNodes(mapId: Long): Flow<List<MapNodeEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertNode(node: MapNodeEntity): Long
+
+    @Query("SELECT * FROM map_edges WHERE mapId = :mapId")
+    fun observeEdges(mapId: Long): Flow<List<MapEdgeEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEdge(edge: MapEdgeEntity): Long
+
+    @Query("SELECT * FROM lyric_lines WHERE mapId = :mapId ORDER BY lineOrder ASC")
+    fun observeLyrics(mapId: Long): Flow<List<LyricLineEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLyricLine(line: LyricLineEntity): Long
+
+    @Query("DELETE FROM lyric_lines WHERE mapId = :mapId")
+    suspend fun clearLyrics(mapId: Long)
+
+    @Query("UPDATE map_nodes SET x = :x, y = :y WHERE id = :nodeId")
+    suspend fun updateNodePosition(nodeId: Long, x: Float, y: Float)
+
+    @Query("DELETE FROM map_edges WHERE srcNodeId = :nodeId OR dstNodeId = :nodeId")
+    suspend fun deleteEdgesForNode(nodeId: Long)
+
+    @Query("DELETE FROM map_nodes WHERE id = :nodeId")
+    suspend fun deleteNode(nodeId: Long)
+}

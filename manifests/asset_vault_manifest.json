@@ -1,0 +1,86 @@
+{
+  "project": "Sovereign LexiForge",
+  "package_id": "com.sovereign.lexiforge",
+  "palette": {
+    "obsidian_bg": "#0B0D12",
+    "slate_surface": "#151923",
+    "hairline_border": "#2A3142",
+    "living_gold": "#F2C14E",
+    "rhyme_cyan": "#38BDF8",
+    "slant_violet": "#A855F7",
+    "ontology_emerald": "#34D399",
+    "doublet_coral": "#FB7185"
+  },
+  "assets": [
+    {
+      "id": "ic_launcher_foreground",
+      "type": "vector_drawable",
+      "size_dp": 108,
+      "dest": "android/app/src/main/res/drawable/ic_launcher_foreground.xml",
+      "prompt": "Minimalist luxury gold quill intertwined with a geometric root tree and compass star, obsidian dark aesthetic, clean vector strokes"
+    },
+    {
+      "id": "ic_launcher_background",
+      "type": "vector_drawable",
+      "size_dp": 108,
+      "dest": "android/app/src/main/res/drawable/ic_launcher_background.xml",
+      "prompt": "Deep obsidian radial vignette #0B0D12 to #151923 with subtle gold filigree corner rings"
+    },
+    {
+      "id": "emblem_lexiforge_crest",
+      "type": "svg",
+      "size_dp": 192,
+      "dest": "android/app/src/main/res/drawable/emblem_lexiforge_crest.xml",
+      "prompt": "Ornate modern alchemical lexicon crest in living gold #F2C14E on transparent background"
+    },
+    {
+      "id": "crest_pie",
+      "type": "svg",
+      "size_dp": 24,
+      "dest": "android/app/src/main/res/drawable/crest_pie.xml",
+      "prompt": "Minimalist solar starburst icon in gold, Proto-Indo-European root badge"
+    },
+    {
+      "id": "crest_greek",
+      "type": "svg",
+      "size_dp": 24,
+      "dest": "android/app/src/main/res/drawable/crest_greek.xml",
+      "prompt": "Minimalist Ancient Greek Ionic scroll badge icon"
+    },
+    {
+      "id": "crest_latin",
+      "type": "svg",
+      "size_dp": 24,
+      "dest": "android/app/src/main/res/drawable/crest_latin.xml",
+      "prompt": "Minimalist Roman laurel glyph badge icon"
+    },
+    {
+      "id": "crest_old_french",
+      "type": "svg",
+      "size_dp": 24,
+      "dest": "android/app/src/main/res/drawable/crest_old_french.xml",
+      "prompt": "Minimalist stylized fleur badge icon"
+    },
+    {
+      "id": "crest_old_english",
+      "type": "svg",
+      "size_dp": 24,
+      "dest": "android/app/src/main/res/drawable/crest_old_english.xml",
+      "prompt": "Minimalist insular knotwork badge icon"
+    },
+    {
+      "id": "crest_old_norse",
+      "type": "svg",
+      "size_dp": 24,
+      "dest": "android/app/src/main/res/drawable/crest_old_norse.xml",
+      "prompt": "Minimalist Nordic bindrune badge icon"
+    },
+    {
+      "id": "bg_parchment_grain",
+      "type": "png_tile",
+      "size_px": 256,
+      "dest": "android/app/src/main/res/drawable/bg_parchment_grain.png",
+      "prompt": "Seamless subtle fine dark obsidian paper grain texture, 5 percent contrast"
+    }
+  ]
+}
