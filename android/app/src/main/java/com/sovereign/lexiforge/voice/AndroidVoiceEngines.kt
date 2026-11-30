@@ -92,6 +92,7 @@ class AndroidVoiceOutputEngine(
 
     private val pending = ArrayDeque<() -> Unit>()
     private var ttsReady = false
+    private var soundItOutRate = 0.58f
     private lateinit var tts: TextToSpeech
 
     init {
@@ -158,7 +159,7 @@ class AndroidVoiceOutputEngine(
     override fun soundItOut(syllables: List<String>) = enqueue {
         if (syllables.isEmpty()) return@enqueue
         audioManager.requestAudioFocus(focusRequest)
-        tts.setSpeechRate(0.58f)
+        tts.setSpeechRate(soundItOutRate)
         syllables.forEachIndexed { index, syllable ->
             val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
             tts.speak(syllable, mode, null, "syl_$index")
@@ -176,6 +177,10 @@ class AndroidVoiceOutputEngine(
             tts.playSilentUtterance(240L, TextToSpeech.QUEUE_ADD, "cpause_$index")
         }
         tts.playSilentUtterance(50L, TextToSpeech.QUEUE_ADD, "end_seq")
+    }
+
+    override fun setSoundItOutRate(rate: Float) {
+        soundItOutRate = rate.coerceIn(0.45f, 0.80f)
     }
 
     override fun stop() {

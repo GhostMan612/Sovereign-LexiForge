@@ -31,7 +31,7 @@ class LexiconDownloadManager(
     }
 
     /** Downloads, decompresses and atomically swaps in lexicon.db. Never leaves a partial DB behind. */
-    suspend fun downloadFullLexicon(): Result<File> = withContext(Dispatchers.IO) {
+    suspend fun downloadFullLexicon(onProgress: (Float) -> Unit = {}): Result<File> = withContext(Dispatchers.IO) {
         val target = File(context.filesDir, "lexicon.db")
         val temporary = File(context.filesDir, "lexicon.db.download")
         runCatching {
@@ -39,9 +39,23 @@ class LexiconDownloadManager(
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) error("Lexicon download failed: HTTP ${response.code}")
                 val body = response.body ?: error("Lexicon download returned an empty body")
+                val expected = body.contentLength().takeIf { it > 0 } ?: -1L
+                val buffer = ByteArray(64 * 1024)
+                var copied = 0L
                 GZIPInputStream(body.byteStream()).use { gzip ->
-                    temporary.outputStream().use { output -> gzip.copyTo(output) }
+                    temporary.outputStream().use { output ->
+                        while (true) {
+                            val read = gzip.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            copied += read
+                            if (expected > 0) {
+                                onProgress((copied.toFloat() / expected.toFloat()).coerceIn(0f, 1f))
+                            }
+                        }
+                    }
                 }
+                onProgress(1f)
             }
             replaceAtomically(temporary, target)
             target

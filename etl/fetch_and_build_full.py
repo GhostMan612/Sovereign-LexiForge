@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""
+One-command full offline lexicon pipeline.
+
+Downloads the latest open corpora into etl/raw/ (gitignored), compiles the full
+lexicon.db with build_lexicon.py, gzips it for release, runs the verification
+harness on five probe words, and prints size/row counts.
+"""
+import argparse
+import gzip
+import shutil
+import sqlite3
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+RAW = HERE / "raw"
+DB = HERE / "lexicon.db"
+GZ = HERE / "lexicon.db.gz"
+
+SOURCES = {
+    "kaikki.org-dictionary-English.jsonl.gz":
+        "https://kaikki.org/dictionary/English/kaikki.org-dictionary-English.jsonl.gz",
+    "cmudict.dict":
+        "https://raw.githubusercontent.com/cmusphinx/cmudict/master/cmudict.dict",
+}
+PROBE_WORDS = ["vigilant", "melancholy", "petrichor", "cordial", "nostalgia"]
+
+
+def download(name: str, url: str) -> Path:
+    target = RAW / name
+    if target.exists() and target.stat().st_size > 0:
+        print(f"reusing {target.name} ({target.stat().st_size / 1e6:.1f} MB)")
+        return target
+    print(f"downloading {name} from {url} ...", flush=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with urllib.request.urlopen(url, timeout=120) as response, target.open("wb") as out:
+        total = int(response.headers.get("Content-Length") or 0)
+        done = 0
+        while True:
+            chunk = response.read(1024 * 1024)
+            if not chunk:
+                break
+            out.write(chunk)
+            done += len(chunk)
+            if total:
+                print(f"\r  {done / total * 100:5.1f}% ({done / 1e6:.0f}/{total / 1e6:.0f} MB)", end="", flush=True)
+    print()
+    return target
+
+
+def gzip_db() -> None:
+    print(f"gzipping {DB.name} ...", flush=True)
+    with DB.open("rb") as source, gzip.open(GZ, "wb", compresslevel=6) as target:
+        shutil.copyfileobj(source, target, length=1024 * 1024)
+
+
+def report() -> None:
+    conn = sqlite3.connect(DB)
+    print("\nDatabase summary:")
+    print(f"  path: {DB}")
+    print(f"  size: {DB.stat().st_size / 1e6:.1f} MB (gzipped {GZ.stat().st_size / 1e6:.1f} MB)")
+    for table in ("words", "senses", "phonetics", "ontology_edges", "etymology_nodes",
+                  "etymology_edges", "morphemes", "doublet_pairs", "lexicon_fts"):
+        try:
+            count = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            print(f"  {table:18s} {count:>9,}")
+        except sqlite3.Error as error:
+            print(f"  {table:18s} ERROR: {error}")
+    for key, value in conn.execute("SELECT key, value FROM db_meta"):
+        print(f"  meta.{key:14s} {value}")
+    conn.close()
+
+    for word in PROBE_WORDS:
+        print(f"\nverifying '{word}':", flush=True)
+        result = subprocess.run(
+            [sys.executable, str(HERE / "test_queries.py"), "--db", str(DB), "--word", word],
+            cwd=HERE, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        print(result.stdout.strip() or "(no output)")
+        if result.returncode:
+            print(result.stderr.strip(), file=sys.stderr)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Fetch corpora and build the full lexicon.db")
+    parser.add_argument("--skip-download", action="store_true")
+    parser.add_argument("--skip-oewn", action="store_true")
+    args = parser.parse_args()
+
+    RAW.mkdir(parents=True, exist_ok=True)
+    if not args.skip_download:
+        kaikki = download("kaikki.org-dictionary-English.jsonl.gz", SOURCES["kaikki.org-dictionary-English.jsonl.gz"])
+        cmu = download("cmudict.dict", SOURCES["cmudict.dict"])
+        if not args.skip_oewn:
+            print("installing/updating Open English WordNet (oewn:2024) ...", flush=True)
+            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", str(HERE / "requirements.txt")], check=True)
+            subprocess.run([sys.executable, "-m", "wn", "download", "oewn:2024"], check=False)
+    else:
+        kaikki = RAW / "kaikki.org-dictionary-English.jsonl.gz"
+        cmu = RAW / "cmudict.dict"
+
+    print("compiling full lexicon.db ...", flush=True)
+    command = [
+        sys.executable, str(HERE / "build_lexicon.py"),
+        "--kaikki", str(kaikki),
+        "--cmudict", str(cmu),
+        "--schema", str(HERE / "schema.sql"),
+        "--out", str(DB),
+    ]
+    if args.skip_oewn:
+        command.append("--skip-oewn")
+    subprocess.run(command, cwd=HERE, check=True)
+    gzip_db()
+    report()
+
+
+if __name__ == "__main__":
+    main()

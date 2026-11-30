@@ -1,12 +1,15 @@
 package com.sovereign.lexiforge
 
 import android.app.Application
+import com.sovereign.lexiforge.ai.AiConfig
 import com.sovereign.lexiforge.ai.AiOrchestrator
+import com.sovereign.lexiforge.ai.AiSettings
 import com.sovereign.lexiforge.ai.FastPathRouter
-import com.sovereign.lexiforge.ai.NavigationEvent
 import com.sovereign.lexiforge.ai.LexiconToolRegistry
+import com.sovereign.lexiforge.ai.NavigationEvent
 import com.sovereign.lexiforge.ai.OpenAiCompatibleLlmProvider
 import com.sovereign.lexiforge.ai.StubOfflineLlmProvider
+import com.sovereign.lexiforge.data.lexicon.LexiconDownloadManager
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.studio.StudioDatabase
 import com.sovereign.lexiforge.voice.AndroidVoiceInputEngine
@@ -23,6 +26,12 @@ class LexiForgeApp : Application() {
     lateinit var voiceOutput: AndroidVoiceOutputEngine
     lateinit var soundscape: SoundscapeManager
     lateinit var orchestrator: AiOrchestrator
+    lateinit var lexiconDownloadManager: LexiconDownloadManager
+
+    val settings: AiSettings by lazy { AiSettings(this) }
+
+    private lateinit var fastPath: FastPathRouter
+    private lateinit var tools: LexiconToolRegistry
 
     private val _navigationEvents = MutableSharedFlow<NavigationEvent>(extraBufferCapacity = 8)
     val navigationEvents: SharedFlow<NavigationEvent> = _navigationEvents.asSharedFlow()
@@ -34,9 +43,10 @@ class LexiForgeApp : Application() {
         soundscape = SoundscapeManager(this)
         voiceInput = AndroidVoiceInputEngine(this)
         voiceOutput = AndroidVoiceOutputEngine(this, soundscape)
+        lexiconDownloadManager = LexiconDownloadManager(this)
 
-        val fastPath = FastPathRouter(lexiconRepo, voiceOutput)
-        val tools = LexiconToolRegistry(
+        fastPath = FastPathRouter(lexiconRepo, voiceOutput)
+        tools = LexiconToolRegistry(
             lexicon = lexiconRepo,
             studioDao = studioDb.studioDao(),
             voiceOutput = voiceOutput,
@@ -44,10 +54,19 @@ class LexiForgeApp : Application() {
                 _navigationEvents.tryEmit(NavigationEvent(word, target))
             },
         )
-        val llmProvider = if (BuildConfig.BOOST_MODE_ENABLED) {
+
+        val config = settings.load()
+        voiceOutput.setSoundItOutRate(config.soundItOutRate)
+        configureAi(config)
+    }
+
+    /** Rebuilds the LLM provider live from persisted settings, no rebuild required. */
+    fun configureAi(config: AiConfig) {
+        val provider = if (config.boostEnabled) {
             OpenAiCompatibleLlmProvider(
-                baseUrl = BuildConfig.BOOST_BASE_URL,
-                model = BuildConfig.BOOST_MODEL,
+                baseUrl = config.baseUrl.ifBlank { BuildConfig.BOOST_BASE_URL },
+                model = config.model.ifBlank { BuildConfig.BOOST_MODEL },
+                apiKey = config.apiKey,
             )
         } else {
             StubOfflineLlmProvider()
@@ -55,7 +74,7 @@ class LexiForgeApp : Application() {
         orchestrator = AiOrchestrator(
             fastPathRouter = fastPath,
             toolRegistry = tools,
-            llmProvider = llmProvider,
+            llmProvider = provider,
         )
     }
 

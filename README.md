@@ -95,7 +95,15 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-### 7. Interaction notes
+### 7. Full offline lexicon (150k+ words)
+```bash
+cd etl
+python fetch_and_build_full.py            # downloads Kaikki + CMUdict + OEWN, builds lexicon.db + .gz
+python push_lexicon.py --serial ZT4222BMWN # sideloads into the app's filesDir via run-as
+```
+`push_lexicon.py` stops the app, pushes `etl/lexicon.db` into `files/lexicon.db`, relaunches, and verifies. Corpora land in `etl/raw/` (gitignored). The in-app **Settings** sheet (gear icon in the top chrome) shows `db_meta` and can download/upgrade the full DB from a GitHub Release via `LexiconDownloadManager`, plus configure Boost Mode (base URL, model, optional API key) and Sound-It-Out speed without rebuilding.
+
+### 8. Interaction notes
 - **Etymology Root Map**: tap an ancestor to bloom/collapse its modern English descendants (downward CTE from any PIE/root node); tap a modern word to open its Dossier; long-press any node to pin it to the Mind Map. Sound cues and haptics are emitted for each action.
 - **Mind Map Studio**: drag nodes to persist new `(x, y)` in `studio.db`, long-press for a grounded quick-spawn sheet (`+ Rhymes`, `+ Synonyms`, `+ Root Cousins`, `Speak`, `Delete`), and pinch/pan the canvas.
 - **Voice**: `open_word` is the 8th tool — a voice command can navigate straight to a word's Dossier or Root Map via a navigation event flow.

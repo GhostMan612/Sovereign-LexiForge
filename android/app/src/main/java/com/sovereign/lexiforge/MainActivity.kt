@@ -25,7 +25,9 @@ import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Book
 import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -54,6 +56,7 @@ import com.sovereign.lexiforge.ui.etymology.EtymologyMapScreen
 import com.sovereign.lexiforge.ui.etymology.EtymologyViewModel
 import com.sovereign.lexiforge.ui.mindmap.MindMapStudioScreen
 import com.sovereign.lexiforge.ui.mindmap.StudioViewModel
+import com.sovereign.lexiforge.ui.settings.SettingsSheet
 import com.sovereign.lexiforge.ui.theme.InkMuted
 import com.sovereign.lexiforge.ui.theme.LivingGold
 import com.sovereign.lexiforge.ui.theme.ObsidianBg
@@ -131,6 +134,7 @@ fun LexiForgeRoot(
 ) {
     var activeTab by remember { mutableStateOf(LexiTab.DOSSIER) }
     var voiceOpen by remember { mutableStateOf(false) }
+    var settingsOpen by remember { mutableStateOf(false) }
     val voiceState by voiceVm.uiState.collectAsState()
     val speaking by app.voiceOutput.isSpeaking.collectAsState()
     val sfxOn by app.soundscape.sfxEnabled.collectAsState()
@@ -262,6 +266,9 @@ fun LexiForgeRoot(
                     onClick = { app.soundscape.setBgmEnabled(!bgmOn) },
                     label = { Text("Ambient", color = if (bgmOn) LivingGold else InkMuted) },
                 )
+                IconButton(onClick = { settingsOpen = true }) {
+                    Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                }
             }
 
             if (voiceOpen) {
@@ -276,6 +283,10 @@ fun LexiForgeRoot(
                         voiceOpen = false
                     },
                 )
+            }
+
+            if (settingsOpen) {
+                SettingsSheet(app = app, onDismiss = { settingsOpen = false })
             }
         }
     }

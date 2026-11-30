@@ -23,7 +23,8 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
     private val app = application as LexiForgeApp
     private val voiceInput: VoiceInputEngine = app.voiceInput
     private val voiceOutput: VoiceOutputEngine = app.voiceOutput
-    private val orchestrator: AiOrchestrator = app.orchestrator
+    // Reads the app's current orchestrator so live Boost Mode changes take effect immediately.
+    private val orchestrator: AiOrchestrator get() = app.orchestrator
 
     private val _uiState = MutableStateFlow(VoiceUiState())
     val uiState: StateFlow<VoiceUiState> = _uiState.asStateFlow()

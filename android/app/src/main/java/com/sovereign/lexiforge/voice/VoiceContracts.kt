@@ -19,5 +19,6 @@ interface VoiceOutputEngine {
     fun soundItOut(syllables: List<String>)
     fun speakCadence(lines: String)
     fun stop()
+    fun setSoundItOutRate(rate: Float) = Unit
     fun release() = Unit
 }

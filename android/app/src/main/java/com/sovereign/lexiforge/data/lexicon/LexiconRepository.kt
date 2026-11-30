@@ -12,6 +12,25 @@ class LexiconRepository(private val context: Context) {
 
     private var db: SQLiteDatabase? = null
 
+    /** Drop the cached handle so a newly downloaded DB is picked up on the next query. */
+    @Synchronized
+    fun invalidate() {
+        runCatching { db?.close() }
+        db = null
+    }
+
+    /** Reads the db_meta table written by build_lexicon.py. */
+    fun readMeta(): Map<String, String> {
+        val database = ensureOpen() ?: return emptyMap()
+        val out = mutableMapOf<String, String>()
+        runCatching {
+            database.rawQuery("SELECT key, value FROM db_meta", null).use { cursor ->
+                while (cursor.moveToNext()) out[cursor.getString(0)] = cursor.getString(1)
+            }
+        }
+        return out
+    }
+
     @Synchronized
     fun ensureOpen(): SQLiteDatabase? {
         if (db?.isOpen == true) return db

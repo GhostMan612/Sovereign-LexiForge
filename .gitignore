@@ -19,6 +19,7 @@ android/.idea/
 *.onnx
 *.jsonl
 *.jsonl.gz
+etl/lexicon.db.gz
 
 # Generic build / IDE (not just android/)
 build/
