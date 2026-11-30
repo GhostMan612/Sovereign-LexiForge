@@ -41,6 +41,8 @@ def main():
     written = 0
     with open(args.out, "w", encoding="utf-8") as fh:
         for wid, lemma, syl, etym_summary, r_tail in rows:
+            if written >= args.samples:
+                break
             # Pattern A: Tool-calling + Spoken Etymology Synthesis.
             # Every tool_call has an id and a matching role="tool" response.
             etym_call_id = f"call_etym_{wid}"
@@ -74,6 +76,8 @@ def main():
             }
             fh.write(json.dumps(example_etym, ensure_ascii=False) + "\n")
             written += 1
+            if written >= args.samples:
+                break
 
             # Pattern B: Grounded Rhyme Tool-Call
             if r_tail:

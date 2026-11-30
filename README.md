@@ -78,15 +78,12 @@ python build_seed_db.py
 
 `LexiconDownloadManager` can atomically replace it with a full `lexicon.db.gz` from the repo's latest GitHub Release when you publish one.
 
-### 5. Boost Mode (optional LAN Ollama / cloud endpoint)
-Boost Mode is opt-in and disabled by default. Enable and point it at an OpenAI-compatible endpoint at build time:
+### 5. AI engines (offline-first, hybrid cloud optional)
+The default engine is **Offline Fast-Path** — entirely on-device, no network. You can also select:
+- **On-Board GGUF**: place a Q4_K_M `.gguf` in the app's `files/models/`. `LocalGgufLlmProvider` detects it and exposes the JNI hook for `llama.cpp`.
+- **Cloud AI**: an optional OpenAI-compatible HTTPS endpoint configured live in Settings (base URL, model, API key). No PC tether or LAN Ollama path exists; cleartext is blocked. Never commit an API key.
 
-```bash
-./gradlew :app:assembleDebug -PboostMode=true \
-  -PboostBaseUrl=http://10.0.2.2:11450/v1 -PboostModel=llama3.2:3b
-```
-
-Never commit an API key. `OpenAiCompatibleLlmProvider` accepts one at runtime via its constructor. Cloud endpoints require HTTPS; cleartext is permitted only for `10.0.2.2`/localhost in `res/xml/network_security_config.xml`.
+The tool-calling loop in `AiOrchestrator` is shared by all engines and always grounds answers through `LexiconToolRegistry`.
 
 ### 6. ETL verification
 ```bash
@@ -101,9 +98,24 @@ cd etl
 python fetch_and_build_full.py            # downloads Kaikki + CMUdict + OEWN, builds lexicon.db + .gz
 python push_lexicon.py --serial ZT4222BMWN # sideloads into the app's filesDir via run-as
 ```
-`push_lexicon.py` stops the app, pushes `etl/lexicon.db` into `files/lexicon.db`, relaunches, and verifies. Corpora land in `etl/raw/` (gitignored). The in-app **Settings** sheet (gear icon in the top chrome) shows `db_meta` and can download/upgrade the full DB from a GitHub Release via `LexiconDownloadManager`, plus configure Boost Mode (base URL, model, optional API key) and Sound-It-Out speed without rebuilding.
+`push_lexicon.py` stops the app, pushes `etl/lexicon.db` into `files/lexicon.db`, relaunches, and verifies. Corpora land in `etl/raw/` (gitignored). The in-app **Settings** sheet (gear icon in the top chrome) shows `db_meta` and can download/upgrade the full DB from a GitHub Release via `LexiconDownloadManager`, plus switch between the offline, on-board GGUF and optional cloud AI engines and adjust Sound-It-Out speed without rebuilding.
 
-### 8. Interaction notes
+### 8. Slim release DB & on-board model prep
+```bash
+cd etl
+python slim_from_full.py --full lexicon.db --out lexicon_slim.db \
+  --keep-word vigilant --keep-word melancholy --keep-word petrichor \
+  --keep-word cordial --keep-word nostalgia
+python test_queries.py --db lexicon_slim.db --word vigilant
+python generate_lora_dataset.py --db lexicon.db --out lora_lexiforge_v1.jsonl --samples 20000
+python validate_lora_dataset.py
+python train_qlora.py --data lora_lexiforge_v1.jsonl --model Qwen/Qwen2.5-1.5B-Instruct
+```
+`build_lexicon.py --mobile-slim` applies the same filter during a fresh build. The slim profile keeps the top 80k ranked lemmas plus all CMU words (175,679 total) and produces ~143 MB gzipped versus 316 MB for the full DB.
+
+`LocalGgufLlmProvider` detects `files/models/*.gguf` on device; drop a Q4_K_M export there and link `liblexiforge_llama.so` when ready. No network is required for this engine.
+
+### 9. Interaction notes
 - **Etymology Root Map**: tap an ancestor to bloom/collapse its modern English descendants (downward CTE from any PIE/root node); tap a modern word to open its Dossier; long-press any node to pin it to the Mind Map. Sound cues and haptics are emitted for each action.
 - **Mind Map Studio**: drag nodes to persist new `(x, y)` in `studio.db`, long-press for a grounded quick-spawn sheet (`+ Rhymes`, `+ Synonyms`, `+ Root Cousins`, `Speak`, `Delete`), and pinch/pan the canvas.
 - **Voice**: `open_word` is the 8th tool — a voice command can navigate straight to a word's Dossier or Root Map via a navigation event flow.

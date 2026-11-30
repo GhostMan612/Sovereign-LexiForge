@@ -11,17 +11,19 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
- * OpenAI-compatible chat-completions client. Works with Ollama's OpenAI endpoint
- * (default http://10.0.2.2:11450/v1 from the emulator) or any cloud provider.
- *
- * The API key is optional and must be injected at runtime — never commit one.
+ * OpenAI-compatible chat-completions client for the optional hybrid cloud path.
+ * The default engine remains fully offline; cloud is only used when explicitly
+ * selected in Settings. The API key is injected at runtime — never commit one.
  */
 class OpenAiCompatibleLlmProvider(
     private val baseUrl: String = DEFAULT_BASE_URL,
     private val model: String = DEFAULT_MODEL,
     private val apiKey: String = "",
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .callTimeout(90, TimeUnit.SECONDS)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
+        .callTimeout(180, TimeUnit.SECONDS)
         .build(),
 ) : LlmProvider {
     override val providerName: String = "OpenAI-Compatible ($model)"
@@ -98,8 +100,8 @@ class OpenAiCompatibleLlmProvider(
 
     private companion object {
         val JSON_MEDIA_TYPE = "application/json".toMediaType()
-        const val DEFAULT_BASE_URL = "http://10.0.2.2:11450/v1"
-        const val DEFAULT_MODEL = "llama3.2:3b"
+        const val DEFAULT_BASE_URL = "https://api.openai.com/v1"
+        const val DEFAULT_MODEL = "gpt-4o-mini"
         const val SYSTEM_PROMPT =
             "You are LexiForge, an offline-first linguistic and songwriting assistant. " +
                 "Always call the provided tools for definitions, rhymes, ontology and etymology. " +

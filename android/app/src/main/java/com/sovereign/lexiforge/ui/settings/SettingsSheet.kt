@@ -12,6 +12,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -27,6 +28,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -38,6 +40,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.sovereign.lexiforge.LexiForgeApp
+import com.sovereign.lexiforge.ai.AiEngineMode
+import com.sovereign.lexiforge.ai.LocalGgufLlmProvider
 import com.sovereign.lexiforge.ui.theme.HairlineBorder
 import com.sovereign.lexiforge.ui.theme.InkMuted
 import com.sovereign.lexiforge.ui.theme.LivingGold
@@ -55,6 +59,7 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
     var downloading by remember { mutableStateOf(false) }
     var downloadError by remember { mutableStateOf<String?>(null) }
     var config by remember { mutableStateOf(app.settings.load()) }
+    val ggufModels = remember { mutableStateListOf<String>() }
     val sfxOn by app.soundscape.sfxEnabled.collectAsState()
     val bgmOn by app.soundscape.bgmEnabled.collectAsState()
 
@@ -65,6 +70,10 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
     }
 
     LaunchedEffect(Unit) { refreshMeta() }
+    LaunchedEffect(config.engineMode) {
+        ggufModels.clear()
+        ggufModels.addAll(LocalGgufLlmProvider(app).detectedModels())
+    }
 
     fun updateConfig(next: com.sovereign.lexiforge.ai.AiConfig) {
         config = next
@@ -122,21 +131,33 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
                 Column(Modifier.padding(16.dp)) {
                     Text("AI Engine Mode", color = LivingGold, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(if (config.boostEnabled) "Boost Mode (OpenAI-compatible)" else "Offline Fast-Path")
-                            Text(
-                                if (config.boostEnabled) "Grounded tool loop over your endpoint" else "No network, deterministic dictionary/rhyme/root",
-                                color = InkMuted,
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AiEngineMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = config.engineMode == mode,
+                                onClick = { updateConfig(config.copy(engineMode = mode)) },
+                                label = { Text(mode.name.replace('_', ' ')) },
                             )
                         }
-                        Switch(checked = config.boostEnabled, onCheckedChange = { updateConfig(config.copy(boostEnabled = it)) })
                     }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        when (config.engineMode) {
+                            AiEngineMode.OFFLINE_FAST_PATH -> "No network: deterministic dictionary, rhyme and root lookup."
+                            AiEngineMode.CLOUD_AI -> "Optional hybrid path: grounded tool loop over an OpenAI-compatible cloud endpoint."
+                            AiEngineMode.ONBOARD_GGUF -> if (ggufModels.isEmpty()) {
+                                "No .gguf found in filesDir/models/."
+                            } else {
+                                "Detected: ${ggufModels.joinToString(", ")}"
+                            }
+                        },
+                        color = InkMuted,
+                    )
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = config.baseUrl,
                         onValueChange = { updateConfig(config.copy(baseUrl = it)) },
-                        label = { Text("Base URL (LAN Ollama default)") },
+                        label = { Text("Cloud Base URL (https)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),

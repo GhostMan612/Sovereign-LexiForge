@@ -340,8 +340,53 @@ def ingest_oewn(conn: sqlite3.Connection, lemma_to_ids: dict[str, list[int]]):
     conn.commit()
 
 
+def apply_mobile_slim(
+    conn: sqlite3.Connection,
+    top_ranked: int = 80_000,
+    extra_words: tuple[str, ...] = (),
+) -> None:
+    """Keep the top `top_ranked` words by frequency plus every CMU phonetic word
+    and their immediate ontology/doublet neighbours. PIE roots, morphemes and
+    etymology nodes survive; rare ungrounded Wiktionary stubs are dropped.
+    Rank-based rather than a fixed cutoff because wordfreq's Zipf scale maps
+    to 0..80,000 in this build."""
+    cur = conn.cursor()
+    cur.execute("DROP TABLE IF EXISTS slim_keep")
+    cur.execute("CREATE TEMP TABLE slim_keep (id INTEGER PRIMARY KEY)")
+    cur.execute(
+        "INSERT OR IGNORE INTO slim_keep (id) SELECT id FROM (SELECT id FROM words ORDER BY freq_rank ASC LIMIT ?)",
+        (top_ranked,),
+    )
+    cur.execute("INSERT OR IGNORE INTO slim_keep (id) SELECT DISTINCT word_id FROM phonetics")
+    for word in extra_words:
+        cur.execute(
+            "INSERT OR IGNORE INTO slim_keep (id) SELECT id FROM words WHERE lemma_lower = ?",
+            (word.lower(),),
+        )
+
+    all_ids = {row[0] for row in cur.execute("SELECT id FROM words")}
+    keep = {row[0] for row in cur.execute("SELECT id FROM slim_keep")}
+    remove = all_ids - keep
+    if not remove:
+        return
+
+    cur.execute("CREATE TEMP TABLE slim_remove (id INTEGER PRIMARY KEY)")
+    cur.executemany("INSERT INTO slim_remove (id) VALUES (?)", [(wid,) for wid in remove])
+    for table in ("senses", "phonetics", "word_morphemes", "lexicon_fts"):
+        cur.execute(f"DELETE FROM {table} WHERE word_id IN (SELECT id FROM slim_remove)")
+    cur.execute("DELETE FROM doublet_pairs WHERE word_id_a IN (SELECT id FROM slim_remove) OR word_id_b IN (SELECT id FROM slim_remove)")
+    cur.execute("DELETE FROM ontology_edges WHERE src_word_id IN (SELECT id FROM slim_remove) OR dst_word_id IN (SELECT id FROM slim_remove)")
+    # Keep ancient nodes for lineage, but detach them from dropped modern words.
+    cur.execute("UPDATE etymology_nodes SET word_id = NULL WHERE word_id IN (SELECT id FROM slim_remove)")
+    cur.execute("DELETE FROM words WHERE id IN (SELECT id FROM slim_remove)")
+    cur.execute("DROP TABLE slim_remove")
+    conn.commit()
+    print(f"mobile-slim: kept {len(keep):,} of {len(all_ids):,} words (dropped {len(remove):,})")
+
+
 def finalize_db(conn: sqlite3.Connection):
     cur = conn.cursor()
+    cur.execute("DELETE FROM lexicon_fts")
     cur.execute("""
         INSERT INTO lexicon_fts (word_id, lemma, definitions)
         SELECT w.id, w.lemma, GROUP_CONCAT(s.definition, ' | ')
@@ -351,18 +396,18 @@ def finalize_db(conn: sqlite3.Connection):
     """)
 
     indexes = [
-        "CREATE INDEX idx_words_lemma ON words(lemma_lower, freq_rank)",
-        "CREATE INDEX idx_senses_word ON senses(word_id, sense_order)",
-        "CREATE INDEX idx_phon_word ON phonetics(word_id)",
-        "CREATE INDEX idx_phon_rhyme_pri ON phonetics(rhyme_key_primary)",
-        "CREATE INDEX idx_phon_rhyme_tail ON phonetics(rhyme_key_tail)",
-        "CREATE INDEX idx_phon_slant ON phonetics(tail_vowels)",
-        "CREATE INDEX idx_phon_onset ON phonetics(onset)",
-        "CREATE INDEX idx_onto_src ON ontology_edges(src_word_id, rel_type)",
-        "CREATE INDEX idx_etym_child ON etymology_edges(child_id)",
-        "CREATE INDEX idx_etym_parent ON etymology_edges(parent_id)",
-        "CREATE INDEX idx_etym_word ON etymology_nodes(word_id)",
-        "CREATE INDEX idx_word_morph ON word_morphemes(word_id, position)",
+        "CREATE INDEX IF NOT EXISTS idx_words_lemma ON words(lemma_lower, freq_rank)",
+        "CREATE INDEX IF NOT EXISTS idx_senses_word ON senses(word_id, sense_order)",
+        "CREATE INDEX IF NOT EXISTS idx_phon_word ON phonetics(word_id)",
+        "CREATE INDEX IF NOT EXISTS idx_phon_rhyme_pri ON phonetics(rhyme_key_primary)",
+        "CREATE INDEX IF NOT EXISTS idx_phon_rhyme_tail ON phonetics(rhyme_key_tail)",
+        "CREATE INDEX IF NOT EXISTS idx_phon_slant ON phonetics(tail_vowels)",
+        "CREATE INDEX IF NOT EXISTS idx_phon_onset ON phonetics(onset)",
+        "CREATE INDEX IF NOT EXISTS idx_onto_src ON ontology_edges(src_word_id, rel_type)",
+        "CREATE INDEX IF NOT EXISTS idx_etym_child ON etymology_edges(child_id)",
+        "CREATE INDEX IF NOT EXISTS idx_etym_parent ON etymology_edges(parent_id)",
+        "CREATE INDEX IF NOT EXISTS idx_etym_word ON etymology_nodes(word_id)",
+        "CREATE INDEX IF NOT EXISTS idx_word_morph ON word_morphemes(word_id, position)",
     ]
     for ddl in indexes:
         cur.execute(ddl)
@@ -385,6 +430,8 @@ def main():
     parser.add_argument("--schema", type=Path, default=Path("schema.sql"))
     parser.add_argument("--out", type=Path, default=Path("lexicon.db"))
     parser.add_argument("--skip-oewn", action="store_true", help="Skip Open English WordNet stage")
+    parser.add_argument("--mobile-slim", action="store_true", help="Keep only active English lemmas + all grounded links")
+    parser.add_argument("--keep-word", action="append", default=[], help="Extra lemma to retain in --mobile-slim (repeatable)")
     args = parser.parse_args()
 
     try:
@@ -404,6 +451,8 @@ def main():
     ingest_cmudict(conn, args.cmudict, lemma_to_ids)
     if not args.skip_oewn:
         ingest_oewn(conn, lemma_to_ids)
+    if args.mobile_slim:
+        apply_mobile_slim(conn, extra_words=tuple(args.keep_word))
     finalize_db(conn)
     conn.close()
     print(f"Built {args.out} ({args.out.stat().st_size / (1024 * 1024):.1f} MB)")

@@ -1,5 +1,7 @@
 package com.sovereign.lexiforge.ai
 
+enum class AiEngineMode { OFFLINE_FAST_PATH, ONBOARD_GGUF, CLOUD_AI }
+
 data class ToolCall(val name: String, val args: Map<String, String>)
 
 enum class NavigationTarget { DOSSIER, ROOT_MAP }

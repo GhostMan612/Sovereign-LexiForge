@@ -2,9 +2,11 @@ package com.sovereign.lexiforge
 
 import android.app.Application
 import com.sovereign.lexiforge.ai.AiConfig
+import com.sovereign.lexiforge.ai.AiEngineMode
 import com.sovereign.lexiforge.ai.AiOrchestrator
 import com.sovereign.lexiforge.ai.AiSettings
 import com.sovereign.lexiforge.ai.FastPathRouter
+import com.sovereign.lexiforge.ai.LocalGgufLlmProvider
 import com.sovereign.lexiforge.ai.LexiconToolRegistry
 import com.sovereign.lexiforge.ai.NavigationEvent
 import com.sovereign.lexiforge.ai.OpenAiCompatibleLlmProvider
@@ -62,14 +64,14 @@ class LexiForgeApp : Application() {
 
     /** Rebuilds the LLM provider live from persisted settings, no rebuild required. */
     fun configureAi(config: AiConfig) {
-        val provider = if (config.boostEnabled) {
-            OpenAiCompatibleLlmProvider(
-                baseUrl = config.baseUrl.ifBlank { BuildConfig.BOOST_BASE_URL },
-                model = config.model.ifBlank { BuildConfig.BOOST_MODEL },
+        val provider = when (config.engineMode) {
+            AiEngineMode.CLOUD_AI -> OpenAiCompatibleLlmProvider(
+                baseUrl = config.baseUrl.ifBlank { "https://api.openai.com/v1" },
+                model = config.model.ifBlank { "gpt-4o-mini" },
                 apiKey = config.apiKey,
             )
-        } else {
-            StubOfflineLlmProvider()
+            AiEngineMode.ONBOARD_GGUF -> LocalGgufLlmProvider(this)
+            AiEngineMode.OFFLINE_FAST_PATH -> StubOfflineLlmProvider()
         }
         orchestrator = AiOrchestrator(
             fastPathRouter = fastPath,

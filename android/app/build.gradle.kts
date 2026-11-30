@@ -19,10 +19,6 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // Boost Mode is opt-in. Pass -PboostMode=true at build time to compile it in.
-        buildConfigField("boolean", "BOOST_MODE_ENABLED", (project.findProperty("boostMode") == "true").toString())
-        buildConfigField("String", "BOOST_BASE_URL", "\"${project.findProperty("boostBaseUrl") ?: "http://10.0.2.2:11450/v1"}\"")
-        buildConfigField("String", "BOOST_MODEL", "\"${project.findProperty("boostModel") ?: "llama3.2:3b"}\"")
     }
 
     buildTypes {
@@ -75,4 +71,5 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("io.mockk:mockk:1.13.12")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    testImplementation("org.json:json:20240303")
 }
