@@ -1,5 +1,7 @@
 # Android / Gradle
 android/.gradle/
+android/.cxx/
+android/**/.cxx/
 android/local.properties
 android/**/build/
 android/.idea/
