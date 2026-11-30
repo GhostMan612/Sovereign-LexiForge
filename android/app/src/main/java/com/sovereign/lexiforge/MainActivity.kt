@@ -93,6 +93,8 @@ class MainActivity : ComponentActivity() {
         dossierVm = provider[DossierViewModel::class.java]
         etymologyVm = provider[EtymologyViewModel::class.java]
         studioVm = provider[StudioViewModel::class.java]
+        // Allows deterministic deep-links / adb verification: --es word vigilant
+        intent.getStringExtra("word")?.takeIf { it.isNotBlank() }?.let { dossierVm.selectWord(it) }
         setContent {
             SovereignLexiForgeTheme {
                 LexiForgeRoot(app, voiceVm, dossierVm, etymologyVm, studioVm, ::onVoiceListenRequested)

@@ -8,6 +8,7 @@ harness on five probe words, and prints size/row counts.
 """
 import argparse
 import gzip
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -78,6 +79,7 @@ def report() -> None:
         result = subprocess.run(
             [sys.executable, str(HERE / "test_queries.py"), "--db", str(DB), "--word", word],
             cwd=HERE, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            env=dict(os.environ, PYTHONIOENCODING="utf-8"),
         )
         print(result.stdout.strip() or "(no output)")
         if result.returncode:
@@ -88,7 +90,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Fetch corpora and build the full lexicon.db")
     parser.add_argument("--skip-download", action="store_true")
     parser.add_argument("--skip-oewn", action="store_true")
+    parser.add_argument("--verify-only", action="store_true", help="Report an existing lexicon.db without rebuilding")
     args = parser.parse_args()
+
+    if args.verify_only:
+        report()
+        return
 
     RAW.mkdir(parents=True, exist_ok=True)
     if not args.skip_download:
