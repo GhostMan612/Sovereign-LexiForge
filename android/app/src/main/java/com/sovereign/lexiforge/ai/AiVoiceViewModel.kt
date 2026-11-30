@@ -43,6 +43,11 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update { it.copy(transcript = text) }
             }
         }
+        viewModelScope.launch {
+            app.engineBusy.collect { busy ->
+                _uiState.update { it.copy(isGenerating = busy) }
+            }
+        }
     }
 
     fun startListening() {

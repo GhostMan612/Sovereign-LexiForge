@@ -113,7 +113,14 @@ python train_qlora.py --data lora_lexiforge_v1.jsonl --model Qwen/Qwen2.5-1.5B-I
 ```
 `build_lexicon.py --mobile-slim` applies the same filter during a fresh build. The slim profile keeps the top 80k ranked lemmas plus all CMU words (175,679 total) and produces ~143 MB gzipped versus 316 MB for the full DB.
 
-`LocalGgufLlmProvider` detects `files/models/*.gguf` on device; drop a Q4_K_M export there and link `liblexiforge_llama.so` when ready. No network is required for this engine.
+`LocalGgufLlmProvider` runs real `llama.cpp` inference via `android/app/src/main/cpp/` (NDK 27, CMake 3.22, arm64-v8a). Defaults: `nCtx=2048`, `nThreads=4`, `maxTokens=256`, ChatML prompting, compact JSON tool schemas, and `<tool_call>{...}</tool_call>` parsing for the 4-hop ReAct loop. No network is required for this engine.
+
+Sideload a Q4_K_M model:
+```bash
+cd etl
+python push_model.py lexiforge-1.5b-Q4_K_M.gguf --serial ZT4222BMWN
+```
+Settings > On-Board GGUF then shows the detected model name and size. `train_qlora.py --check-env` prints the exact train / merge / `Q4_K_M` quantization commands.
 
 ### 9. Interaction notes
 - **Etymology Root Map**: tap an ancestor to bloom/collapse its modern English descendants (downward CTE from any PIE/root node); tap a modern word to open its Dossier; long-press any node to pin it to the Mind Map. Sound cues and haptics are emitted for each action.

@@ -30,6 +30,7 @@ data class AssistantTurn(
 interface LlmProvider {
     val providerName: String
     suspend fun complete(prompt: String, toolContextJson: String, tools: List<ToolSpec>): LlmResponse
+    fun close() = Unit
 }
 
 /**

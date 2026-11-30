@@ -59,7 +59,8 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
     var downloading by remember { mutableStateOf(false) }
     var downloadError by remember { mutableStateOf<String?>(null) }
     var config by remember { mutableStateOf(app.settings.load()) }
-    val ggufModels = remember { mutableStateListOf<String>() }
+    val ggufModels = remember { mutableStateListOf<Pair<String, Long>>() }
+    val engineBusy by app.engineBusy.collectAsState()
     val sfxOn by app.soundscape.sfxEnabled.collectAsState()
     val bgmOn by app.soundscape.bgmEnabled.collectAsState()
 
@@ -72,7 +73,7 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
     LaunchedEffect(Unit) { refreshMeta() }
     LaunchedEffect(config.engineMode) {
         ggufModels.clear()
-        ggufModels.addAll(LocalGgufLlmProvider(app).detectedModels())
+        ggufModels.addAll(LocalGgufLlmProvider(app).modelInfo())
     }
 
     fun updateConfig(next: com.sovereign.lexiforge.ai.AiConfig) {
@@ -148,11 +149,16 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
                             AiEngineMode.ONBOARD_GGUF -> if (ggufModels.isEmpty()) {
                                 "No .gguf found in filesDir/models/."
                             } else {
-                                "Detected: ${ggufModels.joinToString(", ")}"
+                                "Detected: " + ggufModels.joinToString(", ") { (name, bytes) ->
+                                    "$name (${"%.0f".format(bytes / 1_048_576f)} MB)"
+                                }
                             }
                         },
                         color = InkMuted,
                     )
+                    if (engineBusy) {
+                        Text("Generating on-device…", color = LivingGold)
+                    }
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = config.baseUrl,

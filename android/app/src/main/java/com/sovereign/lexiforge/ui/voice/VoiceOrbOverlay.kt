@@ -51,6 +51,10 @@ fun VoiceOrbOverlay(
                 OutlinedButton(onClick = onDismiss) { Text("Close") }
             }
 
+            if (state.isGenerating) {
+                Spacer(Modifier.height(6.dp))
+                Text("Generating on-device…", color = LivingGold)
+            }
             if (state.transcript.isNotBlank()) {
                 Spacer(Modifier.height(10.dp))
                 Text("Heard: ${state.transcript}", color = InkMuted)

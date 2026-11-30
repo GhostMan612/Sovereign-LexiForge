@@ -7,5 +7,6 @@ data class VoiceUiState(
     val reply: String = "",
     val suggestedWords: List<String> = emptyList(),
     val toolEvents: List<String> = emptyList(),
+    val isGenerating: Boolean = false,
     val error: String? = null,
 )

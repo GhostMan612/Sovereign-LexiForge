@@ -2,40 +2,66 @@
 """
 QLoRA SFT for the on-board LexiForge specialist.
 
+Run `python train_qlora.py --check-env` first for setup commands and exactly
+what is missing on this machine.
+
 Install (CUDA box recommended):
     pip install torch transformers peft trl datasets bitsandbytes accelerate
 
 Run:
-    python train_qlora.py \
-        --data lora_lexiforge_v1.jsonl \
-        --model Qwen/Qwen2.5-1.5B-Instruct \
-        --out qlora-lexiforge
+    python train_qlora.py --data lora_lexiforge_v1.jsonl --model Qwen/Qwen2.5-1.5B-Instruct --out qlora-lexiforge
 
-Export GGUF Q4_K_M (from llama.cpp):
-    python convert_hf_to_gguf.py qlora-lexiforge/merged \
-        --outfile lexiforge-1.5b-Q4_K_M.gguf --outtype q4_k_m
-    ./llama-quantize qlora-lexiforge/merged/gguf/f16.gguf \
-        lexiforge-1.5b-Q4_K_M.gguf Q4_K_M
+Export GGUF Q4_K_M:
+    python convert_hf_to_gguf.py qlora-lexiforge/merged --outfile lexiforge-1.5b-Q4_K_M.gguf --outtype q4_k_m
 
-Then push the .gguf to the device:
-    adb -s ZT4222BMWN shell mkdir -p /data/local/tmp/models
-    adb -s ZT4222BMWN push lexiforge-1.5b-Q4_K_M.gguf /data/local/tmp/models/
-    adb -s ZT4222BMWN shell run-as com.sovereign.lexiforge mkdir -p files/models
-    adb -s ZT4222BMWN shell chmod 666 /data/local/tmp/models/lexiforge-1.5b-Q4_K_M.gguf
-    adb -s ZT4222BMWN shell run-as com.sovereign.lexiforge cp \
-        /data/local/tmp/models/lexiforge-1.5b-Q4_K_M.gguf files/models/
+Push to the device:
+    python push_model.py lexiforge-1.5b-Q4_K_M.gguf --serial ZT4222BMWN
 """
 import argparse
+import importlib.util
 from pathlib import Path
 
-from datasets import load_dataset
-from peft import LoraConfig
-from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
-from trl import SFTConfig, SFTTrainer
+REQUIRED = ["torch", "transformers", "peft", "trl", "datasets", "bitsandbytes", "accelerate"]
+
+
+def check_env() -> None:
+    print("QLoRA environment check")
+    missing = []
+    for module in REQUIRED:
+        available = importlib.util.find_spec(module) is not None
+        print(f"  {module:14s} {'OK' if available else 'MISSING'}")
+        if not available:
+            missing.append(module)
+
+    cuda = False
+    if importlib.util.find_spec("torch") is not None:
+        import torch
+        cuda = torch.cuda.is_available()
+        print(f"  CUDA available    {'YES (' + torch.cuda.get_device_name(0) + ')' if cuda else 'NO (CPU only)'}")
+    print()
+    if missing:
+        print("Install: pip install " + " ".join(missing))
+
+    base = "Qwen/Qwen2.5-1.5B-Instruct"
+    print("\nExact commands:")
+    print(f"  python train_qlora.py --data lora_lexiforge_v1.jsonl --model {base} --out qlora-lexiforge")
+    print("  python - <<'PY'")
+    print("  from peft import AutoPeftModelForCausalLM")
+    print("  from transformers import AutoTokenizer")
+    print("  m = AutoPeftModelForCausalLM.from_pretrained('qlora-lexiforge')")
+    print("  m = m.merge_and_unload()")
+    print("  m.save_pretrained('qlora-lexiforge/merged')")
+    print("  AutoTokenizer.from_pretrained('" + base + "').save_pretrained('qlora-lexiforge/merged')")
+    print("  PY")
+    print("  git clone --depth 1 https://github.com/ggml-org/llama.cpp.git")
+    print("  python llama.cpp/convert_hf_to_gguf.py qlora-lexiforge/merged \\")
+    print("      --outfile lexiforge-1.5b-Q4_K_M.gguf --outtype q4_k_m")
+    print("  python push_model.py lexiforge-1.5b-Q4_K_M.gguf --serial ZT4222BMWN")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="QLoRA SFT for LexiForge")
+    parser.add_argument("--check-env", action="store_true", help="Check training dependencies and print commands")
     parser.add_argument("--data", type=Path, default=Path("lora_lexiforge_v1.jsonl"))
     parser.add_argument("--model", default="Qwen/Qwen2.5-1.5B-Instruct")
     parser.add_argument("--out", default="qlora-lexiforge")
@@ -43,6 +69,15 @@ def main() -> None:
     parser.add_argument("--batch", type=int, default=2)
     parser.add_argument("--max-seq-len", type=int, default=2048)
     args = parser.parse_args()
+
+    if args.check_env:
+        check_env()
+        return
+
+    from datasets import load_dataset
+    from peft import LoraConfig
+    from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
+    from trl import SFTConfig, SFTTrainer
 
     dataset = load_dataset("json", data_files=str(args.data), split="train")
     tokenizer = AutoTokenizer.from_pretrained(args.model, use_fast=True)
