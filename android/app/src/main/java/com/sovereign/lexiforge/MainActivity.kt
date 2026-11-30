@@ -7,14 +7,25 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Book
 import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -22,13 +33,17 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import com.sovereign.lexiforge.ai.AiVoiceViewModel
@@ -39,11 +54,14 @@ import com.sovereign.lexiforge.ui.etymology.EtymologyMapScreen
 import com.sovereign.lexiforge.ui.etymology.EtymologyViewModel
 import com.sovereign.lexiforge.ui.mindmap.MindMapStudioScreen
 import com.sovereign.lexiforge.ui.mindmap.StudioViewModel
+import com.sovereign.lexiforge.ui.theme.InkMuted
+import com.sovereign.lexiforge.ui.theme.LivingGold
 import com.sovereign.lexiforge.ui.theme.ObsidianBg
 import com.sovereign.lexiforge.ui.theme.SlantViolet
 import com.sovereign.lexiforge.ui.theme.SlateSurface
 import com.sovereign.lexiforge.ui.theme.SovereignLexiForgeTheme
 import com.sovereign.lexiforge.ui.voice.VoiceOrbOverlay
+import kotlinx.coroutines.flow.combine
 
 enum class LexiTab(val label: String) {
     DOSSIER("Dossier"),
@@ -79,6 +97,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        (application as LexiForgeApp).soundscape.pause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        (application as LexiForgeApp).soundscape.resume()
+    }
+
     private fun onVoiceListenRequested() {
         if (ContextCompat.checkSelfPermission(
                 this,
@@ -104,6 +132,23 @@ fun LexiForgeRoot(
     var activeTab by remember { mutableStateOf(LexiTab.DOSSIER) }
     var voiceOpen by remember { mutableStateOf(false) }
     val voiceState by voiceVm.uiState.collectAsState()
+    val speaking by app.voiceOutput.isSpeaking.collectAsState()
+    val sfxOn by app.soundscape.sfxEnabled.collectAsState()
+    val bgmOn by app.soundscape.bgmEnabled.collectAsState()
+
+    val orbTransition = rememberInfiniteTransition(label = "voice-orb")
+    val halo by orbTransition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "idle-halo",
+    )
+    val ring by orbTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Restart),
+        label = "active-ring",
+    )
 
     LaunchedEffect(Unit) {
         voiceVm.navigationEvents.collect { event ->
@@ -113,6 +158,16 @@ fun LexiForgeRoot(
             activeTab = if (toRoots) LexiTab.ETYMOLOGY else LexiTab.DOSSIER
             voiceOpen = false
         }
+    }
+
+    LaunchedEffect(Unit) {
+        combine(app.voiceInput.isListening, app.voiceOutput.isSpeaking) { listening, talking ->
+            listening || talking
+        }.collect { active -> app.soundscape.setVoiceActive(active) }
+    }
+
+    LaunchedEffect(activeTab) {
+        app.soundscape.setBgm(if (activeTab == LexiTab.MINDMAP) "bgm_studio_lofi" else "bgm_title_ambient")
     }
 
     Scaffold(
@@ -140,15 +195,32 @@ fun LexiForgeRoot(
             }
         },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { voiceOpen = !voiceOpen },
-                containerColor = SlantViolet,
-            ) {
-                Icon(Icons.Rounded.AutoAwesome, contentDescription = "AI Voice Orb")
+            Box(contentAlignment = Alignment.Center) {
+                Canvas(Modifier.size(78.dp)) {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    drawCircle(SlantViolet.copy(alpha = 0.12f * halo), size.minDimension / 2f * halo, center)
+                    drawCircle(LivingGold.copy(alpha = 0.07f * halo), size.minDimension / 2f * 0.68f * halo, center)
+                    if (voiceState.isListening || speaking) {
+                        drawCircle(
+                            SlantViolet.copy(alpha = (1f - ring) * 0.6f),
+                            size.minDimension / 2f * (0.55f + ring * 0.45f),
+                            center,
+                            style = Stroke(2f),
+                        )
+                    }
+                }
+                FloatingActionButton(
+                    onClick = { voiceOpen = !voiceOpen },
+                    containerColor = SlantViolet,
+                ) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = "AI Voice Orb")
+                }
             }
         },
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+            // Screen content starts below the reserved chrome strip.
+            Box(modifier = Modifier.fillMaxSize().padding(top = 40.dp)) {
             when (activeTab) {
                 LexiTab.DOSSIER -> WordDossierScreen(
                     vm = dossierVm,
@@ -157,6 +229,7 @@ fun LexiForgeRoot(
                         activeTab = LexiTab.ETYMOLOGY
                     },
                     voiceOutput = app.voiceOutput,
+                    soundscape = app.soundscape,
                 )
                 LexiTab.ETYMOLOGY -> EtymologyMapScreen(
                     vm = etymologyVm,
@@ -171,6 +244,23 @@ fun LexiForgeRoot(
                     vm = studioVm,
                     soundscape = app.soundscape,
                     onSpeakText = { app.voiceOutput.speakCadence(it) },
+                )
+            }
+            }
+
+            Row(
+                Modifier.align(Alignment.TopEnd).padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FilterChip(
+                    selected = sfxOn,
+                    onClick = { app.soundscape.setSfxEnabled(!sfxOn) },
+                    label = { Text("SFX", color = if (sfxOn) LivingGold else InkMuted) },
+                )
+                FilterChip(
+                    selected = bgmOn,
+                    onClick = { app.soundscape.setBgmEnabled(!bgmOn) },
+                    label = { Text("Ambient", color = if (bgmOn) LivingGold else InkMuted) },
                 )
             }
 

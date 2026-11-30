@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -24,6 +25,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -40,18 +42,25 @@ import com.sovereign.lexiforge.ui.theme.ObsidianBg
 import com.sovereign.lexiforge.ui.theme.OntologyEmerald
 import com.sovereign.lexiforge.ui.theme.RhymeCyan
 import com.sovereign.lexiforge.ui.theme.SlateSurface
+import com.sovereign.lexiforge.voice.SoundscapeManager
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
 
 private val RELATIONS = listOf("SYN", "ANT", "HYPER", "HYPO", "MERO")
+private val EXPLORE_SEEDS = listOf("melancholy", "petrichor", "cordial", "fragile", "hollow", "nostalgia")
 
 @Composable
 fun WordDossierScreen(
     vm: DossierViewModel,
     onOpenRootMap: (String) -> Unit,
     voiceOutput: VoiceOutputEngine,
+    soundscape: SoundscapeManager,
 ) {
     val state by vm.uiState.collectAsState()
     val activeSyl by voiceOutput.activeSyllableIndex.collectAsState()
+
+    LaunchedEffect(state.dossier?.lemma) {
+        if (state.dossier != null) soundscape.playWordOpen()
+    }
     val syllables = state.dossier?.syllableText
         ?.split("·")
         ?.filter { it.isNotBlank() }
@@ -74,6 +83,18 @@ fun WordDossierScreen(
         Spacer(Modifier.height(12.dp))
         if (state.isLoading) Text("Loading…", color = InkMuted, fontSize = 13.sp)
         state.error?.let { Text(it, color = DoubletCoral, fontSize = 13.sp) }
+
+        if (state.dossier == null) {
+            Spacer(Modifier.height(8.dp))
+            Text("Explore the seed lexicon", color = LivingGold, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                EXPLORE_SEEDS.forEach { seed ->
+                    AssistChip(onClick = { vm.selectWord(seed) }, label = { Text(seed) })
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
 
         state.dossier?.let { dossier ->
             Card(

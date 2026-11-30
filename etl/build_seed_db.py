@@ -290,6 +290,10 @@ SEED_WORDS = [
          arpabet=["AE1 M B ER0"], freq=1800, era="13c Arabic",
          etym="From Arabic ʿanbar, via Old French ambre.",
          senses=[("A fossil resin, yellow to brown.", [], "Amber light in the old hall.")]),
+    dict(lemma="nostalgia", pos="noun", ipa="/nɒˈstæl.dʒə/", hyph=["nos", "tal", "gia"],
+         arpabet=["N AA0 S T AE1 L JH IY0"], freq=3400, era="19c New Latin",
+         etym="Coined 1770 from Ancient Greek νόστος 'homecoming' + ἄλγος 'pain' — the ache of longing for home.",
+         senses=[("A sentimental longing for a past time or place.", ["literary"], "A sudden nostalgia for rainy afternoons.")]),
     dict(lemma="silver", pos="noun", ipa="/ˈsɪl.vər/", hyph=["sil", "ver"],
          arpabet=["S IH1 L V ER0"], freq=430, era="Old English",
          etym="From Old English seolfor, from Proto-Germanic *silubrą.",
@@ -334,6 +338,7 @@ MORPHEMES = {
     "sorrow": [("sor-", "root", "care", "ang"), ("-row", "suffix", "state", "en")],
     "heart": [("heort", "root", "heart", "ang")],
     "language": [("lingua", "root", "tongue", "la"), ("-age", "suffix", "abstract noun", "fr")],
+    "nostalgia": [("nost-", "root", "homecoming", "grc"), ("-algia", "suffix", "pain", "grc")],
 }
 
 DOUBLETS = [
@@ -359,10 +364,12 @@ LINEAGES = {
     "water": [("ang", "wæter", "water"), ("gem-pro", "*watōr", "water"), ("ine-pro", "*wódr̥", "water")],
     "star": [("ang", "steorra", "star"), ("gem-pro", "*sternō", "star"), ("ine-pro", "*h₂stḗr", "star")],
     "root": [("ang", "rōt", "root"), ("gem-pro", "*wrōtiz", "root"), ("ine-pro", "*wrād-", "root")],
+    "nostalgia": [("grc", "nostos", "homecoming"), ("grc", "algos", "pain")],
 }
 
 
 def build(schema: Path, out: Path) -> Path:
+    out.unlink(missing_ok=True)
     conn = sqlite3.connect(out)
     try:
         conn.executescript(schema.read_text(encoding="utf-8"))

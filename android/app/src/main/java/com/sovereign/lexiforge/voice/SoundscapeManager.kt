@@ -2,11 +2,17 @@ package com.sovereign.lexiforge.voice
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.media.SoundPool
+import android.util.Log
+import com.sovereign.lexiforge.R
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Zero-latency UI SFX + BGM manager wired for Toxic Creationz Studio .ogg assets in res/raw/.
- * Gracefully no-ops until .ogg cues are dropped into res/raw/.
+ * Zero-latency UI SFX + looping ambient BGM manager for the Toxic Creationz Studio
+ * cues in res/raw/. No-ops gracefully until the .ogg cues are present.
  */
 class SoundscapeManager(private val context: Context) {
     private val pool = SoundPool.Builder()
@@ -20,10 +26,20 @@ class SoundscapeManager(private val context: Context) {
         .build()
 
     private val loaded = mutableMapOf<String, Int>()
-    var sfxEnabled: Boolean = true
+
+    private val _sfxEnabled = MutableStateFlow(true)
+    val sfxEnabled: StateFlow<Boolean> = _sfxEnabled.asStateFlow()
+
+    private val _bgmEnabled = MutableStateFlow(true)
+    val bgmEnabled: StateFlow<Boolean> = _bgmEnabled.asStateFlow()
+
+    private var bgm: MediaPlayer? = null
+    private var bgmResId: Int = R.raw.bgm_title_ambient
+    private var voiceActive = false
+    private var pausedByLifecycle = false
 
     private fun playRaw(name: String, rate: Float = 1.0f, volume: Float = 0.7f) {
-        if (!sfxEnabled) return
+        if (!_sfxEnabled.value) return
         val soundId = loaded.getOrPut(name) {
             val resId = context.resources.getIdentifier(name, "raw", context.packageName)
             if (resId == 0) 0 else pool.load(context, resId, 1)
@@ -38,9 +54,71 @@ class SoundscapeManager(private val context: Context) {
     fun playVoiceWake() = playRaw("sfx_voice_wake")
     fun playVoiceDone() = playRaw("sfx_voice_done")
 
-    /** Releases the SoundPool on process teardown. */
+    fun setSfxEnabled(enabled: Boolean) {
+        _sfxEnabled.value = enabled
+    }
+
+    fun setBgmEnabled(enabled: Boolean) {
+        _bgmEnabled.value = enabled
+        if (enabled) startBgm() else stopBgm()
+    }
+
+    /** Switch between manifest BGM cues; calling with the current track is a no-op. */
+    fun setBgm(assetName: String) {
+        val resId = context.resources.getIdentifier(assetName, "raw", context.packageName)
+        if (resId == 0 || resId == bgmResId) return
+        bgmResId = resId
+        if (_bgmEnabled.value && !pausedByLifecycle) startBgm()
+    }
+
+    private fun startBgm() {
+        if (!_bgmEnabled.value || pausedByLifecycle) return
+        stopBgm()
+        bgm = runCatching {
+            MediaPlayer.create(context, bgmResId)?.apply {
+                isLooping = true
+                applyVolume()
+                start()
+            }
+        }.onFailure { Log.w("SoundscapeManager", "Could not start ambient BGM: ${it.message}") }.getOrNull()
+    }
+
+    private fun stopBgm() {
+        bgm?.runCatching {
+            stop()
+            release()
+        }
+        bgm = null
+    }
+
+    /** Duck ambient music to 15% while STT or TTS is active. */
+    fun setVoiceActive(active: Boolean) {
+        if (voiceActive == active) return
+        voiceActive = active
+        applyVolume()
+    }
+
+    private fun applyVolume() {
+        val volume = if (voiceActive) 0.15f else 1f
+        bgm?.setVolume(volume, volume)
+    }
+
+    fun pause() {
+        pausedByLifecycle = true
+        bgm?.pause()
+    }
+
+    fun resume() {
+        pausedByLifecycle = false
+        if (!_bgmEnabled.value) return
+        if (bgm == null) startBgm() else bgm?.start()
+    }
+
+    /** Releases SoundPool and MediaPlayer on process teardown. */
     fun release() {
-        sfxEnabled = false
+        _sfxEnabled.value = false
+        _bgmEnabled.value = false
+        stopBgm()
         loaded.clear()
         pool.release()
     }

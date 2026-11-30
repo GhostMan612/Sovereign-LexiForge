@@ -1,6 +1,10 @@
 package com.sovereign.lexiforge.ui.etymology
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -11,13 +15,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -26,14 +34,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sovereign.lexiforge.R
 import com.sovereign.lexiforge.data.lexicon.EtymologyNode
 import com.sovereign.lexiforge.ui.mindmap.StudioViewModel
 import com.sovereign.lexiforge.ui.theme.HairlineBorder
@@ -66,16 +82,28 @@ fun EtymologyMapScreen(
 ) {
     val state by vm.uiState.collectAsState()
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
     var scale by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     val ancestors = state.nodes.sortedBy { it.depth }
+    val pulse = remember { Animatable(1f) }
 
-    fun layout(width: Float, height: Float): List<CanvasNode> =
-        layoutNodes(width, height, scale, pan, state.seedWord, ancestors, state.bloomedCousins)
+    LaunchedEffect(state.bloomedCousins.size) {
+        if (state.bloomedCousins.isNotEmpty()) {
+            pulse.animateTo(1.28f, spring(stiffness = 420f, dampingRatio = 0.45f))
+            pulse.animateTo(1f, spring(stiffness = 260f, dampingRatio = 0.7f))
+        }
+    }
 
-    fun hitTest(offset: Offset, width: Float, height: Float): CanvasNode? {
+    val width = canvasSize.width.toFloat().coerceAtLeast(1f)
+    val height = canvasSize.height.toFloat().coerceAtLeast(1f)
+
+    fun layout() = layoutNodes(width, height, scale, pan, state.seedWord, ancestors, state.bloomedCousins)
+
+    fun hitTest(offset: Offset): CanvasNode? {
         val tolerance = (26f * scale).coerceAtLeast(18f)
-        return layout(width, height)
+        return layout()
             .minByOrNull { (it.position - offset).getDistance() }
             ?.takeIf { (it.position - offset).getDistance() <= tolerance }
     }
@@ -109,69 +137,109 @@ fun EtymologyMapScreen(
         if (state.isLoading) Text("Tracing lineage…", color = InkMuted, modifier = Modifier.padding(horizontal = 16.dp))
         state.error?.let { Text(it, color = InkMuted, modifier = Modifier.padding(horizontal = 16.dp)) }
 
-        Box(Modifier.fillMaxWidth().height(280.dp).padding(8.dp)) {
-            Canvas(
-                Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, drag, zoom, _ ->
-                            scale = (scale * zoom).coerceIn(0.5f, 2.5f)
-                            pan += drag
+        Card(
+            colors = CardDefaults.cardColors(containerColor = SlateSurface),
+            border = BorderStroke(1.dp, HairlineBorder),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth().height(300.dp).padding(horizontal = 12.dp).clip(RoundedCornerShape(16.dp)),
+        ) {
+            Box(Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp))) {
+                Image(
+                    painter = painterResource(R.drawable.bg_parchment_grain),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().alpha(0.18f),
+                )
+                Canvas(
+                    Modifier
+                        .fillMaxSize()
+                        .onSizeChanged { canvasSize = it }
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, drag, zoom, _ ->
+                                scale = (scale * zoom).coerceIn(0.5f, 2.5f)
+                                pan += drag
+                            }
+                        }
+                        .pointerInput(ancestors, state.bloomedCousins, scale, pan) {
+                            detectTapGestures(
+                                onTap = { offset -> hitTest(offset)?.let(::onNodeTap) },
+                                onLongPress = { offset -> hitTest(offset)?.let(::onNodeLongPress) },
+                            )
+                        },
+                ) {
+                    val points = layout()
+                    val center = Offset(size.width / 2f + pan.x, size.height / 2f + pan.y)
+
+                    listOf(50f, 100f, 150f, 200f).forEach { radius ->
+                        drawCircle(HairlineBorder, radius * scale, center, style = Stroke(2f))
+                    }
+                    points.forEach { point ->
+                        val target = if (point.parentId != null) {
+                            points.firstOrNull { it.node.id == point.parentId }?.position ?: center
+                        } else center
+                        drawLine(HairlineBorder, target, point.position, strokeWidth = 2f)
+                    }
+                    points.forEach { point ->
+                        val color = when {
+                            point.node.id == SEED_NODE_ID -> LivingGold
+                            !point.isAncestor -> OntologyEmerald
+                            point.node.depth == 1 -> RhymeCyan
+                            point.node.depth == 2 -> SlantViolet
+                            else -> LivingGold
+                        }
+                        val base = if (point.node.id == SEED_NODE_ID) 22f else if (point.isAncestor) 16f else 11f
+                        val radius = base * scale
+                        // Soft radial gold/cyan halo with a spring pulse on bloom.
+                        drawCircle(color.copy(alpha = 0.10f), radius * 2.4f * pulse.value, point.position)
+                        drawCircle(color.copy(alpha = 0.16f), radius * 1.6f * pulse.value, point.position)
+                        drawCircle(color, radius, point.position)
+                        if (state.selectedNode?.id == point.node.id) {
+                            drawCircle(LivingGold, (radius + 6f) * scale, point.position, style = Stroke(3f))
                         }
                     }
-                    .pointerInput(ancestors, state.bloomedCousins, scale, pan) {
-                        detectTapGestures(
-                            onTap = { offset ->
-                                hitTest(offset, size.width.toFloat(), size.height.toFloat())
-                                    ?.let(::onNodeTap)
-                            },
-                            onLongPress = { offset ->
-                                hitTest(offset, size.width.toFloat(), size.height.toFloat())
-                                    ?.let(::onNodeLongPress)
-                            },
-                        )
-                    },
-            ) {
-                val points = layout(size.width, size.height)
-                val center = Offset(size.width / 2f + pan.x, size.height / 2f + pan.y)
+                }
 
-                listOf(50f, 100f, 150f, 200f).forEach { radius ->
-                    drawCircle(HairlineBorder, radius * scale, center, style = Stroke(2f))
-                }
-                points.forEach { point ->
-                    val target = if (point.parentId != null) {
-                        points.firstOrNull { it.node.id == point.parentId }?.position ?: center
-                    } else center
-                    drawLine(HairlineBorder, target, point.position, strokeWidth = 2f)
-                }
-                points.forEach { point ->
-                    val color = when {
-                        point.node.id == SEED_NODE_ID -> LivingGold
-                        !point.isAncestor -> OntologyEmerald
-                        point.node.depth == 1 -> RhymeCyan
-                        point.node.depth == 2 -> SlantViolet
-                        else -> LivingGold
+                // Crisp labels and era crest badges are overlaid in composition space
+                // so they stay sharp regardless of canvas scale.
+                layout().forEach { point ->
+                    val x = with(density) { point.position.x.toDp() }
+                    val y = with(density) { point.position.y.toDp() }
+                    if (point.isAncestor && point.node.id != SEED_NODE_ID) {
+                        Image(
+                            painter = painterResource(eraCrestRes(point.node.langCode)),
+                            contentDescription = point.node.eraLabel,
+                            modifier = Modifier.offset(x = x - 10.dp, y = y - 28.dp).size(20.dp),
+                        )
                     }
-                    val radius = if (point.node.id == SEED_NODE_ID) 22f else if (point.isAncestor) 16f else 11f
-                    drawCircle(color, radius * scale, point.position)
-                    if (state.selectedNode?.id == point.node.id) {
-                        drawCircle(LivingGold, (radius + 6f) * scale, point.position, style = Stroke(3f))
-                    }
+                    Text(
+                        text = point.node.lemma,
+                        color = if (point.isAncestor) InkPrimary else OntologyEmerald,
+                        fontSize = 10.sp,
+                        modifier = Modifier.offset(x = x - 34.dp, y = y + (if (point.isAncestor) 18.dp else 12.dp)),
+                    )
                 }
+
+                Text(
+                    "Tap ancestor: bloom · Tap word: dossier · Long-press: pin",
+                    color = InkMuted,
+                    fontSize = 10.sp,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(6.dp),
+                )
             }
-            Text(
-                "Tap ancestor: bloom · Tap word: dossier · Long-press: pin",
-                color = InkMuted,
-                fontSize = 11.sp,
-                modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
-            )
         }
 
         state.selectedNode?.let { selected ->
             Spacer(Modifier.height(8.dp))
             Card(colors = CardDefaults.cardColors(containerColor = SlateSurface), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                 Column(Modifier.padding(12.dp)) {
-                    Text("${selected.eraLabel} · ${selected.lemma}", color = LivingGold, fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Image(
+                            painter = painterResource(eraCrestRes(selected.langCode)),
+                            contentDescription = selected.eraLabel,
+                            modifier = Modifier.size(20.dp).padding(end = 6.dp),
+                        )
+                        Text("${selected.eraLabel} · ${selected.lemma}", color = LivingGold, fontWeight = FontWeight.SemiBold)
+                    }
                     selected.gloss?.let { Text(it, color = InkPrimary, fontSize = 13.sp) }
                     val cousins = state.bloomedCousins[selected.id].orEmpty()
                     if (cousins.isNotEmpty()) {
@@ -189,14 +257,20 @@ fun EtymologyMapScreen(
         ) {
             items(ancestors) { node ->
                 Card(colors = CardDefaults.cardColors(containerColor = SlateSurface), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text("${node.eraLabel} · ${node.langCode} · ${node.relType}", color = InkMuted, fontSize = 12.sp)
-                        Text(node.lemma, color = LivingGold, fontWeight = FontWeight.SemiBold)
-                        node.gloss?.let { Text(it, color = InkPrimary, fontSize = 13.sp) }
-                        val cousins = state.bloomedCousins[node.id].orEmpty()
-                        if (cousins.isNotEmpty()) {
-                            Row { Text("Cousins: ", color = InkMuted, fontSize = 12.sp) }
-                            Text(cousins.joinToString(", ") { it.lemma }, color = OntologyEmerald, fontSize = 12.sp)
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Image(
+                            painter = painterResource(eraCrestRes(node.langCode)),
+                            contentDescription = node.eraLabel,
+                            modifier = Modifier.size(24.dp).padding(end = 10.dp),
+                        )
+                        Column {
+                            Text("${node.eraLabel} · ${node.langCode} · ${node.relType}", color = InkMuted, fontSize = 12.sp)
+                            Text(node.lemma, color = LivingGold, fontWeight = FontWeight.SemiBold)
+                            node.gloss?.let { Text(it, color = InkPrimary, fontSize = 13.sp) }
+                            val cousins = state.bloomedCousins[node.id].orEmpty()
+                            if (cousins.isNotEmpty()) {
+                                Text("Cousins: ${cousins.joinToString(", ") { it.lemma }}", color = OntologyEmerald, fontSize = 12.sp)
+                            }
                         }
                     }
                 }
