@@ -23,6 +23,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -41,6 +42,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.sovereign.lexiforge.LexiForgeApp
 import com.sovereign.lexiforge.ai.AiEngineMode
+import com.sovereign.lexiforge.ai.DeviceSpecInspector
+import com.sovereign.lexiforge.ai.DownloadState
+import com.sovereign.lexiforge.ai.GgufTier
 import com.sovereign.lexiforge.ai.LocalGgufLlmProvider
 import com.sovereign.lexiforge.ui.theme.HairlineBorder
 import com.sovereign.lexiforge.ui.theme.InkMuted
@@ -62,7 +66,9 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
     val ggufModels = remember { mutableStateListOf<Pair<String, Long>>() }
     val engineBusy by app.engineBusy.collectAsState()
     val sfxOn by app.soundscape.sfxEnabled.collectAsState()
-    val bgmOn by app.soundscape.bgmEnabled.collectAsState()
+    val downloadState by app.modelDownloadManager.state.collectAsState()
+    val spec = remember { app.deviceSpec }
+    var selectedTier by remember { mutableStateOf(spec.tier) }
 
     fun refreshMeta() {
         scope.launch {
@@ -71,7 +77,7 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
     }
 
     LaunchedEffect(Unit) { refreshMeta() }
-    LaunchedEffect(config.engineMode) {
+    LaunchedEffect(Unit, downloadState) {
         ggufModels.clear()
         ggufModels.addAll(LocalGgufLlmProvider(app).modelInfo())
     }
@@ -188,15 +194,70 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
 
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = androidx.compose.foundation.BorderStroke(1.dp, HairlineBorder)) {
                 Column(Modifier.padding(16.dp)) {
-                    Text("Audio Controls", color = LivingGold, fontWeight = FontWeight.SemiBold)
+                    Text("Device & On-Device AI", color = LivingGold, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    Text("RAM: ${DeviceSpecInspector.formatMb(spec.totalRamMb)} total · ${DeviceSpecInspector.formatMb(spec.availableRamMb)} free", color = InkMuted)
+                    Text("Storage: ${DeviceSpecInspector.formatMb(spec.freeStorageMb)} free", color = InkMuted)
+                    Text("ABI: ${spec.abis.take(2).joinToString(", ")} · ${spec.cpuCores} cores", color = InkMuted)
+                    if (spec.cpuFeatures.isNotEmpty()) {
+                        Text("CPU features: ${spec.cpuFeatures.joinToString(", ")}", color = InkMuted)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text("Recommended: ${spec.tier.label} — ${spec.tier.description}", color = LivingGold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        GgufTier.entries.forEach { tier ->
+                            FilterChip(
+                                selected = selectedTier == tier,
+                                onClick = { selectedTier = tier },
+                                label = { Text(tier.label) },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = { app.modelDownloadManager.download(selectedTier) },
+                        enabled = downloadState !is DownloadState.Downloading,
+                        colors = ButtonDefaults.buttonColors(containerColor = LivingGold, contentColor = ObsidianBg),
+                    ) {
+                        Text(
+                            if (selectedTier == spec.tier) "Download Recommended Model"
+                            else "Download ${selectedTier.label} (${selectedTier.sizeMb} MB)"
+                        )
+                    }
+                    when (val state = downloadState) {
+                        is DownloadState.Downloading -> {
+                            Spacer(Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = { (state.bytes.toFloat() / state.total.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text("${state.tier.label}: ${state.bytes / 1_048_576} / ${state.total / 1_048_576} MB", color = InkMuted)
+                            TextButton(onClick = { app.modelDownloadManager.cancel() }) { Text("Cancel") }
+                        }
+                        is DownloadState.Failed -> Text(state.message, color = MaterialTheme.colorScheme.error)
+                        is DownloadState.Done -> Text("Installed ${state.file.name}", color = InkMuted)
+                        is DownloadState.Cancelled, DownloadState.Idle -> Unit
+                    }
+                    if (ggufModels.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("Installed models:", color = InkMuted)
+                        ggufModels.forEach { (name, bytes) ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("${name} (${bytes / 1_048_576} MB)", modifier = Modifier.weight(1f))
+                                TextButton(onClick = { app.modelDownloadManager.delete(name) }) { Text("Delete") }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = androidx.compose.foundation.BorderStroke(1.dp, HairlineBorder)) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("Sound", color = LivingGold, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Text("SFX", modifier = Modifier.weight(1f))
+                        Text("UI Sound Effects", modifier = Modifier.weight(1f))
                         Switch(checked = sfxOn, onCheckedChange = { app.soundscape.setSfxEnabled(it) })
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Text("Ambient BGM", modifier = Modifier.weight(1f))
-                        Switch(checked = bgmOn, onCheckedChange = { app.soundscape.setBgmEnabled(it) })
                     }
                     Spacer(Modifier.height(8.dp))
                     Text("Sound-It-Out speed: ${"%.2f".format(config.soundItOutRate)}x")

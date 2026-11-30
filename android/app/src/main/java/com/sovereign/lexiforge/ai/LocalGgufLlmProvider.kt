@@ -16,6 +16,8 @@ import java.io.File
 class LocalGgufLlmProvider(
     private val context: Context,
     private val onBusyChange: (Boolean) -> Unit = {},
+    private val nCtx: Int = DEFAULT_N_CTX,
+    private val nThreads: Int = DEFAULT_N_THREADS,
 ) : LlmProvider {
     override val providerName: String = "On-Board GGUF (llama.cpp)"
 
@@ -60,8 +62,8 @@ class LocalGgufLlmProvider(
             val raw = nativeComplete(
                 File(modelDir, models.first()).absolutePath,
                 chatml,
-                DEFAULT_N_CTX,
-                DEFAULT_N_THREADS,
+                nCtx,
+                nThreads,
                 DEFAULT_MAX_TOKENS,
             )
             parseGenerated(raw)

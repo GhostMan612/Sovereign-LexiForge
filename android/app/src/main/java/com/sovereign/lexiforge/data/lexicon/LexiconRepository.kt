@@ -19,6 +19,8 @@ class LexiconRepository(private val context: Context) {
         db = null
     }
 
+    fun isReady(): Boolean = ensureOpen() != null
+
     /** Reads the db_meta table written by build_lexicon.py. */
     fun readMeta(): Map<String, String> {
         val database = ensureOpen() ?: return emptyMap()

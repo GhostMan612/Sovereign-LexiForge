@@ -27,7 +27,6 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Book
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -59,6 +58,7 @@ import com.sovereign.lexiforge.ui.etymology.EtymologyViewModel
 import com.sovereign.lexiforge.ui.mindmap.MindMapStudioScreen
 import com.sovereign.lexiforge.ui.mindmap.StudioViewModel
 import com.sovereign.lexiforge.ui.settings.SettingsSheet
+import com.sovereign.lexiforge.ui.splash.SplashOverlay
 import com.sovereign.lexiforge.ui.theme.InkMuted
 import com.sovereign.lexiforge.ui.theme.LivingGold
 import com.sovereign.lexiforge.ui.theme.ObsidianBg
@@ -66,7 +66,6 @@ import com.sovereign.lexiforge.ui.theme.SlantViolet
 import com.sovereign.lexiforge.ui.theme.SlateSurface
 import com.sovereign.lexiforge.ui.theme.SovereignLexiForgeTheme
 import com.sovereign.lexiforge.ui.voice.VoiceOrbOverlay
-import kotlinx.coroutines.flow.combine
 
 enum class LexiTab(val label: String) {
     DOSSIER("Dossier"),
@@ -104,16 +103,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onPause() {
-        super.onPause()
-        (application as LexiForgeApp).soundscape.pause()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        (application as LexiForgeApp).soundscape.resume()
-    }
-
     private fun onVoiceListenRequested() {
         if (ContextCompat.checkSelfPermission(
                 this,
@@ -139,10 +128,9 @@ fun LexiForgeRoot(
     var activeTab by remember { mutableStateOf(LexiTab.DOSSIER) }
     var voiceOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
+    var showSplash by remember { mutableStateOf(true) }
     val voiceState by voiceVm.uiState.collectAsState()
     val speaking by app.voiceOutput.isSpeaking.collectAsState()
-    val sfxOn by app.soundscape.sfxEnabled.collectAsState()
-    val bgmOn by app.soundscape.bgmEnabled.collectAsState()
 
     val orbTransition = rememberInfiniteTransition(label = "voice-orb")
     val halo by orbTransition.animateFloat(
@@ -173,16 +161,6 @@ fun LexiForgeRoot(
             activeTab = if (toRoots) LexiTab.ETYMOLOGY else LexiTab.DOSSIER
             voiceOpen = false
         }
-    }
-
-    LaunchedEffect(Unit) {
-        combine(app.voiceInput.isListening, app.voiceOutput.isSpeaking) { listening, talking ->
-            listening || talking
-        }.collect { active -> app.soundscape.setVoiceActive(active) }
-    }
-
-    LaunchedEffect(activeTab) {
-        app.soundscape.setBgm(if (activeTab == LexiTab.MINDMAP) "bgm_studio_lofi" else "bgm_title_ambient")
     }
 
     Scaffold(
@@ -263,20 +241,7 @@ fun LexiForgeRoot(
             }
             }
 
-            Row(
-                Modifier.align(Alignment.TopEnd).padding(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                FilterChip(
-                    selected = sfxOn,
-                    onClick = { app.soundscape.setSfxEnabled(!sfxOn) },
-                    label = { Text("SFX", color = if (sfxOn) LivingGold else InkMuted) },
-                )
-                FilterChip(
-                    selected = bgmOn,
-                    onClick = { app.soundscape.setBgmEnabled(!bgmOn) },
-                    label = { Text("Ambient", color = if (bgmOn) LivingGold else InkMuted) },
-                )
+            Row(Modifier.align(Alignment.TopEnd).padding(6.dp)) {
                 IconButton(onClick = { settingsOpen = true }) {
                     Icon(Icons.Rounded.Settings, contentDescription = "Settings")
                 }
@@ -298,6 +263,10 @@ fun LexiForgeRoot(
 
             if (settingsOpen) {
                 SettingsSheet(app = app, onDismiss = { settingsOpen = false })
+            }
+
+            if (showSplash) {
+                SplashOverlay(app = app, onDone = { showSplash = false })
             }
         }
     }

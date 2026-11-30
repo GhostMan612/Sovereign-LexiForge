@@ -6,7 +6,10 @@ import com.sovereign.lexiforge.ai.AiEngineMode
 import com.sovereign.lexiforge.ai.AiOrchestrator
 import com.sovereign.lexiforge.ai.LlmProvider
 import com.sovereign.lexiforge.ai.AiSettings
+import com.sovereign.lexiforge.ai.DeviceSpec
+import com.sovereign.lexiforge.ai.DeviceSpecInspector
 import com.sovereign.lexiforge.ai.FastPathRouter
+import com.sovereign.lexiforge.ai.ModelDownloadManager
 import com.sovereign.lexiforge.ai.LocalGgufLlmProvider
 import com.sovereign.lexiforge.ai.LexiconToolRegistry
 import com.sovereign.lexiforge.ai.NavigationEvent
@@ -35,6 +38,8 @@ class LexiForgeApp : Application() {
     lateinit var lexiconDownloadManager: LexiconDownloadManager
 
     val settings: AiSettings by lazy { AiSettings(this) }
+    val deviceSpec: DeviceSpec by lazy { DeviceSpecInspector(this).inspect() }
+    val modelDownloadManager: ModelDownloadManager by lazy { ModelDownloadManager(this) }
 
     private lateinit var fastPath: FastPathRouter
     private lateinit var tools: LexiconToolRegistry
@@ -81,7 +86,12 @@ class LexiForgeApp : Application() {
                 model = config.model.ifBlank { "gpt-4o-mini" },
                 apiKey = config.apiKey,
             )
-            AiEngineMode.ONBOARD_GGUF -> LocalGgufLlmProvider(this) { busy -> _engineBusy.value = busy }
+            AiEngineMode.ONBOARD_GGUF -> LocalGgufLlmProvider(
+                context = this,
+                onBusyChange = { busy -> _engineBusy.value = busy },
+                nCtx = deviceSpec.recommendedNctx,
+                nThreads = deviceSpec.safeThreads,
+            )
             AiEngineMode.OFFLINE_FAST_PATH -> StubOfflineLlmProvider()
         }
         activeProvider = provider
