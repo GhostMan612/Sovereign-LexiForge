@@ -1,6 +1,7 @@
 package com.sovereign.lexiforge
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -45,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
@@ -155,6 +157,13 @@ fun LexiForgeRoot(
         animationSpec = infiniteRepeatable(tween(900), RepeatMode.Restart),
         label = "active-ring",
     )
+
+    val activity = LocalContext.current as? Activity
+    LaunchedEffect(Unit) {
+        activity?.intent?.getStringExtra("word")?.takeIf { it.isNotBlank() }?.let { word ->
+            dossierVm.selectWord(word)
+        }
+    }
 
     LaunchedEffect(Unit) {
         voiceVm.navigationEvents.collect { event ->
