@@ -1,3 +1,5 @@
+> **Legacy planning document** — superseded by [04_ASSET_AND_AUDIO_PIPELINE.md](04_ASSET_AND_AUDIO_PIPELINE.md). Its BGM loop proposal was removed; only UI SFX ship today.
+
 # 05 — In-House Asset Vault & Toxic Creationz Studio Manifests
 
 Machine-readable manifests live in `manifests/asset_vault_manifest.json` and `manifests/tcs_audio_manifest.json`.

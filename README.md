@@ -1,129 +1,68 @@
 # Sovereign LexiForge
 
-**Offline-first native Android Dictionary, Thesaurus, Ontology, Deep Etymology Graph, Phonetic Rhyme Engine, and AI-Assisted Poem/Song Mind-Map Studio.**
+**An offline-first native Android lexical studio combining a 933,000-word dictionary, phonetic rhyme engine, semantic ontology, interactive Proto-Indo-European etymology graph, spatial poem/song mind-map canvas, voice assistant, and on-device `llama.cpp` AI runtime.**
 
 - **App Name:** `Sovereign LexiForge`
 - **Project / Shorthand Package ID:** `SovereignLexiForge`
-- **Android Namespace / Application ID:** `com.sovereign.lexiforge` *(Android Gradle requires a dot-separated lowercase namespace; `rootProject.name` is set to `SovereignLexiForge`)*
-- **Repository:** `https://github.com/GhostMan612/Sovereign-LexiForge`
+- **Android Namespace / Application ID:** `com.sovereign.lexiforge` (`minSdk 26`, `targetSdk 35`, `arm64-v8a`)
+- **Repository:** `https://github.com/GhostMan612/Sovereign-LexiForge` (branch `main`, local folder `Sovereign LexiForge`)
+- **Current Release:** `0.1.0-alpha` (verified on Motorola Moto G 2025, Android 16 / SDK 36)
 
-## Directory Map
+## Highlights
 
-```text
-Sovereign LexiForge/
-├── docs/
-│   ├── 01_MASTER_BLUEPRINT.md            # Full architecture + WO-001..WO-012 roadmap
-│   ├── 02_DATA_PIPELINE_AND_ETYMOLOGY.md # Deep etymology (PIE, morphemes, doublets) + CMU rhymes
-│   ├── 03_VOICE_AND_ONBOARD_AI_LOOP.md   # STT/TTS, Sound-It-Out, 8-tool contract, QLoRA pipeline
-│   ├── 04_UI_UX_CHROME_AND_JUICE.md      # Obsidian Ink & Living Gold UI, Canvas physics, haptics
-│   └── 05_ASSET_AND_AUDIO_MANIFESTS.md   # Drop-in specs for Godot 4 Asset Vault & TCS MCP
-├── manifests/
-│   ├── asset_vault_manifest.json         # Machine-readable visual asset spec
-│   └── tcs_audio_manifest.json           # Machine-readable SFX/BGM spec
-├── etl/
-│   ├── requirements.txt
-│   ├── schema.sql                        # Deep-etymology + phonetics + ontology + FTS5 SQLite schema
-│   ├── build_lexicon.py                  # Streaming Kaikki + CMUdict + OEWN compiler
-│   ├── test_queries.py                   # Offline SQLite verification harness
-│   └── generate_lora_dataset.py          # Synthetic QLoRA dataset generator from lexicon.db
-└── android/                              # Native Kotlin + Jetpack Compose project scaffold
-```
+- **Sub-Millisecond Offline Lexicon (`lexicon.db`)**: 933,629 words, 1,219,495 senses, 129,958 CMU phonetic entries, 2,768,479 ontology edges, 557,462 etymology nodes, 91,891 morphemes, and 19,033 etymological doublets resolving in ~1 ms with zero network access.
+- **Interactive Etymology Root Map**: Pan/zoom Jetpack Compose `Canvas` tracing words backward through historical eras to Proto-Indo-European roots, with tap-to-bloom modern English cousin discovery (`*ḱḗr` → `heart`, `cordial`).
+- **Poem & Song Mind Map Studio (`studio.db`)**: Room-persisted spatial canvas with draggable nodes, color-coded curved Bezier edges, long-press quick-spawn (`+ Rhymes`, `+ Synonyms`, `+ Root Cousins`), and a persistent lyric scratchpad with syllable counts and cadence playback.
+- **On-Device GGUF AI + Voice Loop**: Native `arm64-v8a` `llama.cpp` JNI runtime (`liblexiforge_llama.so`) paired with an 8-tool grounded ReAct loop (`LexiconToolRegistry`), `<15 ms` offline `FastPathRouter`, Sound-It-Out syllable-synced TTS, and an optional TLS-only cloud AI engine.
 
 ## Quickstart
 
-### 1. Initialize Git Repo
+### 1. Clone & Open Android Project
 ```bash
+git clone https://github.com/GhostMan612/Sovereign-LexiForge.git "Sovereign LexiForge"
 cd "Sovereign LexiForge"
-git init
-git branch -M main
-git remote add origin https://github.com/GhostMan612/Sovereign-LexiForge.git
 ```
+Configure `android/local.properties` with your Android SDK path (e.g., `sdk.dir=C:\android\sdk`), then run unit tests and build the debug APK:
+```bash
+cd android
+./gradlew :app:testDebugUnitTest :app:assembleDebug
+```
+A curated 196 KB seed `lexicon.db` is bundled in `android/app/src/main/assets/lexicon.db` so fresh builds work immediately out of the box.
 
-### 2. Build `lexicon.db` (Offline Data Pipeline)
+### 2. Build & Sideload the Full 933k-Word Lexicon
 ```bash
 cd etl
 python -m venv .venv
 # Windows: .venv\Scripts\activate | Linux/macOS: source .venv/bin/activate
-pip install -r requirements.txt
-python -m wn download oewn:2024
+pip install -r requirements.txt -r requirements-dev.txt
 
-# Download Kaikki English Wiktionary JSONL (.gz) and CMUdict (cmudict.dict), then:
-python build_lexicon.py \
-    --kaikki raw/kaikki.org-dictionary-English.jsonl.gz \
-    --cmudict raw/cmudict.dict \
-    --schema schema.sql \
-    --out ../android/app/src/main/assets/lexicon.db
+# One-command corpus download, compile, gzip, and 5-word probe verification:
+python fetch_and_build_full.py
 
-# Verify sub-10ms queries:
-python test_queries.py --db ../android/app/src/main/assets/lexicon.db
-```
+# Sideload the 763 MB lexicon.db directly into app storage via ADB:
+python push_lexicon.py --serial <DEVICE_SERIAL> --db lexicon.db
 
-### 3. Generate QLoRA Training Data for the On-Board Specialist AI
-```bash
-python generate_lora_dataset.py \
-    --db ../android/app/src/main/assets/lexicon.db \
-    --out lora_training_data.jsonl \
-    --samples 15000
-```
-
-### 4. Open Android Project
-Open `Sovereign LexiForge/android` in Android Studio (Ladybug+ / AGP 8.7+, JDK 17) and sync Gradle. Drop generated assets from **Godot 4 Asset Vault** into `android/app/src/main/res/drawable/` and **Toxic Creationz Studio** `.ogg` files into `android/app/src/main/res/raw/`.
-
-A compact **66-word seed `lexicon.db`** is committed at `android/app/src/main/assets/lexicon.db`, so a fresh clone has real senses, CMU phonetics/rhymes, ontology, morphemes, doublets and PIE lineages immediately. Rebuild it with:
-
-```bash
-cd etl
-python build_seed_db.py
-```
-
-`LexiconDownloadManager` can atomically replace it with a full `lexicon.db.gz` from the repo's latest GitHub Release when you publish one.
-
-### 5. AI engines (offline-first, hybrid cloud optional)
-The default engine is **Offline Fast-Path** — entirely on-device, no network. You can also select:
-- **On-Board GGUF**: place a Q4_K_M `.gguf` in the app's `files/models/`. `LocalGgufLlmProvider` detects it and exposes the JNI hook for `llama.cpp`.
-- **Cloud AI**: an optional OpenAI-compatible HTTPS endpoint configured live in Settings (base URL, model, API key). No PC tether or LAN Ollama path exists; cleartext is blocked. Never commit an API key.
-
-The tool-calling loop in `AiOrchestrator` is shared by all engines and always grounds answers through `LexiconToolRegistry`.
-
-### 6. ETL verification
-```bash
-cd etl
-pip install -r requirements-dev.txt
+# Run ETL verification tests:
 python -m pytest -q
 ```
 
-### 7. Full offline lexicon (150k+ words)
+### 3. Sideload an On-Device GGUF Model
 ```bash
-cd etl
-python fetch_and_build_full.py            # downloads Kaikki + CMUdict + OEWN, builds lexicon.db + .gz
-python push_lexicon.py --serial ZT4222BMWN # sideloads into the app's filesDir via run-as
+python etl/push_model.py path/to/model-Q4_K_M.gguf --serial <DEVICE_SERIAL>
 ```
-`push_lexicon.py` stops the app, pushes `etl/lexicon.db` into `files/lexicon.db`, relaunches, and verifies. Corpora land in `etl/raw/` (gitignored). The in-app **Settings** sheet (gear icon in the top chrome) shows `db_meta` and can download/upgrade the full DB from a GitHub Release via `LexiconDownloadManager`, plus switch between the offline, on-board GGUF and optional cloud AI engines and adjust Sound-It-Out speed without rebuilding.
+Open **Settings** in the app to confirm the detected model and switch AI Engine Mode to **On-Device GGUF**.
 
-### 8. Slim release DB & on-board model prep
-```bash
-cd etl
-python slim_from_full.py --full lexicon.db --out lexicon_slim.db \
-  --keep-word vigilant --keep-word melancholy --keep-word petrichor \
-  --keep-word cordial --keep-word nostalgia
-python test_queries.py --db lexicon_slim.db --word vigilant
-python generate_lora_dataset.py --db lexicon.db --out lora_lexiforge_v1.jsonl --samples 20000
-python validate_lora_dataset.py
-python train_qlora.py --data lora_lexiforge_v1.jsonl --model Qwen/Qwen2.5-1.5B-Instruct
-```
-`build_lexicon.py --mobile-slim` applies the same filter during a fresh build. The slim profile keeps the top 80k ranked lemmas plus all CMU words (175,679 total) and produces ~143 MB gzipped versus 316 MB for the full DB.
+## Documentation Index
 
-`LocalGgufLlmProvider` runs real `llama.cpp` inference via `android/app/src/main/cpp/` (NDK 27, CMake 3.22, arm64-v8a). Defaults: `nCtx=2048`, `nThreads=4`, `maxTokens=256`, ChatML prompting, compact JSON tool schemas, and `<tool_call>{...}</tool_call>` parsing for the 4-hop ReAct loop. No network is required for this engine.
-
-Sideload a Q4_K_M model:
-```bash
-cd etl
-python push_model.py lexiforge-1.5b-Q4_K_M.gguf --serial ZT4222BMWN
-```
-Settings > On-Board GGUF then shows the detected model name and size. `train_qlora.py --check-env` prints the exact train / merge / `Q4_K_M` quantization commands.
-
-### 9. Interaction notes
-- **Etymology Root Map**: tap an ancestor to bloom/collapse its modern English descendants (downward CTE from any PIE/root node); tap a modern word to open its Dossier; long-press any node to pin it to the Mind Map. Sound cues and haptics are emitted for each action.
-- **Mind Map Studio**: drag nodes to persist new `(x, y)` in `studio.db`, long-press for a grounded quick-spawn sheet (`+ Rhymes`, `+ Synonyms`, `+ Root Cousins`, `Speak`, `Delete`), and pinch/pan the canvas.
-- **Voice**: `open_word` is the 8th tool — a voice command can navigate straight to a word's Dossier or Root Map via a navigation event flow.
-- JVM unit tests for `FastPathRouter` and `AiOrchestrator` live under `android/app/src/test/java`.
+| Document | Scope |
+| :--- | :--- |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | System topology, dual-DB isolation, threading, and native JNI architecture |
+| [CHANGELOG.md](CHANGELOG.md) | Verified commit history and shipped milestones |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Environment setup (`C:\android`), test gates, and ADB workflow |
+| [SECURITY.md](SECURITY.md) | Offline-first privacy guarantees, TLS-only cloud policy, SQLite hardening |
+| [ROADMAP.md](ROADMAP.md) | Completed work orders and upcoming v1.0 milestones |
+| [docs/01_DATA_ENGINE_AND_ETL.md](docs/01_DATA_ENGINE_AND_ETL.md) | Full 17-table schema, ETL pipeline, rhyme keys, recursive PIE CTEs |
+| [docs/02_ONBOARD_AI_AND_VOICE.md](docs/02_ONBOARD_AI_AND_VOICE.md) | `llama.cpp` JNI runtime, 8-tool ReAct contract, voice loop, 20k QLoRA dataset |
+| [docs/03_UI_UX_AND_CANVAS_SPEC.md](docs/03_UI_UX_AND_CANVAS_SPEC.md) | Design tokens, 4 surfaces, graph hit-testing, and UX polish rules |
+| [docs/04_ASSET_AND_AUDIO_PIPELINE.md](docs/04_ASSET_AND_AUDIO_PIPELINE.md) | Godot 4 Asset Vault & Toxic Creationz Studio manifests + fallback generators |
+| [docs/05_DEVICE_QA_AND_RUNBOOK.md](docs/05_DEVICE_QA_AND_RUNBOOK.md) | Moto G QA runbook, deep-link verification, logcat & troubleshooting |

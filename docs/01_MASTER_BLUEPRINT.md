@@ -1,3 +1,5 @@
+> **Legacy planning document** — superseded by [README.md](../README.md) and the current guides in this folder. Kept for historical roadmap context only.
+
 # 01 — Sovereign LexiForge Master Blueprint
 
 **App:** Sovereign LexiForge (`com.sovereign.lexiforge` / `SovereignLexiForge`)  

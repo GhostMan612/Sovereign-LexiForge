@@ -1,3 +1,5 @@
+> **Legacy planning document** — superseded by [01_DATA_ENGINE_AND_ETL.md](01_DATA_ENGINE_AND_ETL.md). Kept for historical context only.
+
 # 02 — Offline Data Pipeline & Deep Etymology Architecture
 
 ## Open Source Inputs

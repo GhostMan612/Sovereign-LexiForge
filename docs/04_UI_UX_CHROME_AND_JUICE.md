@@ -1,3 +1,5 @@
+> **Legacy planning document** — superseded by [03_UI_UX_AND_CANVAS_SPEC.md](03_UI_UX_AND_CANVAS_SPEC.md). Kept for historical context only.
+
 # 04 — UI/UX Chrome, Juice & Spatial Canvas Spec
 
 ## Obsidian Ink & Living Gold Design Tokens

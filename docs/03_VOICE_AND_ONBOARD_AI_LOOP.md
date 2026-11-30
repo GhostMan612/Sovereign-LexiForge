@@ -1,3 +1,5 @@
+> **Legacy planning document** — superseded by [02_ONBOARD_AI_AND_VOICE.md](02_ONBOARD_AI_AND_VOICE.md). Its LAN Ollama Boost Mode proposal was removed; the shipped hybrid option is TLS-only cloud AI plus on-device GGUF.
+
 # 03 — Voice Loop & On-Board Specialist AI Architecture
 
 ## 1. Dual-Tier Voice Engines
