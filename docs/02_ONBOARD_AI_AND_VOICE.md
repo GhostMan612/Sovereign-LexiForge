@@ -1,0 +1,32 @@
+# 02 — On-Board AI Runtime, Voice Loop & QLoRA Pipeline
+
+## 1. Native On-Device GGUF Runtime (`llama.cpp` JNI)
+
+- **Location:** `android/app/src/main/cpp/`
+- **Pinned Engine:** `llama.cpp` `v1.0.0-b12359-b1b770d` via CMake `FetchContent` (NDK 27, CMake 3.22).
+- **ABI:** `arm64-v8a` only (matches Moto G 2025 and modern Android devices; avoids 32-bit FP16 intrinsic failures).
+- **Packaged Libraries:** `liblexiforge_llama.so`, `libllama.so`, `libggml*.so`, `libc++_shared.so`.
+- **Inference Defaults:** CPU-only (`n_gpu_layers = 0`), `nCtx = 2048`, `nThreads = 4`, `maxTokens = 256`, `temp = 0.2`, `top_p = 0.9`, `min_p = 0.05`, stopping on EOS/EOT and `<|im_end|>`.
+- **Kotlin Integration (`LocalGgufLlmProvider.kt`)**: Formats prompts in ChatML with compact JSON tool schemas, runs on `Dispatchers.Default`, exposes `isLoading` state (`Generating on-device…`), parses `<tool_call>{...}</tool_call>` blocks into `LlmResponse.toolCalls`, and calls `nativeClose()` on engine switch or app termination.
+
+## 2. Two-Speed Routing & 8-Tool ReAct Loop
+
+1. **`FastPathRouter.kt` (<15 ms, Zero LLM)**: Handles direct commands (`define X`, `sound out X`, `pronounce X`, `rhymes with X`) directly against `LexiconRepository` and `VoiceOutputEngine`.
+2. **`AiOrchestrator.kt` (Bounded ReAct Loop)**: Runs up to 4 hops (max 4 tool calls/hop), injects grounded JSON tool results back into context, and forces a final no-tool spoken answer when the hop budget is reached.
+3. **`LexiconToolRegistry.kt` (8 Grounded Tools)**:
+   - `lookup_word`, `find_rhymes`, `get_ontology`, `trace_etymology`, `reverse_search` (read `lexicon.db`)
+   - `pin_to_mindmap` (writes `studio.db` via `StudioDao`, auto-creating seed map + edges)
+   - `speak_word` (triggers normal or Sound-It-Out TTS)
+   - `open_word` (emits `NavigationEvent` to jump directly to Dossier or Root Map)
+
+## 3. Voice Loop & Sound-It-Out TTS
+
+- **STT (`AndroidVoiceInputEngine`)**: Offline-preferred `SpeechRecognizer` with live partial transcripts and runtime `RECORD_AUDIO` permission handling in `MainActivity`.
+- **TTS (`AndroidVoiceOutputEngine`)**: Queues speech via an `ArrayDeque` until `OnInitListener` reports ready. **Sound-It-Out** splits `syllable_text`, speaks at configurable `0.45x–0.80x` rate (`SettingsSheet` slider), ignores `pause_*`/`cpause_*` utterance markers to prevent flicker, and emits `activeSyllableIndex` to pulse syllable pills in sync.
+- **AudioFocus & Barge-In**: Requests `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK` during speech and cancels TTS immediately when the user taps Speak.
+
+## 4. QLoRA Training Pipeline (`etl/generate_lora_dataset.py` + `etl/train_qlora.py`)
+
+- **Validated Dataset (`etl/lora_lexiforge_v1.jsonl`)**: **20,000** multi-turn ChatML conversations containing **26,073** tool calls with 100% verified `tool_call_id` pairing.
+- **Training Prep**: Run `python etl/train_qlora.py --check-env` to inspect local CUDA/`peft`/`trl` availability and print the exact fine-tune, adapter merge, and `Q4_K_M` GGUF quantization commands for `Qwen2.5-1.5B-Instruct`.
+- **Model Sideloading**: `python etl/push_model.py --serial <SERIAL> --model <path.gguf>` stages and copies the model into `files/models/` via `run-as`.
