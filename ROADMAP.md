@@ -7,10 +7,10 @@
 - [x] **WO-003**: Interactive pan/zoom Etymology Canvas with downward recursive `findRootCousins` bloom + draggable Mind Map Canvas with Bezier edges and quick-spawn dialog.
 - [x] **WO-004**: 8-tool ReAct `AiOrchestrator`, `<15 ms` `FastPathRouter`, Sound-It-Out syllable-synced TTS, and `AudioFocus` ducking.
 - [x] **WO-005**: Procedural manifest-driven visual/audio asset packs (`2cb7af8`) + Settings Sheet (`4263789`).
-- [x] **WO-006**: Native `arm64-v8a` `llama.cpp` JNI runtime (`a41b06f`) + 20,000-conversation validated QLoRA dataset (`26,073` tool calls).
+- [x] **WO-006**: Native `arm64-v8a` `llama.cpp` JNI runtime (`24c875e`) + 20,000-conversation validated QLoRA dataset (`26,073` tool calls).
 
-- [x] **WO-007 — Chrome Cleanup & Splash Screen** (`a6d4ca9`): top bar reduced to the Settings gear only; `SoundscapeManager` is SFX-only with a UI Sound Effects switch in Settings; `SplashOverlay.kt` shows the crest and fades after the lexicon is ready.
-- [x] **WO-008 — Device Spec Inspector & Smart GGUF Downloader** (`a6d4ca9`): RAM/storage/ABI/CPU detection maps to LITE/BALANCED/PRO tiers and auto-tunes `nCtx`/`nThreads`; `ModelCatalog.kt` + `ModelDownloadManager.kt` provide verified HF URLs, progress, cancel, atomic install, and delete.
+- [x] **WO-007 — Chrome Cleanup & Splash Screen** (`d953e99`): top bar reduced to the Settings gear only; `SoundscapeManager` is SFX-only with a UI Sound Effects switch in Settings; `SplashOverlay.kt` shows the crest and fades after the lexicon is ready.
+- [x] **WO-008 — Device Spec Inspector & Smart GGUF Downloader** (`d953e99`): RAM/storage/ABI/CPU detection maps to LITE/BALANCED/PRO tiers and auto-tunes `nCtx`/`nThreads`; `ModelCatalog.kt` + `ModelDownloadManager.kt` provide verified HF URLs, progress, cancel, atomic install, and delete.
 - [x] **WO-009 — Mobile-Slim Lexicon Release Profile**: `build_lexicon.py --mobile-slim` + `slim_from_full.py` keep the top 80k ranked lemmas plus all CMU words — 175,679 words, 343.7 MB uncompressed / 142.3 MB gzipped (the `<100 MB` stretch goal was not reached).
 
 ## Next Sprint (`0.2.0-beta` — Validation & Distribution)
