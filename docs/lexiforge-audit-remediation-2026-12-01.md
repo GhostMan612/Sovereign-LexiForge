@@ -23,7 +23,8 @@ Local gates: **21 Python tests passed**, **36 Android JVM tests passed / 1 envir
 - `https://github.com/GhostMan612/Sovereign-LexiForge/releases/latest/download/lexicon_slim.db.gz` returned **HTTP 200** after publication.
 - GitHub asset ID `817588379`: **142,288,059 bytes**, uploaded state, SHA-256 `763252ae2d86f5d2b6741e533cb7a1bb7091d9180573d0887d60494d8fff7a2d`, exactly matching the locally validated archive.
 - APK inspection confirmed six raw SFX, no BGM, and a 68-word seed with three-syllable `vigilant` and SQLite quick-check `ok`.
-- First remote run [46658635247](https://github.com/GhostMan612/Sovereign-LexiForge/actions/runs/46658635247) passed ETL but failed before Android tests: the setup action's default legacy `tools` package no longer exists. The workflow now explicitly requests `platform-tools`, then installs the pinned project toolchain. A green replacement run remains to be verified; local results are not substituted for it.
+- First remote run [46658635247](https://github.com/GhostMan612/Sovereign-LexiForge/actions/runs/46658635247) passed ETL but failed before Android tests: the setup action's default legacy `tools` package no longer exists. The workflow now explicitly requests `platform-tools`, then installs the pinned project toolchain.
+- Replacement run **[46659094022](https://github.com/GhostMan612/Sovereign-LexiForge/actions/runs/46659094022)** at `7295313bd55da43cbbd8f1e7e7f130c6fb1cdc6e` completed with **success** on 2026-12-01: `etl-tests` passed (21 tests), and `android-unit-tests` passed (`BUILD SUCCESSFUL`, JDK 17). This is hosted-run evidence, not an inference from local success.
 
 Asset hashes/provenance: [release notes](releases/v0.1.0-alpha.md).
 
@@ -34,3 +35,4 @@ Asset hashes/provenance: [release notes](releases/v0.1.0-alpha.md).
 - Android platform STT's offline preference is not a guarantee. Neural offline voice, broader Unicode fast-path parsing, full localization and the original audit's remaining cosmetic/dead-code observations are outside this batch.
 - AES-GCM/Keystore migration and structural download validation do not imply cryptographic authenticity of third-party models/data. Failed legacy migration preserves the old plaintext pending explicit recovery and reports a warning.
 - JVM tests do not replace real-device stress testing of every cancellation, Room transaction or SoundPool/audio-focus interleaving.
+- Hosted CI currently emits action-runtime/setup-java deprecation warnings; the recorded run passed, but these dependencies will need routine maintenance.
