@@ -12,6 +12,10 @@ import java.io.File
 /**
  * Real on-device llama.cpp inference. Detects GGUF models under filesDir/models/
  * and drives the native engine with Moto G-friendly defaults.
+ *
+ * Prompt is split into a static systemPrefix (persona + compact tool signatures)
+ * and a dynamic turnSuffix (user prompt + grounded tool context). The native
+ * engine KV-caches the system prefix so turn 2+ skip re-encoding it.
  */
 class LocalGgufLlmProvider(
     private val context: Context,
@@ -58,10 +62,12 @@ class LocalGgufLlmProvider(
         _isLoading.value = true
         onBusyChange(true)
         try {
-            val chatml = buildChatmlPrompt(prompt, toolContextJson, tools)
-            val raw = nativeComplete(
+            val systemPrefix = buildSystemPrefix(tools)
+            val turnSuffix = buildTurnSuffix(prompt, toolContextJson)
+            val raw = nativeGenerateWithPrefix(
                 File(modelDir, models.first()).absolutePath,
-                chatml,
+                systemPrefix,
+                turnSuffix,
                 nCtx,
                 nThreads,
                 DEFAULT_MAX_TOKENS,
@@ -82,27 +88,45 @@ class LocalGgufLlmProvider(
         const val DEFAULT_N_THREADS = 4
         const val DEFAULT_MAX_TOKENS = 128
 
-        private const val SYSTEM_PROMPT =
-            "You are LexiForge, an offline-first linguistic assistant. " +
-                "Call tools for definitions, rhymes, ontology and etymology. " +
-                "Emit tool calls as <tool_call>{\"name\":\"tool\",\"arguments\":{...}}</tool_call>. " +
-                "Never invent roots or rhymes. Keep replies to 1-3 vivid sentences."
+        /** Compact 1-line tool signatures for the on-device system prefix. */
+        private val TOOL_SIGNATURES = mapOf(
+            "lookup_word" to "lookup_word(lemma)",
+            "find_rhymes" to "find_rhymes(word, syllables?)",
+            "get_ontology" to "get_ontology(word, relation)",
+            "trace_etymology" to "trace_etymology(word)",
+            "reverse_search" to "reverse_search(keywords)",
+            "pin_to_mindmap" to "pin_to_mindmap(word, branch_type?)",
+            "speak_word" to "speak_word(word, mode?)",
+            "open_word" to "open_word(word, target?)",
+        )
 
-        /** ChatML prompt with compact JSON tool schemas and grounded tool context. */
-        fun buildChatmlPrompt(prompt: String, toolContextJson: String, tools: List<ToolSpec>): String {
-            val schemas = tools.joinToString(", ") { spec ->
-                "{\"name\":\"${spec.name.replace("\"", "\\\"")}\"," +
-                    "\"description\":\"${spec.description.replace("\"", "\\\"")}\"," +
-                    "\"parameters\":${spec.parametersJson}}"
-            }
+        /** Stable for the same allowed tools, independent of turn text or cloud schema metadata. */
+        fun buildSystemPrefix(tools: List<ToolSpec>): String {
+            val allowedNames = tools.map { it.name }.toSet()
+            val signatures = TOOL_SIGNATURES.filterKeys { it in allowedNames }.values
             return buildString {
                 append("<|im_start|>system\n")
-                append(SYSTEM_PROMPT)
-                append("\nTools: [$schemas]\nTool context: ")
-                append(toolContextJson.ifBlank { "{}" })
+                append("You are LexiForge, an offline-first linguistic assistant. ")
+                append("Call tools for definitions, rhymes, ontology and etymology. ")
+                append("Never invent roots or rhymes. Keep replies to 1-3 vivid sentences.\n")
+                if (signatures.isEmpty()) {
+                    append("No tools available. Answer using the provided context without tool calls.\n")
+                } else {
+                    append("Tools:\n")
+                    append(signatures.joinToString("\n"))
+                    append("\nEmit tool calls as <tool_call>{\"name\":\"...\",\"args\":{...}}</tool_call>\n")
+                }
                 append("<|im_end|>\n")
+            }
+        }
+
+        /** Dynamic turn suffix: user prompt + grounded tool context. Changes every turn. */
+        fun buildTurnSuffix(prompt: String, toolContextJson: String): String {
+            return buildString {
                 append("<|im_start|>user\n")
                 append(prompt)
+                append("\nTool context: ")
+                append(toolContextJson.ifBlank { "{}" })
                 append("<|im_end|>\n")
                 append("<|im_start|>assistant\n")
             }
@@ -121,7 +145,8 @@ class LocalGgufLlmProvider(
                 val name = callObject.optString("name")
                 if (name.isBlank()) return@forEach
                 val arguments = mutableMapOf<String, String>()
-                val args = runCatching { JSONObject(callObject.optString("arguments", "{}")) }.getOrNull()
+                // Accept the former key too, for existing fine-tunes emitting "arguments".
+                val args = callObject.optJSONObject("args") ?: callObject.optJSONObject("arguments")
                 args?.keys()?.forEach { key -> arguments[key] = args.get(key).toString() }
                 calls += ToolCall(name, arguments)
             }
@@ -137,9 +162,10 @@ class LocalGgufLlmProvider(
         }.getOrDefault(false)
 
         @JvmStatic
-        private external fun nativeComplete(
+        private external fun nativeGenerateWithPrefix(
             modelPath: String,
-            prompt: String,
+            systemPrefix: String,
+            turnSuffix: String,
             nCtx: Int,
             nThreads: Int,
             maxTokens: Int,

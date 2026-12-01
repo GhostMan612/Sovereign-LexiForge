@@ -15,7 +15,7 @@
 # 1. Verify Python ETL suite (14 tests)
 python -m pytest etl -q
 
-# 2. Run Android JVM tests (14 active, 1 gated cloud skipped) & compile arm64 APK
+# 2. Run Android JVM tests (22 active, 1 gated cloud skipped) & compile arm64 APK
 cd android
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 
@@ -45,3 +45,26 @@ adb -s ZT4222BMWN logcat -d | grep -E "FATAL|AndroidRuntime|UnsatisfiedLinkError
 # Capture fresh UI screenshot
 adb -s ZT4222BMWN exec-out screencap -p > docs/screenshots/verify.png
 ```
+
+## GGUF Cold/Warm System-Prefix Benchmark (Debug APK)
+
+Select **On-Device GGUF** in Settings and install the LITE model first. The debug-only `ai_prompt` extra uses the same routing as voice input. In PowerShell, pass the whole remote shell command as one string to preserve spaces:
+
+```powershell
+$adb = 'C:\android\sdk\platform-tools\adb.exe'
+& $adb -s ZT4222BMWN shell am force-stop com.sovereign.lexiforge
+& $adb -s ZT4222BMWN shell "am start -W --activity-clear-top -n com.sovereign.lexiforge/.MainActivity --es ai_prompt 'Write a single vivid sentence about petrichor and rain.'"
+& $adb -s ZT4222BMWN shell pidof com.sovereign.lexiforge
+```
+
+Wait for the reply and `generated … tok/s` in `LexiForgeLlama`. Then launch the second prompt **without force-stopping or switching engines**:
+
+```powershell
+& $adb -s ZT4222BMWN shell "am start -W --activity-clear-top -n com.sovereign.lexiforge/.MainActivity --es ai_prompt 'Write a single vivid sentence about moonlight and snow.'"
+& $adb -s ZT4222BMWN shell pidof com.sovereign.lexiforge
+& $adb -s ZT4222BMWN logcat -d -v threadtime -s LexiForgeLlama:I '*:S'
+```
+
+Verify both launches retain the same PID. `--activity-clear-top` recreates the standard Activity so the debug extra is consumed again, but retains the Application/native engine. Expect `cache_hit=0` then `cache_hit=1`, with `decoded_tokens` falling from prefix + suffix to suffix only. Compare `total_ms` (which includes cold prefix work), not only `suffix_ms`; model load is logged separately. Confirm both full transcripts/replies in the UI and check logcat for native/JNI crashes. This caches the static instructions, **not** conversation history.
+
+Recorded results: [Moto G cold/warm prefix benchmark](benchmarks/moto_gguf_prefix.md).

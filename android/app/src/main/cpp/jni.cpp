@@ -14,6 +14,7 @@
 namespace {
 
 constexpr int MAX_GENERATION_MS = 30000;
+using Clock = std::chrono::steady_clock;
 
 struct Engine {
     std::string path;
@@ -22,28 +23,29 @@ struct Engine {
     llama_context * ctx = nullptr;
     llama_sampler * sampler = nullptr;
     int ctx_size = 0;
+    std::string cached_prefix_str;
+    int cached_prefix_len = 0;
 };
 
 std::mutex g_mutex;
 Engine g_engine;
 bool g_backend = false;
 
+long long elapsed_ms(Clock::time_point start) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+}
+
+void clear_context() {
+    llama_memory_clear(llama_get_memory(g_engine.ctx), true);
+    g_engine.cached_prefix_str.clear();
+    g_engine.cached_prefix_len = 0;
+}
+
 void release_engine() {
-    if (g_engine.sampler) {
-        llama_sampler_free(g_engine.sampler);
-        g_engine.sampler = nullptr;
-    }
-    if (g_engine.ctx) {
-        llama_free(g_engine.ctx);
-        g_engine.ctx = nullptr;
-    }
-    if (g_engine.model) {
-        llama_model_free(g_engine.model);
-        g_engine.model = nullptr;
-    }
-    g_engine.path.clear();
-    g_engine.vocab = nullptr;
-    g_engine.ctx_size = 0;
+    if (g_engine.sampler) llama_sampler_free(g_engine.sampler);
+    if (g_engine.ctx) llama_free(g_engine.ctx);
+    if (g_engine.model) llama_model_free(g_engine.model);
+    g_engine = Engine{};
 }
 
 bool ensure_engine(const std::string & path, int n_ctx, int n_threads) {
@@ -52,11 +54,12 @@ bool ensure_engine(const std::string & path, int n_ctx, int n_threads) {
         g_backend = true;
     }
     if (g_engine.model && g_engine.path == path && g_engine.ctx_size == n_ctx) {
+        llama_set_n_threads(g_engine.ctx, n_threads, n_threads);
         return true;
     }
     release_engine();
 
-    const auto start = std::chrono::steady_clock::now();
+    const auto start = Clock::now();
     llama_model_params mparams = llama_model_default_params();
     mparams.n_gpu_layers = 0; // pure on-device CPU inference
     llama_model * model = llama_model_load_from_file(path.c_str(), mparams);
@@ -85,10 +88,7 @@ bool ensure_engine(const std::string & path, int n_ctx, int n_threads) {
     g_engine.ctx = ctx;
     g_engine.sampler = chain;
     g_engine.ctx_size = n_ctx;
-
-    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - start).count();
-    LOGI("loaded model in %lld ms (n_ctx=%d, n_threads=%d)", static_cast<long long>(ms), n_ctx, n_threads);
+    LOGI("loaded model in %lld ms (n_ctx=%d, n_threads=%d)", elapsed_ms(start), n_ctx, n_threads);
     return true;
 }
 
@@ -96,96 +96,173 @@ jstring jstring_from(JNIEnv * env, const std::string & text) {
     return env->NewStringUTF(text.c_str());
 }
 
+std::string string_from(JNIEnv * env, jstring value) {
+    const char * raw = env->GetStringUTFChars(value, nullptr);
+    if (!raw) return {};
+    std::string text(raw);
+    env->ReleaseStringUTFChars(value, raw);
+    return text;
+}
+
+bool tokenize_all(const std::string & text, bool add_special, std::vector<llama_token> & tokens) {
+    tokens.resize(static_cast<size_t>(g_engine.ctx_size));
+    int ntok = llama_tokenize(g_engine.vocab, text.c_str(), static_cast<int32_t>(text.size()),
+                             tokens.data(), static_cast<int32_t>(tokens.size()), add_special, true);
+    if (ntok < 0) {
+        tokens.resize(static_cast<size_t>(-ntok));
+        ntok = llama_tokenize(g_engine.vocab, text.c_str(), static_cast<int32_t>(text.size()),
+                             tokens.data(), static_cast<int32_t>(tokens.size()), add_special, true);
+    }
+    if (ntok <= 0) return false;
+    tokens.resize(static_cast<size_t>(ntok));
+    return true;
+}
+
+bool decode_tokens(llama_token * tokens, int count, int start_pos) {
+    llama_batch batch = llama_batch_init(count, 0, 1);
+    batch.n_tokens = count;
+    for (int i = 0; i < count; ++i) {
+        batch.token[i] = tokens[i];
+        batch.pos[i] = start_pos + i;
+        batch.n_seq_id[i] = 1;
+        batch.seq_id[i][0] = 0;
+        batch.logits[i] = (i == count - 1);
+    }
+    const int rc = llama_decode(g_engine.ctx, batch);
+    // Include completed CPU work in timings, not just asynchronous graph submission.
+    llama_synchronize(g_engine.ctx);
+    llama_batch_free(batch);
+    return rc == 0;
+}
+
 } // namespace
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeComplete(
+Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeGenerateWithPrefix(
     JNIEnv * env,
-    jobject /* thiz */,
+    jclass /* clazz */,
     jstring jModelPath,
-    jstring jPrompt,
+    jstring jSystemPrefix,
+    jstring jTurnSuffix,
     jint nCtx,
     jint nThreads,
     jint maxTokens) {
 
     std::lock_guard<std::mutex> lock(g_mutex);
-    const char * rawPath = env->GetStringUTFChars(jModelPath, nullptr);
-    const char * rawPrompt = env->GetStringUTFChars(jPrompt, nullptr);
-    const std::string path(rawPath ? rawPath : "");
-    const std::string prompt(rawPrompt ? rawPrompt : "");
-    env->ReleaseStringUTFChars(jModelPath, rawPath);
-    env->ReleaseStringUTFChars(jPrompt, rawPrompt);
+    const std::string path = string_from(env, jModelPath);
+    if (env->ExceptionCheck()) return nullptr;
+    const std::string system_prefix = string_from(env, jSystemPrefix);
+    if (env->ExceptionCheck()) return nullptr;
+    const std::string turn_suffix = string_from(env, jTurnSuffix);
+    if (env->ExceptionCheck()) return nullptr;
 
+    if (nCtx <= 0 || nThreads <= 0 || maxTokens <= 0 || maxTokens >= nCtx) {
+        return jstring_from(env, "GGUF_INVALID_CONFIG");
+    }
     if (!ensure_engine(path, nCtx, nThreads)) {
         LOGW("model load failed: %s", path.c_str());
         return jstring_from(env, "GGUF_LOAD_FAILED");
     }
 
-    // Each completion is an independent turn; stale KV state would leak prior prompts.
-    llama_memory_clear(llama_get_memory(g_engine.ctx), true);
+    const auto prefill_start = Clock::now();
+    llama_memory_t mem = llama_get_memory(g_engine.ctx);
+    bool cache_hit = g_engine.cached_prefix_len > 0 &&
+                     g_engine.cached_prefix_str == system_prefix &&
+                     llama_memory_seq_pos_min(mem, 0) == 0 &&
+                     llama_memory_seq_pos_max(mem, 0) >= g_engine.cached_prefix_len - 1;
+
+    std::vector<llama_token> prefix_tokens;
+    std::vector<llama_token> suffix_tokens;
+    // Only the prefix may insert BOS; a suffix is a continuation of the same sequence.
+    if (!tokenize_all(turn_suffix, false, suffix_tokens)) {
+        return jstring_from(env, "GGUF_TOKENIZE_FAILED");
+    }
+    if (cache_hit && !llama_memory_seq_rm(mem, 0, g_engine.cached_prefix_len, -1)) {
+        LOGW("prefix trim unsupported; rebuilding full prefix");
+        cache_hit = false;
+    }
+    if (!cache_hit && !tokenize_all(system_prefix, true, prefix_tokens)) {
+        clear_context();
+        return jstring_from(env, "GGUF_TOKENIZE_FAILED");
+    }
+    const int prefix_len = cache_hit ? g_engine.cached_prefix_len : static_cast<int>(prefix_tokens.size());
+    const int suffix_len = static_cast<int>(suffix_tokens.size());
+    // Never truncate the cached system instruction or silently drop a user request/tool result.
+    if (prefix_len + suffix_len > nCtx - maxTokens) {
+        LOGW("context full: prefix=%d suffix=%d reserved_output=%d n_ctx=%d",
+             prefix_len, suffix_len, maxTokens, nCtx);
+        return jstring_from(env, "Prompt exceeds the on-device context window; shorten the request or tool results.");
+    }
+
     llama_sampler_reset(g_engine.sampler);
-
-    std::vector<llama_token> tokens(static_cast<size_t>(nCtx));
-    int ntok = llama_tokenize(g_engine.vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
-                              tokens.data(), static_cast<int32_t>(tokens.size()), true, true);
-    if (ntok < 0) {
-        tokens.resize(static_cast<size_t>(-ntok));
-        ntok = llama_tokenize(g_engine.vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
-                              tokens.data(), static_cast<int32_t>(tokens.size()), true, true);
-    }
-    if (ntok <= 0) return jstring_from(env, "");
-    if (ntok > nCtx) {
-        // Keep the tail of the prompt so the instruction survives.
-        std::vector<llama_token> trimmed(tokens.end() - nCtx, tokens.end());
-        tokens.swap(trimmed);
-        ntok = nCtx;
+    long long prefix_ms = 0;
+    if (!cache_hit) {
+        clear_context();
+        const auto prefix_start = Clock::now();
+        if (!decode_tokens(prefix_tokens.data(), prefix_len, 0)) {
+            LOGW("system prefix decode failed (%d tokens)", prefix_len);
+            clear_context();
+            return jstring_from(env, "GGUF_DECODE_FAILED");
+        }
+        prefix_ms = elapsed_ms(prefix_start);
+        g_engine.cached_prefix_str = system_prefix;
+        g_engine.cached_prefix_len = prefix_len;
     }
 
-    const auto prefillStart = std::chrono::steady_clock::now();
-    llama_batch batch = llama_batch_get_one(tokens.data(), ntok);
-    if (llama_decode(g_engine.ctx, batch) != 0) {
-        LOGW("prompt decode failed (%d tokens)", ntok);
+    const auto suffix_start = Clock::now();
+    if (!decode_tokens(suffix_tokens.data(), suffix_len, prefix_len)) {
+        LOGW("turn suffix decode failed (%d tokens at pos %d)", suffix_len, prefix_len);
+        clear_context();
         return jstring_from(env, "GGUF_DECODE_FAILED");
     }
-    const auto prefillMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - prefillStart).count();
-    LOGI("prefill %d tokens in %lld ms", ntok, static_cast<long long>(prefillMs));
+    LOGI("prefill cache_hit=%d prefix_tokens=%d suffix_tokens=%d decoded_tokens=%d prefix_ms=%lld suffix_ms=%lld total_ms=%lld",
+         cache_hit ? 1 : 0, prefix_len, suffix_len, (cache_hit ? 0 : prefix_len) + suffix_len,
+         prefix_ms, elapsed_ms(suffix_start), elapsed_ms(prefill_start));
 
     std::string output;
     output.reserve(1024);
-    const auto genStart = std::chrono::steady_clock::now();
+    const auto gen_start = Clock::now();
     int generated = 0;
+    int pos = prefix_len + suffix_len;
     for (int i = 0; i < maxTokens; ++i) {
-        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - genStart).count();
-        if (elapsedMs >= MAX_GENERATION_MS) {
+        if (elapsed_ms(gen_start) >= MAX_GENERATION_MS) {
             LOGW("generation deadline hit after %d tokens", generated);
             break;
         }
-
         llama_token id = llama_sampler_sample(g_engine.sampler, g_engine.ctx, -1);
-        if (id == llama_vocab_eos(g_engine.vocab) || id == llama_vocab_eot(g_engine.vocab)) break;
+        if (llama_vocab_is_eog(g_engine.vocab, id)) break;
 
         char piece[256];
-        int written = llama_token_to_piece(g_engine.vocab, id, piece, sizeof(piece), 0, true);
-        if (written < 0) break;
-        output.append(piece, static_cast<size_t>(written));
+        const int written = llama_token_to_piece(g_engine.vocab, id, piece, sizeof(piece), 0, true);
+        if (written < 0) {
+            std::vector<char> large_piece(static_cast<size_t>(-written));
+            const int size = llama_token_to_piece(g_engine.vocab, id, large_piece.data(), -written, 0, true);
+            if (size < 0) break;
+            output.append(large_piece.data(), static_cast<size_t>(size));
+        } else {
+            output.append(piece, static_cast<size_t>(written));
+        }
         ++generated;
-        if (output.find("<|im_end|>") != std::string::npos) break;
-
-        batch = llama_batch_get_one(&id, 1);
-        if (llama_decode(g_engine.ctx, batch) != 0) break;
+        const auto end = output.find("<|im_end|>");
+        if (end != std::string::npos) {
+            output.resize(end);
+            break;
+        }
+        if (!decode_tokens(&id, 1, pos++)) {
+            LOGW("generation decode failed at pos %d", pos - 1);
+            clear_context();
+            break;
+        }
     }
 
-    const auto genMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - genStart).count();
-    const double tokPerSec = genMs > 0 ? (generated * 1000.0 / static_cast<double>(genMs)) : 0.0;
-    LOGI("generated %d tokens in %lld ms (%.1f tok/s)", generated, static_cast<long long>(genMs), tokPerSec);
+    const auto gen_ms = elapsed_ms(gen_start);
+    const double tok_per_sec = gen_ms > 0 ? generated * 1000.0 / gen_ms : 0.0;
+    LOGI("generated %d tokens in %lld ms (%.1f tok/s)", generated, gen_ms, tok_per_sec);
     return jstring_from(env, output);
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeClose(JNIEnv * /* env */, jobject /* thiz */) {
+Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeClose(JNIEnv * /* env */, jclass /* clazz */) {
     std::lock_guard<std::mutex> lock(g_mutex);
     release_engine();
 }

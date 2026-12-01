@@ -7,6 +7,7 @@
 - **Android Namespace / Application ID:** `com.sovereign.lexiforge` (`minSdk 26`, `targetSdk 35`, `arm64-v8a`)
 - **Repository:** `https://github.com/GhostMan612/Sovereign-LexiForge` (branch `main`, local folder `Sovereign LexiForge`)
 - **Current Release:** `0.1.0-alpha` (verified on Motorola Moto G 2025, Android 16 / SDK 36)
+- **License:** [MIT](LICENSE) — copyright 2026 Glenn Lee Clark IV / GhostMan612. External datasets and model weights retain their own licenses.
 
 ## Highlights
 

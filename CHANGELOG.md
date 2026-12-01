@@ -2,6 +2,14 @@
 
 All notable verified milestones for **Sovereign LexiForge** (`0.1.0-alpha`).
 
+## Compact Local Prompts, Static KV Prefix & MIT License
+- Replaced local JSON Schemas with eight compact tool signatures in a stable ChatML system prefix; user text and grounded tool context live in a separate turn suffix. Cloud tool schemas are unchanged.
+- Added `nativeGenerateWithPrefix`: identical prefixes retain their sequence-0 KV positions, stale suffix/output KV is removed, and only the new suffix is decoded at the cached prefix length. Changed prefixes, model/context rebuilds, decode failures and `nativeClose()` invalidate the cache.
+- Tokenization preserves exact token counts and adds special tokens only to the prefix. Decode batches use explicit positions and last-token logits; oversized input is rejected with output space reserved. The parser supports compact `args` and legacy `arguments`.
+- Verified on Moto G 2025 (`ZT4222BMWN`): cold-prefix prefill **4,595 ms** (146 tokens) vs warm-prefix prefill **945 ms** (23 tokens), **12.5 tok/s** generation on both turns, same PID, both replies displayed and no detected native crash. This single-pair measurement is a **79.4%** prefill reduction, not a statistical benchmark. See [raw timing evidence](docs/benchmarks/moto_gguf_prefix.md).
+- Verification: Android JVM tests **22 passed / 1 gated cloud test skipped**, `assembleDebug` successful; ETL tests **14 passed**.
+- Added root `LICENSE`: MIT, copyright 2026 Glenn Lee Clark IV / GhostMan612. External data/model licenses remain separate.
+
 ## Chrome, Splash & Smart On-Device AI (`d953e99`, `054b3b9`, `ec89e7c`)
 - Removed top-bar `SFX`/`Ambient` chips; `SoundscapeManager` is now SFX-only with a single UI Sound Effects switch inside Settings.
 - Added `ui/splash/SplashOverlay.kt`: crest + title, fades out after `LexiconRepository.isReady()`.
