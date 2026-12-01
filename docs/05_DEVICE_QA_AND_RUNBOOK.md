@@ -15,7 +15,7 @@
 # 1. Verify Python ETL suite (21 tests)
 python -m pytest etl -q
 
-# 2. Run Android JVM tests (36 active, 1 gated cloud skipped) & compile arm64 APK
+# 2. Run Android JVM tests (37 active, 1 gated cloud skipped) & compile arm64 APK
 cd android
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 

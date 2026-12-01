@@ -57,4 +57,16 @@ class AiSettingsTest {
         assertEquals(0.7f, values["sound_it_out_rate"])
         verify(exactly = 0) { secrets.write(any()) }
     }
+
+    @Test fun `applying unrelated settings after migration failure preserves the recoverable key`() {
+        values["boost_api_key"] = "recoverable-key"
+        every { secrets.write(any()) } throws IllegalStateException("Keystore unavailable")
+        val settings = AiSettings(context, secrets)
+        val config = settings.load()
+        settings.save(config.copy(model = "different-model"))
+        assertEquals("recoverable-key", values["boost_api_key"])
+        assertEquals("different-model", values["boost_model"])
+        assertNotNull(settings.apiKeyError)
+        verify(exactly = 0) { secrets.write("") }
+    }
 }

@@ -97,7 +97,7 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
             app.settings.save(applied)
             app.configureAi(applied)
             config = applied
-            settingsError = null
+            settingsError = app.settings.apiKeyError
         }.onFailure { settingsError = it.message ?: "Could not apply settings" }
     }
 

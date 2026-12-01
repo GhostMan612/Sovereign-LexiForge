@@ -47,15 +47,17 @@ class AiSettings(context: Context, private val apiKeys: ApiKeyStore = KeystoreAp
     }
 
     fun save(config: AiConfig) {
-        apiKeys.write(config.apiKey)
-        prefs.edit()
+        // A blank recovery draft is not permission to erase an unreadable saved key.
+        val preserveUnavailableKey = apiKeyError != null && config.apiKey.isBlank()
+        if (!preserveUnavailableKey) apiKeys.write(config.apiKey)
+        val edit = prefs.edit()
             .putString(KEY_MODE, config.engineMode.name)
             .putString(KEY_BASE_URL, config.baseUrl)
             .putString(KEY_MODEL, config.model)
-            .remove(KEY_API_KEY)
             .putFloat(KEY_RATE, config.soundItOutRate)
-            .commit().also { check(it) { "Could not save settings" } }
-        apiKeyError = null
+        if (!preserveUnavailableKey) edit.remove(KEY_API_KEY)
+        check(edit.commit()) { "Could not save settings" }
+        if (!preserveUnavailableKey) apiKeyError = null
     }
 
     /** Rate-only saves must not rewrite cloud secrets or rebuild the AI provider. */

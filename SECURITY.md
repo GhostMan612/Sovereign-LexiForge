@@ -9,7 +9,7 @@ Sovereign LexiForge is designed from the ground up as a **local-first, zero-tele
 - **No Backup Leakage**: `AndroidManifest.xml` enforces `android:allowBackup="false"` so private creative drafts (`studio.db`), API keys, and local settings are not silently uploaded to third-party cloud backup services.
 - **Minimal Permissions**: Only `RECORD_AUDIO` (requested at runtime when using the Voice Orb) and `INTERNET` (used only when the user explicitly triggers DB/model downloads or enables optional cloud hybrid mode).
 - **Platform Speech Caveat**: Android's `EXTRA_PREFER_OFFLINE` is a hint, not a guarantee. Speech recognition may use the platform provider's network if an offline language pack is unavailable. Typed commands and local GGUF inference do not require it.
-- **Cloud Keys at Rest**: AES-GCM ciphertext and IV are stored separately from ordinary settings; the non-exportable AES key is held in Android Keystore. Legacy plaintext is removed only after successful encryption. Failed migration is reported and may leave the legacy value pending recovery; hardware-backed protection is device-dependent.
+- **Cloud Keys at Rest**: AES-GCM ciphertext and IV are stored separately from ordinary settings; the non-exportable AES key is held in Android Keystore. Legacy plaintext is removed only after successful encryption. Failed migration is reported and may leave the legacy value pending recovery; applying unrelated settings with a blank recovery draft does not delete it. Hardware-backed protection is device-dependent.
 
 ## Database & Input Hardening
 
