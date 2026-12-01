@@ -6,6 +6,9 @@ import androidx.lifecycle.viewModelScope
 import com.sovereign.lexiforge.LexiForgeApp
 import com.sovereign.lexiforge.data.lexicon.EtymologyNode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +33,8 @@ class EtymologyViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
+    private var loadJob: Job? = null
+    private var bloomJob: Job? = null
 
     /** Ancestor node id -> modern English words descended from it. */
     val bloomedCousins: StateFlow<Map<Long, List<EtymologyNode>>> = uiState
@@ -41,7 +46,9 @@ class EtymologyViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun load(seedWord: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+        loadJob?.cancel()
+        bloomJob?.cancel()
+        loadJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     seedWord = seedWord,
@@ -52,14 +59,16 @@ class EtymologyViewModel(application: Application) : AndroidViewModel(applicatio
                     error = null,
                 )
             }
-            val dossier = runCatching { lexicon.lookupDossier(seedWord) }.getOrNull()
+            val dossier = withContext(Dispatchers.IO) { runCatching { lexicon.lookupDossier(seedWord) }.getOrNull() }
+            ensureActive()
             if (dossier == null) {
                 _uiState.update {
                     it.copy(isLoading = false, error = "$seedWord has no etymology entry in the local lexicon.")
                 }
                 return@launch
             }
-            val nodes = runCatching { lexicon.traceEtymology(dossier.id) }.getOrDefault(emptyList())
+            val nodes = withContext(Dispatchers.IO) { runCatching { lexicon.traceEtymology(dossier.id) }.getOrDefault(emptyList()) }
+            ensureActive()
             _uiState.update { it.copy(seedWord = dossier.lemma, nodes = nodes, isLoading = false) }
         }
     }
@@ -73,8 +82,10 @@ class EtymologyViewModel(application: Application) : AndroidViewModel(applicatio
             _uiState.update { it.copy(bloomedCousins = it.bloomedCousins - node.id) }
             return
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            val cousins = runCatching { lexicon.findRootCousins(node.id) }.getOrDefault(emptyList())
+        bloomJob?.cancel()
+        bloomJob = viewModelScope.launch {
+            val cousins = withContext(Dispatchers.IO) { runCatching { lexicon.findRootCousins(node.id) }.getOrDefault(emptyList()) }
+            ensureActive()
             _uiState.update { it.copy(bloomedCousins = it.bloomedCousins + (node.id to cousins)) }
         }
     }

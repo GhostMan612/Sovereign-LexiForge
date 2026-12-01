@@ -2,7 +2,7 @@
 """
 Build a compact, self-contained seed lexicon.db for fresh installs.
 
-No external corpora are required. The curated seed contains ~50 high-value words
+No external corpora are required. The curated seed contains exactly 68 high-value words
 with full senses, CMU-style phonetics/rhyme keys, ontology edges, morphemes,
 doublets, and recursive PIE lineages, so every screen has real data offline.
 
@@ -24,6 +24,10 @@ from build_lexicon import (
 
 # lemma, pos, IPA, hyphenation, ARPAbet variants, freq rank, first era, etymology summary, senses
 SEED_WORDS = [
+    dict(lemma="vigilant", pos="adj", ipa="/ˈvɪdʒ.ɪ.lənt/", hyph=["vig", "i", "lant"],
+         arpabet=["V IH1 JH AH0 L AH0 N T"], freq=6000, era="15c Latin",
+         etym="From Latin vigilans, present participle of vigilare 'to keep watch', from vigil 'awake'.",
+         senses=[("Watchful and alert to possible danger or difficulty.", [], "The vigilant guard watched the gate.")]),
     dict(lemma="melancholy", pos="adj", ipa="/ˈmɛl.ən.kɒl.i/", hyph=["mel", "an", "chol", "y"],
          arpabet=["M EH1 L AH0 N K AA2 L IY0"], freq=900, era="17c Middle French",
          etym="From French mélancolie, from Latin melancholia, from Ancient Greek μελαγχολία 'black bile' — one of the four humours.",
@@ -173,7 +177,7 @@ SEED_WORDS = [
     dict(lemma="dark", pos="adj", ipa="/dɑːrk/", hyph=["dark"],
          arpabet=["D AA1 R K"], freq=190, era="Old English",
          etym="From Old English deorc, from Proto-Germanic *derkaz.",
-         senses=[("Having little or no light.", [], "A dark, warmstudy.")]),
+          senses=[("Having little or no light.", [], "A dark, warm study.")]),
     dict(lemma="deep", pos="adj", ipa="/diːp/", hyph=["deep"],
          arpabet=["D IY1 P"], freq=230, era="Old English",
          etym="From Old English dēop, from Proto-Germanic *deupaz.",

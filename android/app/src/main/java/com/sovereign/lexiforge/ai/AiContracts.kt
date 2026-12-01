@@ -19,12 +19,14 @@ data class ToolSpec(
 data class LlmResponse(
     val content: String = "",
     val toolCalls: List<ToolCall> = emptyList(),
+    val requiresModelSetup: Boolean = false,
 )
 
 data class AssistantTurn(
     val spokenReply: String,
     val suggestedWords: List<String> = emptyList(),
     val toolEvents: List<String> = emptyList(),
+    val requiresModelSetup: Boolean = false,
 )
 
 interface LlmProvider {
@@ -34,15 +36,22 @@ interface LlmProvider {
 }
 
 /**
- * Placeholder provider used until a GGUF runtime or Boost endpoint is configured.
+ * Setup guidance when only deterministic offline commands are enabled.
  * The offline fast path still works; this only handles the fallback turn.
  */
 class StubOfflineLlmProvider : LlmProvider {
-    override val providerName: String = "On-Board Specialist (Stub)"
+    override val providerName: String = "Offline Commands (AI model not configured)"
     override suspend fun complete(prompt: String, toolContextJson: String, tools: List<ToolSpec>): LlmResponse {
         return LlmResponse(
-            content = "On-board AI is ready for your GGUF model or Boost endpoint. " +
-                "Fast-path dictionary, rhymes, and root tracing are live offline.",
+            content = MODEL_SETUP_MESSAGE,
+            requiresModelSetup = true,
         )
     }
 }
+
+const val MODEL_SETUP_MESSAGE =
+    "No on-device AI model is configured. Open Settings → On-Device AI and download your recommended GGUF, " +
+        "then select On-Device GGUF. You can already use offline commands such as 'define vigilant', " +
+        "'rhymes with rain', or 'pronounce cordial'."
+
+class OnDeviceAiException(message: String) : IllegalStateException(message)

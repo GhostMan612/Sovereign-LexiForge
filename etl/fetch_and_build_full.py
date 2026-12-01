@@ -8,6 +8,7 @@ harness on five probe words, and prints size/row counts.
 """
 import argparse
 import gzip
+import hashlib
 import os
 import shutil
 import sqlite3
@@ -32,22 +33,42 @@ PROBE_WORDS = ["vigilant", "melancholy", "petrichor", "cordial", "nostalgia"]
 
 def download(name: str, url: str) -> Path:
     target = RAW / name
-    if target.exists() and target.stat().st_size > 0:
-        print(f"reusing {target.name} ({target.stat().st_size / 1e6:.1f} MB)")
-        return target
+    receipt = target.with_name(target.name + ".sha256")
+    if target.exists() and target.stat().st_size > 0 and receipt.exists():
+        with target.open("rb") as cached:
+            digest = hashlib.file_digest(cached, "sha256").hexdigest()
+        if digest == receipt.read_text(encoding="ascii").strip():
+            print(f"reusing verified {target.name} ({target.stat().st_size / 1e6:.1f} MB)")
+            return target
     print(f"downloading {name} from {url} ...", flush=True)
     target.parent.mkdir(parents=True, exist_ok=True)
-    with urllib.request.urlopen(url, timeout=120) as response, target.open("wb") as out:
-        total = int(response.headers.get("Content-Length") or 0)
-        done = 0
-        while True:
-            chunk = response.read(1024 * 1024)
-            if not chunk:
-                break
-            out.write(chunk)
-            done += len(chunk)
-            if total:
-                print(f"\r  {done / total * 100:5.1f}% ({done / 1e6:.0f}/{total / 1e6:.0f} MB)", end="", flush=True)
+    partial = target.with_name(target.name + ".part")
+    try:
+        with urllib.request.urlopen(url, timeout=120) as response, partial.open("wb") as out:
+            total = int(response.headers.get("Content-Length") or 0)
+            done = 0
+            digest = hashlib.sha256()
+            while True:
+                chunk = response.read(1024 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
+                digest.update(chunk)
+                done += len(chunk)
+                if total:
+                    print(f"\r  {done / total * 100:5.1f}% ({done / 1e6:.0f}/{total / 1e6:.0f} MB)", end="", flush=True)
+            if not done or (total and done != total):
+                raise IOError(f"Incomplete download: {done} bytes, expected {total}")
+        # Validate gzip CRC/end-of-stream before promoting compressed corpora.
+        if name.endswith(".gz"):
+            with gzip.open(partial, "rb") as source:
+                while source.read(1024 * 1024):
+                    pass
+        partial.replace(target)
+        receipt.write_text(digest.hexdigest() + "\n", encoding="ascii")
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
     print()
     return target
 
@@ -59,16 +80,19 @@ def gzip_db() -> None:
 
 
 def report() -> None:
-    conn = sqlite3.connect(DB)
+    conn = sqlite3.connect(DB.resolve().as_uri() + "?mode=ro", uri=True)
     print("\nDatabase summary:")
     print(f"  path: {DB}")
-    print(f"  size: {DB.stat().st_size / 1e6:.1f} MB (gzipped {GZ.stat().st_size / 1e6:.1f} MB)")
+    archive = f"{GZ.stat().st_size / 1e6:.1f} MB" if GZ.exists() else "not present"
+    print(f"  size: {DB.stat().st_size / 1e6:.1f} MB (gzipped {archive})")
+    failed = False
     for table in ("words", "senses", "phonetics", "ontology_edges", "etymology_nodes",
-                  "etymology_edges", "morphemes", "doublet_pairs", "lexicon_fts"):
+                  "etymology_edges", "pie_roots", "morphemes", "word_morphemes", "doublet_pairs", "lexicon_fts"):
         try:
             count = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
             print(f"  {table:18s} {count:>9,}")
         except sqlite3.Error as error:
+            failed = True
             print(f"  {table:18s} ERROR: {error}")
     for key, value in conn.execute("SELECT key, value FROM db_meta"):
         print(f"  meta.{key:14s} {value}")
@@ -83,7 +107,10 @@ def report() -> None:
         )
         print(result.stdout.strip() or "(no output)")
         if result.returncode:
+            failed = True
             print(result.stderr.strip(), file=sys.stderr)
+    if failed:
+        raise SystemExit(1)
 
 
 def main() -> None:
@@ -104,7 +131,7 @@ def main() -> None:
         if not args.skip_oewn:
             print("installing/updating Open English WordNet (oewn:2024) ...", flush=True)
             subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", str(HERE / "requirements.txt")], check=True)
-            subprocess.run([sys.executable, "-m", "wn", "download", "oewn:2024"], check=False)
+            subprocess.run([sys.executable, "-m", "wn", "download", "oewn:2024"], check=True)
     else:
         kaikki = RAW / "kaikki.org-dictionary-English.jsonl.gz"
         cmu = RAW / "cmudict.dict"

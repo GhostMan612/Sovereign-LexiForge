@@ -8,7 +8,7 @@ Sovereign LexiForge is engineered as a **strictly offline-first native Android a
 flowchart TB
     UI["Jetpack Compose UI (Dossier, Root Map, Mind Map, Voice Orb, Settings)"]
     VM["Activity-Scoped ViewModels (DossierVM, EtymologyVM, StudioVM, AiVoiceVM)"]
-    FP["FastPathRouter (<15 ms offline commands)"]
+    FP["FastPathRouter (deterministic offline commands)"]
     ORCH["AiOrchestrator (Bounded ReAct: 2 hops local / 4 cloud)"]
     TOOLS["LexiconToolRegistry (8 Grounded Tools)"]
     GGUF["LocalGgufLlmProvider (llama.cpp JNI arm64-v8a)"]
@@ -47,7 +47,14 @@ flowchart TB
 - `LocalGgufLlmProvider` sends a stable ChatML system block with one-line signatures and a separate user/tool-context suffix. Only system KV is reused; previous user text, tool results and generated tokens are removed before the next completion. A changed tool set, model/context rebuild, failed decode, or `nativeClose()` invalidates the prefix cache. Full JSON Schemas remain exclusive to the cloud provider.
 
 ### 3. Deterministic Grounding Over LLM Memory
-The AI layer never invents definitions, rhymes, or etymologies from model weights. Every factual query routes through either `FastPathRouter` (<15 ms) or `LexiconToolRegistry` (8 tools reading `lexicon.db` and writing `studio.db`), while the LLM synthesizes concise spoken replies and creative connections from real retrieved rows.
+The intended grounding path is `FastPathRouter` or `LexiconToolRegistry` (8 tools reading `lexicon.db` and writing `studio.db`). A model can still ignore tool instructions; this is not a factual-accuracy guarantee. GGUF uses at most 2 tool hops and cloud 4, each capped at 4 calls, followed by a no-tool final completion if needed. See the [measured SQL evidence](docs/benchmarks/lexicon_queries.md); no blanket FastPathRouter latency guarantee is asserted.
+
+### Settings, Downloads & Shared State
+- Cloud fields are local drafts until Apply or an engine toggle. Rate-only changes persist and update TTS without calling `configureAi()` or unloading GGUF.
+- API keys use Android Keystore AES-GCM with a fresh IV; ordinary preferences contain no new plaintext key. Successful legacy migration removes `boost_api_key`; a failed Keystore migration keeps the old value for recovery and surfaces an actionable warning.
+- Lexicon queries hold a read lock for their entire cursor lifetime; invalidation holds the write lock. Dossier/etymology loaders cancel prior jobs before publishing results.
+- Room's transactional `StudioDao.pinWord()` is shared by voice tools and UI. Lyrics are replaced transactionally and use dictionary syllable counts, with unknown-token estimates explicitly labeled.
+- Downloads use connection/read timeouts, compressed-byte progress, length/header or SQLite quick-check/schema validation, and a final atomic move.
 
 ### 4. Reactive UI & State Persistence
 - Activity-scoped ViewModels (`DossierViewModel`, `EtymologyViewModel`, `StudioViewModel`, `AiVoiceViewModel`) keep search results, bloomed root cousins, canvas coordinates, and lyric scratchpads intact across tab switches.

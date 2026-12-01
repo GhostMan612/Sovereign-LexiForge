@@ -11,6 +11,12 @@ import org.junit.Before
 import org.junit.Test
 
 class AiOrchestratorTest {
+    @Test fun `offline setup is explicitly actionable`() = runTest {
+        val result = StubOfflineLlmProvider().complete("write a poem", "{}", emptyList())
+        assertTrue(result.requiresModelSetup)
+        assertTrue(result.content.contains("Settings"))
+        assertTrue(result.content.contains("recommended GGUF"))
+    }
     private val router = mockk<FastPathRouter>()
     private val tools = mockk<LexiconToolRegistry>()
     private val llm = mockk<LlmProvider>()

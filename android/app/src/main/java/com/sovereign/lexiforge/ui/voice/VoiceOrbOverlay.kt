@@ -33,6 +33,7 @@ fun VoiceOrbOverlay(
     onStop: () -> Unit,
     onDismiss: () -> Unit,
     onWordPicked: (String) -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = SlateSurface),
@@ -41,7 +42,7 @@ fun VoiceOrbOverlay(
         modifier = Modifier.fillMaxWidth().padding(16.dp),
     ) {
         Column(Modifier.padding(16.dp)) {
-            Text("LexiForge Voice Orb (Offline Fast-Path + AI Tools)", color = LivingGold)
+            Text("LexiForge Voice Orb", color = LivingGold)
             Spacer(Modifier.height(10.dp))
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -70,6 +71,9 @@ fun VoiceOrbOverlay(
             if (state.error != null) {
                 Spacer(Modifier.height(6.dp))
                 Text(state.error, color = DoubletCoral)
+            }
+            if (state.requiresModelSetup) {
+                OutlinedButton(onClick = onOpenSettings) { Text("Open Settings") }
             }
 
             Spacer(Modifier.height(10.dp))

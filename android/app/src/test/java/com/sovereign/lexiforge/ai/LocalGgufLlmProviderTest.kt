@@ -6,6 +6,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LocalGgufLlmProviderTest {
+    @Test(expected = OnDeviceAiException::class)
+    fun `native failures are errors not speakable content`() {
+        LocalGgufLlmProvider.parseGenerated("GGUF_LOAD_FAILED")
+    }
 
     private val tools = listOf(
         ToolSpec("lookup_word", "Look up a word", """{"type":"object","properties":{"lemma":{"type":"string"}},"required":["lemma"]}"""),

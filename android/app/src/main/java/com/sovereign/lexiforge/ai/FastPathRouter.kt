@@ -1,17 +1,19 @@
 package com.sovereign.lexiforge.ai
 
+import java.util.Locale
+
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
 
 /**
- * <15ms offline command router that bypasses LLM inference for direct dictionary/rhyme/root queries.
+ * Offline command router that bypasses LLM inference for direct dictionary/rhyme/root queries.
  */
 class FastPathRouter(
     private val lexicon: LexiconRepository,
     private val voiceOutput: VoiceOutputEngine,
 ) {
     fun tryHandle(utterance: String): AssistantTurn? {
-        val clean = utterance.trim().lowercase()
+        val clean = utterance.trim().lowercase(Locale.ROOT)
 
         val soundOutMatch = Regex("""^(sound out|pronounce)\s+([a-z-]+)$""").find(clean)
         if (soundOutMatch != null) {

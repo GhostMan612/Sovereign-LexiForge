@@ -1,6 +1,7 @@
 package com.sovereign.lexiforge.ai
 
 import android.content.Context
+import com.sovereign.lexiforge.data.lexicon.DownloadIntegrity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,7 +34,7 @@ class ModelDownloadManager(private val context: Context) {
         .readTimeout(120, TimeUnit.SECONDS)
         .build()
 
-    private var currentCall: Call? = null
+    @Volatile private var currentCall: Call? = null
 
     val modelDir: File get() = File(context.filesDir, "models").apply { mkdirs() }
 
@@ -51,6 +52,7 @@ class ModelDownloadManager(private val context: Context) {
             ?.sortedBy { it.first }
             ?: emptyList()
 
+    @Synchronized
     fun download(tier: GgufTier, requiredFreeMb: Long = tier.sizeMb + 250) {
         val freeMb = DeviceSpecInspector.freeStorageMb(context.filesDir)
         if (freeMb < requiredFreeMb) {
@@ -61,32 +63,34 @@ class ModelDownloadManager(private val context: Context) {
         }
         currentCall?.cancel()
         currentCall = null
-        val temporary = File(modelDir, "${tier.fileName}.tmp")
+        // Each call owns its temp file, so late cancellation cannot delete a newer download.
+        val temporary = File.createTempFile("${tier.fileName}.", ".tmp", modelDir)
         val target = File(modelDir, tier.fileName)
         _state.value = DownloadState.Downloading(tier, 0L, tier.sizeMb * MB)
 
-        val request = Request.Builder().url(tier.url).get().build()
+        val request = Request.Builder().url(tier.url).header("Accept-Encoding", "identity").get().build()
         val call = client.newCall(request)
         currentCall = call
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, error: java.io.IOException) {
                 temporary.delete()
-                if (!call.isCanceled()) _state.value = DownloadState.Failed(error.message ?: "download failed")
+                if (!call.isCanceled()) publish(call, DownloadState.Failed(error.message ?: "download failed"))
             }
 
             override fun onResponse(call: Call, response: Response) {
                 response.use {
                     if (!it.isSuccessful) {
                         temporary.delete()
-                        _state.value = DownloadState.Failed("HTTP ${it.code}")
+                        publish(call, DownloadState.Failed("HTTP ${it.code}"))
                         return
                     }
                     val body = it.body ?: run {
                         temporary.delete()
-                        _state.value = DownloadState.Failed("empty response")
+                        publish(call, DownloadState.Failed("empty response"))
                         return
                     }
-                    val expected = body.contentLength().takeIf { length -> length > 0 } ?: tier.sizeMb * MB
+                    val declaredLength = body.contentLength()
+                    val expected = declaredLength.takeIf { length -> length > 0 } ?: tier.sizeMb * MB
                     val buffer = ByteArray(128 * 1024)
                     var copied = 0L
                     try {
@@ -98,13 +102,20 @@ class ModelDownloadManager(private val context: Context) {
                                     if (read < 0) break
                                     output.write(buffer, 0, read)
                                     copied += read
-                                    _state.value = DownloadState.Downloading(tier, copied, expected)
+                                    publish(call, DownloadState.Downloading(tier, copied, expected))
                                 }
                             }
                         }
                         if (call.isCanceled()) {
                             temporary.delete()
-                            _state.value = DownloadState.Cancelled
+                            publish(call, DownloadState.Cancelled)
+                            return
+                        }
+                        DownloadIntegrity.requireLength(copied, declaredLength)
+                        DownloadIntegrity.validateGguf(temporary, declaredLength)
+                        synchronized(this@ModelDownloadManager) {
+                        if (currentCall !== call || call.isCanceled()) {
+                            temporary.delete()
                             return
                         }
                         try {
@@ -118,12 +129,14 @@ class ModelDownloadManager(private val context: Context) {
                             Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
                         }
                         _state.value = DownloadState.Done(target)
+                        currentCall = null
+                        }
                     } catch (error: Exception) {
                         temporary.delete()
                         if (call.isCanceled()) {
-                            _state.value = DownloadState.Cancelled
+                            publish(call, DownloadState.Cancelled)
                         } else {
-                            _state.value = DownloadState.Failed(error.message ?: "download failed")
+                            publish(call, DownloadState.Failed(error.message ?: "download failed"))
                         }
                     }
                 }
@@ -131,13 +144,20 @@ class ModelDownloadManager(private val context: Context) {
         })
     }
 
+    private fun publish(call: Call, state: DownloadState) = synchronized(this) {
+        if (currentCall === call) _state.value = state
+    }
+
+    @Synchronized
     fun cancel() {
         currentCall?.cancel()
         currentCall = null
         _state.value = DownloadState.Cancelled
     }
 
+    @Synchronized
     fun delete(fileName: String): Boolean {
+        require(File(fileName).name == fileName && !fileName.contains('\\')) { "Invalid model filename" }
         val removed = File(modelDir, fileName).takeIf { it.exists() }?.delete() ?: false
         if (removed) _state.value = DownloadState.Idle
         return removed

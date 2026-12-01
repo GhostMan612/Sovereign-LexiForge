@@ -7,13 +7,6 @@
     "sample_rate": 44100,
     "peak_dbfs": -3.0
   },
-  "bgm_spec": {
-    "format": "ogg",
-    "channels": 2,
-    "sample_rate": 44100,
-    "lufs": -16.0,
-    "seamless_loop": true
-  },
   "cues": [
     {
       "id": "sfx_word_open",
@@ -50,18 +43,6 @@
       "category": "sfx",
       "duration_ms": 180,
       "description": "Gentle resolving warm harmonic settle when AI finishes speaking"
-    },
-    {
-      "id": "bgm_title_ambient",
-      "category": "bgm",
-      "duration_ms": 60000,
-      "description": "Dark warm ambient Rhodes, muted cello drone, and subtle vinyl warmth for title/menu"
-    },
-    {
-      "id": "bgm_studio_lofi",
-      "category": "bgm",
-      "duration_ms": 90000,
-      "description": "Minimal atmospheric lo-fi writing pulse for Poem/Song Mind Map Studio"
     }
   ]
 }

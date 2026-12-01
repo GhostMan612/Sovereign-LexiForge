@@ -14,13 +14,18 @@ Built via `python etl/fetch_and_build_full.py` from Kaikki English Wiktionary (`
 | `etymology_edges` | **145,061** | Directed `child_id -> parent_id` edges (`inh`, `bor`, `der`, `cog`, `calque`) |
 | `morphemes` | **91,891** | Prefix, root, and suffix Lego blocks (`word_morphemes` join table) |
 | `doublet_pairs` | **19,033** | Etymological doublets sharing one ancient root (e.g., *fragile* ↔ *frail*, *guard* ↔ *ward*) |
-| `pie_roots` | Populated | Proto-Indo-European root atlas (`*ḱḗr`, etc.) linked to `etymology_nodes` |
-| `lexicon_fts` | Indexed | FTS5 virtual table (`porter unicode61`) for reverse-dictionary definition search |
+| `pie_roots` | **0** | The full build has no populated PIE atlas; the seed has curated PIE lineages |
+| `lexicon_fts` | **933,629** | FTS5 virtual table (`porter unicode61`) for reverse-dictionary definition search |
+| `word_morphemes` | **559,621** | Word-to-morpheme links |
+| `db_meta` | **3** | Build timestamp, schema version, word count |
 
 - **Uncompressed Size:** `763.4 MB` (`763,396,096` bytes)
 - **Gzipped Size:** `315.6 MB` (`etl/lexicon.db.gz`)
-- **Query Latency:** `~1 ms` on-device across probe words (`vigilant`, `melancholy`, `petrichor`, `cordial`, `nostalgia`)
-- **Bundled Seed DB:** `android/app/src/main/assets/lexicon.db` (`196 KB`, built by `etl/build_seed_db.py`) for instant out-of-the-box clones and CI tests.
+- **Query Evidence:** [Real desktop SQLite output](benchmarks/lexicon_queries.md), including cold/warm caveats. Rhyme searches can take tens/hundreds of milliseconds or more; this does not establish Android/FastPathRouter latency.
+- **Schema:** 12 relations (11 tables + 1 FTS5 virtual table), excluding SQLite/FTS implementation shadow tables.
+- **Bundled Seed DB:** `android/app/src/main/assets/lexicon.db` (68 words / `196 KB`, including `vigilant`, built by `etl/build_seed_db.py`).
+- **Release Download:** Settings installs `lexicon_slim.db.gz` (175,679 words, 343.7 MB expanded / 142.3 MB gzip). The full desktop build remains separately reproducible.
+- **Ingestion limits:** Lemmas longer than 45 characters are skipped and senses are capped at eight per word. Etymology edges are only explicit parsed links; disconnected word/ancestor nodes explain why node counts exceed edges.
 
 ## Pre-Computed Phonetic Keys
 
@@ -50,6 +55,6 @@ python etl/build_seed_db.py
 # Sideload full DB onto connected Android device (avoids /sdcard scoped-storage denials)
 python etl/push_lexicon.py --serial ZT4222BMWN --db etl/lexicon.db
 
-# Run all 14 ETL pytest checks
+# Run the ETL regression checks
 python -m pytest etl -q
 ```

@@ -3,26 +3,31 @@ package com.sovereign.lexiforge.data.lexicon
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import java.io.File
+import java.util.Locale
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 /**
- * Read-only sub-10ms gateway to pre-compiled lexicon.db.
+ * Read-only gateway to pre-compiled lexicon.db; query latency depends on corpus/cache state.
  * Copies lexicon.db from assets (or external download path) into app filesDir on first run.
  */
 class LexiconRepository(private val context: Context) {
 
     private var db: SQLiteDatabase? = null
+    private val databaseLock = ReentrantReadWriteLock()
 
     /** Drop the cached handle so a newly downloaded DB is picked up on the next query. */
-    @Synchronized
-    fun invalidate() {
+    fun invalidate() = databaseLock.write {
         runCatching { db?.close() }
         db = null
     }
 
-    fun isReady(): Boolean = ensureOpen() != null
+    fun isReady(): Boolean = databaseLock.read { ensureOpen() != null }
 
     /** Reads the db_meta table written by build_lexicon.py. */
     fun readMeta(): Map<String, String> {
+        return databaseLock.read {
         val database = ensureOpen() ?: return emptyMap()
         val out = mutableMapOf<String, String>()
         runCatching {
@@ -31,10 +36,11 @@ class LexiconRepository(private val context: Context) {
             }
         }
         return out
+        }
     }
 
     @Synchronized
-    fun ensureOpen(): SQLiteDatabase? {
+    private fun ensureOpen(): SQLiteDatabase? {
         if (db?.isOpen == true) return db
         val dbFile = File(context.filesDir, "lexicon.db")
         if (!dbFile.exists()) {
@@ -56,9 +62,10 @@ class LexiconRepository(private val context: Context) {
     }
 
     fun searchPrefix(prefix: String, limit: Int = 20): List<String> {
+        return databaseLock.read {
         val database = ensureOpen() ?: return emptyList()
         val results = mutableListOf<String>()
-        val escaped = prefix.lowercase()
+        val escaped = prefix.lowercase(Locale.ROOT)
             .replace("\\", "\\\\")
             .replace("%", "\\%")
             .replace("_", "\\_")
@@ -69,9 +76,11 @@ class LexiconRepository(private val context: Context) {
             while (c.moveToNext()) results += c.getString(0)
         }
         return results
+        }
     }
 
     fun reverseSearch(query: String, limit: Int = 15): List<Pair<Long, String>> {
+        return databaseLock.read {
         val database = ensureOpen() ?: return emptyList()
         // Parameter binding prevents SQL injection, but the value is still FTS5 query syntax.
         // Quote every token so user/tool text cannot parse as operators or malformed expressions.
@@ -88,14 +97,16 @@ class LexiconRepository(private val context: Context) {
             }
         }
         return results
+        }
     }
 
     fun lookupDossier(lemma: String): WordDossier? {
+        return databaseLock.read {
         val database = ensureOpen() ?: return null
         database.rawQuery(
             """SELECT id, lemma, pos, ipa, syllable_text, syllable_count, stress_pattern, first_era, etymology_summary
                FROM words WHERE lemma_lower = ? ORDER BY freq_rank ASC LIMIT 1""",
-            arrayOf(lemma.lowercase()),
+            arrayOf(lemma.lowercase(Locale.ROOT)),
         ).use { c ->
             if (!c.moveToFirst()) return null
             val wid = c.getLong(0)
@@ -149,9 +160,11 @@ class LexiconRepository(private val context: Context) {
                 doublets = doublets,
             )
         }
+        }
     }
 
     fun findRhymes(lemma: String, syllables: Int? = null, limit: Int = 60): List<RhymeMatch> {
+        return databaseLock.read {
         val database = ensureOpen() ?: return emptyList()
         var pri = ""
         var tail = ""
@@ -160,7 +173,7 @@ class LexiconRepository(private val context: Context) {
             """SELECT p.rhyme_key_primary, p.rhyme_key_tail, p.tail_vowels
                FROM phonetics p JOIN words w ON w.id = p.word_id
                WHERE w.lemma_lower = ? LIMIT 1""",
-            arrayOf(lemma.lowercase()),
+            arrayOf(lemma.lowercase(Locale.ROOT)),
         ).use { c ->
             if (!c.moveToFirst()) return emptyList()
             pri = c.getString(0)
@@ -168,7 +181,10 @@ class LexiconRepository(private val context: Context) {
             vow = c.getString(2)
         }
 
-        val sylFilter = if (syllables != null) "AND w.syllable_count = $syllables" else ""
+        val sylFilter = if (syllables != null) "AND w.syllable_count = ?" else ""
+        val arguments = mutableListOf(pri, tail, pri, tail, vow, lemma.lowercase(Locale.ROOT))
+        if (syllables != null) arguments += syllables.toString()
+        arguments += limit.toString()
         val out = mutableListOf<RhymeMatch>()
         database.rawQuery(
             """SELECT DISTINCT w.id, w.lemma, w.syllable_count, w.stress_pattern,
@@ -180,7 +196,7 @@ class LexiconRepository(private val context: Context) {
                  AND w.lemma_lower != ?
                  $sylFilter
                ORDER BY tier ASC, w.freq_rank ASC LIMIT ?""",
-            arrayOf(pri, tail, pri, tail, vow, lemma.lowercase(), limit.toString()),
+            arguments.toTypedArray(),
         ).use { c ->
             while (c.moveToNext()) {
                 val tier = when (c.getInt(4)) {
@@ -198,9 +214,11 @@ class LexiconRepository(private val context: Context) {
             }
         }
         return out
+        }
     }
 
     fun traceEtymology(wordId: Long): List<EtymologyNode> {
+        return databaseLock.read {
         val database = ensureOpen() ?: return emptyList()
         val out = mutableListOf<EtymologyNode>()
         database.rawQuery(
@@ -233,9 +251,11 @@ class LexiconRepository(private val context: Context) {
             }
         }
         return out
+        }
     }
 
     fun getOntology(wordId: Long, relation: String): List<OntologyNeighbor> {
+        return databaseLock.read {
         val database = ensureOpen() ?: return emptyList()
         val out = mutableListOf<OntologyNeighbor>()
         database.rawQuery(
@@ -250,6 +270,7 @@ class LexiconRepository(private val context: Context) {
             }
         }
         return out
+        }
     }
 
     /**
@@ -257,6 +278,7 @@ class LexiconRepository(private val context: Context) {
      * etymology_edges point child -> parent, so descendants are joined on parent_id.
      */
     fun findRootCousins(etymNodeId: Long, maxDepth: Int = 10): List<EtymologyNode> {
+        return databaseLock.read {
         val database = ensureOpen() ?: return emptyList()
         val out = mutableListOf<EtymologyNode>()
         database.rawQuery(
@@ -288,5 +310,6 @@ class LexiconRepository(private val context: Context) {
             }
         }
         return out
+        }
     }
 }

@@ -264,6 +264,10 @@ fun LexiForgeRoot(
                         activeTab = LexiTab.DOSSIER
                         voiceOpen = false
                     },
+                    onOpenSettings = {
+                        voiceOpen = false
+                        settingsOpen = true
+                    },
                 )
             }
 

@@ -2,7 +2,7 @@ package com.sovereign.lexiforge.ai
 
 /**
  * Deterministic fast path first, then a bounded ReAct loop:
- * LLM turn -> grounded tool calls -> feed results back -> repeat (max 4 hops).
+ * LLM -> tools -> grounded results: 2 local / 4 cloud tool hops, then a final completion.
  */
 class AiOrchestrator(
     private val fastPathRouter: FastPathRouter,
@@ -30,6 +30,7 @@ class AiOrchestrator(
                     spokenReply = response.content.trim(),
                     suggestedWords = suggestedWordsFrom(response.content),
                     toolEvents = history.toEvents(),
+                    requiresModelSetup = response.requiresModelSetup,
                 )
             }
             response.toolCalls.take(MAX_CALLS_PER_HOP).forEach { call ->
@@ -50,6 +51,7 @@ class AiOrchestrator(
             spokenReply = final.content.trim(),
             suggestedWords = suggestedWordsFrom(final.content),
             toolEvents = history.toEvents(),
+            requiresModelSetup = final.requiresModelSetup,
         )
     }
 

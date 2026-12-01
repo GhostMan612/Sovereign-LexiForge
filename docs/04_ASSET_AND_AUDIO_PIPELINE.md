@@ -17,7 +17,7 @@ To swap in **Godot 4 Asset Vault** master exports, overwrite those exact filenam
 ## 2. Audio Assets (`manifests/tcs_audio_manifest.json`)
 
 - **Target Directory:** `android/app/src/main/res/raw/`
-- **Procedural Fallback Generator:** `etl/generate_audio_assets.py` (uses `ffmpeg` Vorbis OGG encoder to avoid Windows `libsndfile` long-buffer crashes)
+- **Procedural Fallback Generator:** `etl/generate_audio_assets.py` (stable SHA-256-derived noise seed and `ffmpeg` Vorbis OGG encoder)
 - **UI Micro-SFX Spec (Mono 44.1 kHz OGG Vorbis, -3 dBFS peak, zero-latency trim for `SoundPool`):**
   - `sfx_word_open.ogg` (120 ms) — crisp parchment/ink snap on Dossier open
   - `sfx_node_bloom.ogg` (350 ms) — crystalline chime (pitch-shifted by graph depth)
@@ -26,3 +26,5 @@ To swap in **Godot 4 Asset Vault** master exports, overwrite those exact filenam
   - `sfx_voice_wake.ogg` (220 ms) & `sfx_voice_done.ogg` (180 ms) — subtle Voice Orb activation/settle
 
 To swap in **Toxic Creationz Studio** mastered clicks and chimes, replace the `.ogg` files in `res/raw/` with matching filenames.
+
+Only these six SFX ship; no background music assets, manifest entries or synthesis paths remain. SoundPool defers first play until its load-complete callback. Voice wake is triggered on orb activation; voice done follows TTS completion.

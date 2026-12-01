@@ -2,10 +2,10 @@
 
 ## Completed (`0.1.0-alpha`)
 
-- [x] **WO-001**: Deep-etymology 17-table `schema.sql`, streaming `build_lexicon.py`, 196 KB seed DB, and 933,629-word full offline `lexicon.db` (763.4 MB, ~1 ms lookups).
-- [x] **WO-002**: Activity-scoped `DossierViewModel`, `EtymologyViewModel`, `StudioViewModel`, and `AiVoiceViewModel` with zero hardcoded strings.
+- [x] **WO-001**: Deep-etymology 12-relation schema (11 tables + 1 FTS5 virtual table), streaming `build_lexicon.py`, 68-word / 196 KB seed DB, and 933,629-word full offline `lexicon.db` (763.4 MB; [query evidence](docs/benchmarks/lexicon_queries.md)).
+- [x] **WO-002**: Activity-scoped `DossierViewModel`, `EtymologyViewModel`, `StudioViewModel`, and `AiVoiceViewModel` with zero hardcoded lexicon data (UI copy is not yet fully localized).
 - [x] **WO-003**: Interactive pan/zoom Etymology Canvas with downward recursive `findRootCousins` bloom + draggable Mind Map Canvas with Bezier edges and quick-spawn dialog.
-- [x] **WO-004**: 8-tool ReAct `AiOrchestrator`, `<15 ms` `FastPathRouter`, Sound-It-Out syllable-synced TTS, and `AudioFocus` ducking.
+- [x] **WO-004**: 8-tool ReAct `AiOrchestrator` (2 GGUF / 4 cloud tool hops plus a final no-tool completion), deterministic `FastPathRouter`, Sound-It-Out syllable-synced TTS, and `AudioFocus` ducking.
 - [x] **WO-005**: Procedural manifest-driven visual/audio asset packs (`2cb7af8`) + Settings Sheet (`4263789`).
 - [x] **WO-006**: Native `arm64-v8a` `llama.cpp` JNI runtime (`24c875e`) + 20,000-conversation validated QLoRA dataset (`26,073` tool calls).
 
@@ -16,7 +16,7 @@
 ## Next Sprint (`0.2.0-beta` — Validation & Distribution)
 
 - [ ] Run live airplane-mode GGUF voice QA on the Moto G once a real Q4_K_M model is sideloaded.
-- [ ] Publish the slim `lexicon.db.gz` to GitHub Releases for lower-storage devices (e.g., Blu B160V).
+- [ ] Publish `lexicon_slim.db.gz` to GitHub Releases for lower-storage devices (e.g., Blu B160V).
 
 ## Future (`1.0.0`)
 

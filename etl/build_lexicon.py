@@ -345,9 +345,9 @@ def apply_mobile_slim(
     top_ranked: int = 80_000,
     extra_words: tuple[str, ...] = (),
 ) -> None:
-    """Keep the top `top_ranked` words by frequency plus every CMU phonetic word
-    and their immediate ontology/doublet neighbours. PIE roots, morphemes and
-    etymology nodes survive; rare ungrounded Wiktionary stubs are dropped.
+    """Keep the top `top_ranked` words, every CMU phonetic word and explicit extras.
+    No neighbour expansion is performed; edges touching removed words are dropped.
+    PIE roots, morphemes and etymology nodes survive.
     Rank-based rather than a fixed cutoff because wordfreq's Zipf scale maps
     to 0..80,000 in this build."""
     cur = conn.cursor()

@@ -20,21 +20,48 @@ class SoundscapeManager(private val context: Context) {
         .build()
 
     private val loaded = mutableMapOf<String, Int>()
+    private val ready = mutableSetOf<Int>()
+    private val pending = mutableMapOf<Int, Pair<Float, Float>>()
+    private val soundLock = Any()
+    private var released = false
+
+    init {
+        pool.setOnLoadCompleteListener { _, id, status ->
+            synchronized(soundLock) {
+                if (released) return@setOnLoadCompleteListener
+                val cue = pending.remove(id)
+                if (status == 0) {
+                    ready += id
+                    if (_sfxEnabled.value && cue != null) pool.play(id, cue.second, cue.second, 1, 0, cue.first)
+                } else {
+                    loaded.entries.removeAll { it.value == id }
+                }
+            }
+        }
+    }
 
     private val _sfxEnabled = MutableStateFlow(true)
     val sfxEnabled: StateFlow<Boolean> = _sfxEnabled.asStateFlow()
 
     private fun playRaw(name: String, rate: Float = 1.0f, volume: Float = 0.7f) {
-        if (!_sfxEnabled.value) return
+        synchronized(soundLock) {
+        if (released || !_sfxEnabled.value) return
         val soundId = loaded.getOrPut(name) {
             val resId = context.resources.getIdentifier(name, "raw", context.packageName)
             if (resId == 0) 0 else pool.load(context, resId, 1)
         }
-        if (soundId != 0) pool.play(soundId, volume, volume, 1, 0, rate)
+        if (soundId != 0) {
+            if (soundId in ready) pool.play(soundId, volume, volume, 1, 0, rate)
+            else pending[soundId] = rate to volume
+        }
+        }
     }
 
     fun setSfxEnabled(enabled: Boolean) {
-        _sfxEnabled.value = enabled
+        synchronized(soundLock) {
+            _sfxEnabled.value = enabled
+            if (!enabled) pending.clear()
+        }
     }
 
     fun playWordOpen() = playRaw("sfx_word_open")
@@ -45,8 +72,14 @@ class SoundscapeManager(private val context: Context) {
     fun playVoiceDone() = playRaw("sfx_voice_done")
 
     fun release() {
+        synchronized(soundLock) {
+        released = true
         _sfxEnabled.value = false
         loaded.clear()
+        ready.clear()
+        pending.clear()
+        pool.setOnLoadCompleteListener(null)
         pool.release()
+        }
     }
 }

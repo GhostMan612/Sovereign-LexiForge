@@ -9,4 +9,5 @@ data class VoiceUiState(
     val toolEvents: List<String> = emptyList(),
     val isGenerating: Boolean = false,
     val error: String? = null,
+    val requiresModelSetup: Boolean = false,
 )

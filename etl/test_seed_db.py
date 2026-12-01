@@ -21,9 +21,14 @@ def db(tmp_path_factory):
 
 def test_seed_contains_compact_word_set(db):
     count = db.execute("SELECT COUNT(*) FROM words").fetchone()[0]
-    assert 50 <= count == len(SEED_WORDS)
+    assert count == len(SEED_WORDS) == 68
     assert db.execute("SELECT COUNT(*) FROM senses").fetchone()[0] >= count
     assert db.execute("SELECT COUNT(*) FROM phonetics").fetchone()[0] == count
+
+
+def test_documented_vigilant_demo_works_on_seed(db):
+    row = db.execute("SELECT syllable_count, etymology_summary FROM words WHERE lemma_lower='vigilant'").fetchone()
+    assert row and row[0] == 3 and "vigilare" in row[1]
 
 
 def test_dossier_fields_are_real(db):

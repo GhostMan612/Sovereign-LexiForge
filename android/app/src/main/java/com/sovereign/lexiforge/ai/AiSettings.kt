@@ -11,8 +11,26 @@ data class AiConfig(
 )
 
 /** SharedPreferences-backed runtime configuration for the AI engine and TTS rate. */
-class AiSettings(context: Context) {
+class AiSettings(context: Context, private val apiKeys: ApiKeyStore = KeystoreApiKeyStore(context)) {
     private val prefs = context.getSharedPreferences("lexiforge_settings", Context.MODE_PRIVATE)
+    var apiKeyError: String? = null
+        private set
+
+    private fun loadApiKey(): String {
+        apiKeyError = null
+        return runCatching {
+            // Remove the legacy plaintext only after encryption is durably committed.
+            if (prefs.contains(KEY_API_KEY)) {
+                val legacy = prefs.getString(KEY_API_KEY, "").orEmpty()
+                if (legacy.isNotBlank()) apiKeys.write(legacy)
+                check(prefs.edit().remove(KEY_API_KEY).commit()) { "Could not remove legacy API key" }
+            }
+            apiKeys.read()
+        }.getOrElse {
+            apiKeyError = "Saved cloud key could not be opened securely. Re-enter it and tap Apply."
+            ""
+        }
+    }
 
     fun load(): AiConfig {
         val stored = prefs.getString(KEY_MODE, null)
@@ -23,19 +41,26 @@ class AiSettings(context: Context) {
             engineMode = mode,
             baseUrl = prefs.getString(KEY_BASE_URL, DEFAULT_BASE_URL) ?: DEFAULT_BASE_URL,
             model = prefs.getString(KEY_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL,
-            apiKey = prefs.getString(KEY_API_KEY, "") ?: "",
+            apiKey = loadApiKey(),
             soundItOutRate = prefs.getFloat(KEY_RATE, DEFAULT_RATE),
         )
     }
 
     fun save(config: AiConfig) {
+        apiKeys.write(config.apiKey)
         prefs.edit()
             .putString(KEY_MODE, config.engineMode.name)
             .putString(KEY_BASE_URL, config.baseUrl)
             .putString(KEY_MODEL, config.model)
-            .putString(KEY_API_KEY, config.apiKey)
+            .remove(KEY_API_KEY)
             .putFloat(KEY_RATE, config.soundItOutRate)
-            .apply()
+            .commit().also { check(it) { "Could not save settings" } }
+        apiKeyError = null
+    }
+
+    /** Rate-only saves must not rewrite cloud secrets or rebuild the AI provider. */
+    fun saveSoundItOutRate(rate: Float) {
+        prefs.edit().putFloat(KEY_RATE, rate.coerceIn(0.45f, 0.80f)).apply()
     }
 
     private companion object {

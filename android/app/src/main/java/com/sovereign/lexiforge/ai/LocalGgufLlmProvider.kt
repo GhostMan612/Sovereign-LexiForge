@@ -53,10 +53,10 @@ class LocalGgufLlmProvider(
     ): LlmResponse = withContext(Dispatchers.Default) {
         val models = detectedModels()
         if (models.isEmpty()) {
-            return@withContext LlmResponse(content = "No GGUF model found in filesDir/models/.")
+            return@withContext LlmResponse(content = MODEL_SETUP_MESSAGE, requiresModelSetup = true)
         }
         if (!nativeAvailable) {
-            return@withContext LlmResponse(content = "Model ${models.first()} found, but liblexiforge_llama.so is not available for this ABI.")
+            throw OnDeviceAiException("The on-device AI library is unavailable for this device. Use offline commands or install a compatible build.")
         }
 
         _isLoading.value = true
@@ -139,6 +139,17 @@ class LocalGgufLlmProvider(
 
         /** Splits <tool_call>{json}</tool_call> blocks from the spoken reply. */
         fun parseGenerated(raw: String): LlmResponse {
+            val result = raw.trim()
+            if (Regex("GGUF_[A-Z_]+").matches(result)) {
+                throw OnDeviceAiException(
+                    when (result) {
+                        "GGUF_LOAD_FAILED" -> "The on-device model could not be loaded. Check storage or download it again in Settings."
+                        "GGUF_INVALID_CONFIG" -> "The on-device AI configuration is invalid. Select the recommended tier in Settings."
+                        else -> "On-device AI could not complete this request. Retry, or check the model in Settings."
+                    },
+                )
+            }
+            if (result.startsWith("Prompt exceeds the on-device context window")) throw OnDeviceAiException(result)
             val calls = mutableListOf<ToolCall>()
             TOOL_CALL.findAll(raw).forEach { match ->
                 val callObject = runCatching { JSONObject(match.groupValues[1]) }.getOrNull() ?: return@forEach

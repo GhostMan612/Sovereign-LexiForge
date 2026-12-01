@@ -13,7 +13,7 @@
 
 ## 2. Two-Speed Routing & 8-Tool ReAct Loop
 
-1. **`FastPathRouter.kt` (<15 ms, Zero LLM)**: Handles direct commands (`define X`, `sound out X`, `pronounce X`, `rhymes with X`) directly against `LexiconRepository` and `VoiceOutputEngine`.
+1. **`FastPathRouter.kt` (Zero LLM)**: Handles direct commands (`define X`, `sound out X`, `pronounce X`, `rhymes with X`) directly against `LexiconRepository` and `VoiceOutputEngine`. No device-wide latency bound has been established.
 2. **`AiOrchestrator.kt` (Bounded ReAct Loop)**: Runs up to 2 hops on-device or 4 in cloud mode (max 4 tool calls/hop), injects grounded JSON tool results back into context, and forces a final no-tool spoken answer when the hop budget is reached.
 3. **`LexiconToolRegistry.kt` (8 Grounded Tools)**:
    - `lookup_word`, `find_rhymes`, `get_ontology`, `trace_etymology`, `reverse_search` (read `lexicon.db`)

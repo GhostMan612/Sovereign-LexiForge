@@ -1,11 +1,9 @@
 package com.sovereign.lexiforge.ai
 
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
-import com.sovereign.lexiforge.data.studio.MapEdgeEntity
-import com.sovereign.lexiforge.data.studio.MapNodeEntity
-import com.sovereign.lexiforge.data.studio.MindMapEntity
 import com.sovereign.lexiforge.data.studio.StudioDao
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
+import java.util.Locale
 
 /**
  * Implements the 8 grounded tools callable by the On-Board Specialist AI or Boost Mode LLM.
@@ -67,42 +65,7 @@ class LexiconToolRegistry(
         "pin_to_mindmap" -> {
             val w = call.args["word"].orEmpty()
             val branch = call.args["branch_type"] ?: "rhyme"
-            // A node has an FK to mind_maps; create the map first or Room rejects the insert.
-            if (studioDao.getMap(activeMapId) == null) {
-                studioDao.upsertMap(MindMapEntity(id = activeMapId, title = "LexiForge Studio"))
-            }
-            // The first word pinned becomes the map's seed; later ones get a typed branch + edge.
-            val seed = studioDao.getSeedNode(activeMapId)
-            if (seed == null) {
-                studioDao.upsertNode(
-                    MapNodeEntity(
-                        mapId = activeMapId,
-                        label = w,
-                        x = 360f,
-                        y = 440f,
-                        nodeType = "seed",
-                    )
-                )
-                return "pinned:$w"
-            }
-            val nodeId = studioDao.upsertNode(
-                MapNodeEntity(
-                    mapId = activeMapId,
-                    label = w,
-                    x = (120..600).random().toFloat(),
-                    y = (180..700).random().toFloat(),
-                    nodeType = branch,
-                )
-            )
-            studioDao.upsertEdge(
-                MapEdgeEntity(
-                    mapId = activeMapId,
-                    srcNodeId = seed.id,
-                    dstNodeId = nodeId,
-                    edgeType = branch,
-                    label = w,
-                )
-            )
+            studioDao.pinWord(activeMapId, w, branch)
             "pinned:$w"
         }
         "speak_word" -> {
@@ -117,7 +80,7 @@ class LexiconToolRegistry(
         }
         "open_word" -> {
             val w = call.args["word"].orEmpty()
-            val target = when (call.args["target"]?.lowercase()) {
+            val target = when (call.args["target"]?.lowercase(Locale.ROOT)) {
                 "root_map", "root", "roots", "etymology" -> NavigationTarget.ROOT_MAP
                 else -> NavigationTarget.DOSSIER
             }

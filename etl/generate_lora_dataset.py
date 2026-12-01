@@ -20,7 +20,7 @@ SYSTEM_PROMPT = (
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", type=Path, required=True)
-    parser.add_argument("--out", type=Path, default=Path("lora_training_data.jsonl"))
+    parser.add_argument("--out", type=Path, default=Path("lora_lexiforge_v1.jsonl"))
     parser.add_argument("--samples", type=int, default=10000)
     args = parser.parse_args()
 

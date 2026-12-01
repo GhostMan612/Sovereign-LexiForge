@@ -10,6 +10,7 @@ import com.sovereign.lexiforge.data.studio.MapEdgeEntity
 import com.sovereign.lexiforge.data.studio.MapNodeEntity
 import com.sovereign.lexiforge.data.studio.MindMapEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,6 +18,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 /** Activity-scoped owner of the studio map, node positions and the lyric scratchpad. */
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
@@ -30,6 +34,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val nodes: List<MapNodeEntity> = emptyList(),
         val edges: List<MapEdgeEntity> = emptyList(),
         val lyrics: String = "",
+        val syllableCount: Int = 0,
+        val estimatedWords: Int = 0,
         val quickSpawnTarget: MapNodeEntity? = null,
         val isLoading: Boolean = true,
         val error: String? = null,
@@ -58,9 +64,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             dao.observeLyrics(mapId).collect { lines ->
-                if (lines.isNotEmpty()) {
+                if (saveJob?.isActive != true) {
                     val text = lines.sortedBy { it.lineOrder }.joinToString("\n") { it.text }
-                    _uiState.update { it.copy(lyrics = text) }
+                    val count = withContext(Dispatchers.IO) { countSyllables(text) }
+                    if (saveJob?.isActive != true) _uiState.update {
+                        it.copy(lyrics = text, syllableCount = count.total, estimatedWords = count.estimatedWords)
+                    }
                 }
             }
         }
@@ -79,33 +88,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun pinWord(word: String, nodeType: String = "rhyme") {
         if (word.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { pinInternal(word.trim().lowercase(), nodeType) }
+            runCatching { pinInternal(word.trim().lowercase(Locale.ROOT), nodeType) }
                 .onFailure { _uiState.update { state -> state.copy(error = "Could not pin node: ${it.message}") } }
         }
     }
 
     private suspend fun pinInternal(word: String, nodeType: String) {
-        if (dao.getMap(mapId) == null) {
-            dao.upsertMap(MindMapEntity(id = mapId, title = "LexiForge Studio"))
-        }
-        val seed = dao.getSeedNode(mapId)
-        if (seed == null) {
-            dao.upsertNode(MapNodeEntity(mapId = mapId, label = word, x = 360f, y = 440f, nodeType = "seed"))
-            return
-        }
-        val nodeId = dao.upsertNode(
-            MapNodeEntity(
-                mapId = mapId, label = word,
-                x = (120..600).random().toFloat(), y = (180..700).random().toFloat(),
-                nodeType = nodeType,
-            )
-        )
-        dao.upsertEdge(
-            MapEdgeEntity(
-                mapId = mapId, srcNodeId = seed.id, dstNodeId = nodeId,
-                edgeType = nodeType, label = word,
-            )
-        )
+        dao.pinWord(mapId, word, nodeType)
     }
 
     fun moveNode(nodeId: Long, x: Float, y: Float) {
@@ -130,7 +119,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     /** Grounded radial quick-spawn: all added words come from lexicon.db. */
     fun quickSpawn(kind: String) {
         val target = _uiState.value.quickSpawnTarget
-        val source = (target?.label ?: _uiState.value.nodes.lastOrNull()?.label ?: "melancholy").lowercase()
+        val source = (target?.label ?: _uiState.value.nodes.lastOrNull()?.label ?: "melancholy").lowercase(Locale.ROOT)
         _uiState.update { it.copy(quickSpawnTarget = null) }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
@@ -147,8 +136,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     } ?: emptyList()
                     else -> emptyList()
                 }
-                words.distinct().filter { it.lowercase() != source }.take(6).forEach {
-                    pinInternal(it.lowercase(), kind.trimStart('+', ' ').lowercase())
+                words.distinct().filter { it.lowercase(Locale.ROOT) != source }.take(6).forEach {
+                    pinInternal(it.lowercase(Locale.ROOT), kind.trimStart('+', ' ').lowercase(Locale.ROOT))
                 }
             }.onFailure { _uiState.update { state -> state.copy(error = "Quick-spawn failed: ${it.message}") } }
         }
@@ -160,18 +149,26 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         saveJob = viewModelScope.launch(Dispatchers.IO) {
             delay(300L)
             runCatching {
-                dao.clearLyrics(mapId)
-                text.lines().filter { it.isNotBlank() }.forEachIndexed { index, line ->
-                    dao.upsertLyricLine(
+                val count = countSyllables(text)
+                ensureActive()
+                _uiState.update { it.copy(syllableCount = count.total, estimatedWords = count.estimatedWords) }
+                val lines = text.lines().filter { it.isNotBlank() }.mapIndexed { index, line ->
                         LyricLineEntity(
                             mapId = mapId,
                             lineOrder = index,
                             text = line,
-                            syllableCount = line.split(Regex("\\s+")).count { it.isNotBlank() },
+                            syllableCount = countSyllables(line).total,
                         )
-                    )
                 }
-            }.onFailure { _uiState.update { state -> state.copy(error = "Could not save lyrics: ${it.message}") } }
+                ensureActive()
+                dao.replaceLyrics(mapId, lines)
+            }.onFailure {
+                if (it is CancellationException) throw it
+                _uiState.update { state -> state.copy(error = "Could not save lyrics: ${it.message}") }
+            }
         }
     }
+
+    private fun countSyllables(text: String) =
+        LyricSyllableCounter.count(text) { lexicon.lookupDossier(it)?.syllableCount }
 }

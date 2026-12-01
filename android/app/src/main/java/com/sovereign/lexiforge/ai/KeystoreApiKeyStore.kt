@@ -1,0 +1,64 @@
+package com.sovereign.lexiforge.ai
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import java.security.KeyStore
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+interface ApiKeyStore {
+    fun read(): String
+    fun write(value: String)
+}
+
+/** Only ciphertext/IV are stored in preferences; the AES key never leaves Android Keystore. */
+class KeystoreApiKeyStore(context: Context) : ApiKeyStore {
+    private val prefs = context.getSharedPreferences("lexiforge_secrets", Context.MODE_PRIVATE)
+
+    private fun key(create: Boolean): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        check(create) { "Saved API key is unavailable; please enter it again." }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+            init(
+                KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setRandomizedEncryptionRequired(true)
+                    .build(),
+            )
+        }.generateKey()
+    }
+
+    @Synchronized
+    override fun read(): String {
+        val encoded = prefs.getString("api_key_ciphertext", null) ?: return ""
+        val parts = encoded.split(':', limit = 2)
+        check(parts.size == 2) { "Invalid encrypted API key" }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(false), GCMParameterSpec(128, Base64.getDecoder().decode(parts[0])))
+        return cipher.doFinal(Base64.getDecoder().decode(parts[1])).toString(Charsets.UTF_8)
+    }
+
+    @Synchronized
+    override fun write(value: String) {
+        val edit = prefs.edit()
+        if (value.isBlank()) {
+            edit.remove("api_key_ciphertext")
+        } else {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key(true)) }
+            val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+            val encoder = Base64.getEncoder()
+            edit.putString("api_key_ciphertext", "${encoder.encodeToString(cipher.iv)}:${encoder.encodeToString(encrypted)}")
+        }
+        check(edit.commit()) { "Could not save encrypted API key" }
+    }
+
+    private companion object {
+        const val ALIAS = "lexiforge.cloud-api-key.v1"
+    }
+}

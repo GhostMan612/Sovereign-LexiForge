@@ -63,6 +63,10 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
     var downloading by remember { mutableStateOf(false) }
     var downloadError by remember { mutableStateOf<String?>(null) }
     var config by remember { mutableStateOf(app.settings.load()) }
+    var draftBaseUrl by remember { mutableStateOf(config.baseUrl) }
+    var draftModel by remember { mutableStateOf(config.model) }
+    var draftApiKey by remember { mutableStateOf(config.apiKey) }
+    var settingsError by remember { mutableStateOf(app.settings.apiKeyError) }
     val ggufModels = remember { mutableStateListOf<Pair<String, Long>>() }
     val engineBusy by app.engineBusy.collectAsState()
     val sfxOn by app.soundscape.sfxEnabled.collectAsState()
@@ -83,10 +87,18 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
     }
 
     fun updateConfig(next: com.sovereign.lexiforge.ai.AiConfig) {
-        config = next
-        app.settings.save(next)
-        app.voiceOutput.setSoundItOutRate(next.soundItOutRate)
-        app.configureAi(next)
+        runCatching {
+            val applied = next.copy(baseUrl = draftBaseUrl.trim(), model = draftModel.trim(), apiKey = draftApiKey.trim())
+            if (applied.engineMode == AiEngineMode.CLOUD_AI) {
+                require(android.net.Uri.parse(applied.baseUrl).let { it.scheme == "https" && !it.host.isNullOrBlank() }) {
+                    "Cloud Base URL must use HTTPS."
+                }
+            }
+            app.settings.save(applied)
+            app.configureAi(applied)
+            config = applied
+            settingsError = null
+        }.onFailure { settingsError = it.message ?: "Could not apply settings" }
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = ObsidianBg) {
@@ -124,7 +136,7 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
                         },
                         enabled = !downloading,
                         colors = ButtonDefaults.buttonColors(containerColor = LivingGold, contentColor = ObsidianBg),
-                    ) { Text(if (downloading) "Downloading…" else "Download / Upgrade Full Lexicon") }
+                    ) { Text(if (downloading) "Downloading…" else "Download / Upgrade Slim Lexicon") }
                     if (downloading) {
                         Spacer(Modifier.height(8.dp))
                         LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
@@ -153,7 +165,7 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
                             AiEngineMode.OFFLINE_FAST_PATH -> "No network: deterministic dictionary, rhyme and root lookup."
                             AiEngineMode.CLOUD_AI -> "Optional hybrid path: grounded tool loop over an OpenAI-compatible cloud endpoint."
                             AiEngineMode.ONBOARD_GGUF -> if (ggufModels.isEmpty()) {
-                                "No .gguf found in filesDir/models/."
+                                "No model installed. Download your recommended GGUF in On-Device AI below."
                             } else {
                                 "Detected: " + ggufModels.joinToString(", ") { (name, bytes) ->
                                     "$name (${"%.0f".format(bytes / 1_048_576f)} MB)"
@@ -167,28 +179,30 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
                     }
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
-                        value = config.baseUrl,
-                        onValueChange = { updateConfig(config.copy(baseUrl = it)) },
+                        value = draftBaseUrl,
+                        onValueChange = { draftBaseUrl = it },
                         label = { Text("Cloud Base URL (https)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     )
                     OutlinedTextField(
-                        value = config.model,
-                        onValueChange = { updateConfig(config.copy(model = it)) },
+                        value = draftModel,
+                        onValueChange = { draftModel = it },
                         label = { Text("Model") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
-                        value = config.apiKey,
-                        onValueChange = { updateConfig(config.copy(apiKey = it)) },
+                        value = draftApiKey,
+                        onValueChange = { draftApiKey = it },
                         label = { Text("API key (optional)") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Button(onClick = { updateConfig(config) }) { Text("Apply") }
+                    settingsError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             }
 
@@ -268,7 +282,11 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
                         value = config.soundItOutRate,
                         valueRange = 0.45f..0.80f,
                         steps = 7,
-                        onValueChange = { updateConfig(config.copy(soundItOutRate = it)) },
+                        onValueChange = {
+                            config = config.copy(soundItOutRate = it)
+                            app.voiceOutput.setSoundItOutRate(it)
+                            app.settings.saveSoundItOutRate(it)
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }

@@ -24,6 +24,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import java.util.Locale
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -84,7 +85,7 @@ fun MindMapStudioScreen(
             ?.takeIf { (screenPosition(it) - screen).getDistance() <= tolerance }
     }
 
-    fun edgeColor(type: String): Color = when (type.lowercase()) {
+    fun edgeColor(type: String): Color = when (type.lowercase(Locale.ROOT)) {
         "rhyme", "rhymes" -> RhymeCyan
         "syn", "synonym", "synonyms" -> OntologyEmerald
         "root", "root cousins" -> LivingGold
@@ -240,8 +241,8 @@ fun MindMapStudioScreen(
             )
             Card(colors = CardDefaults.cardColors(containerColor = SlateSurface)) {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("${estimateSyllables(state.lyrics)}", color = RhymeCyan, fontWeight = FontWeight.Bold)
-                    Text("syllables", color = InkMuted, fontSize = 10.sp)
+                    Text("${state.syllableCount}", color = RhymeCyan, fontWeight = FontWeight.Bold)
+                    Text(if (state.estimatedWords > 0) "syllables (est.)" else "syllables", color = InkMuted, fontSize = 10.sp)
                 }
             }
         }
@@ -274,10 +275,4 @@ fun MindMapStudioScreen(
             dismissButton = { TextButton(onClick = vm::dismissQuickSpawn) { Text("Close") } },
         )
     }
-}
-
-private fun estimateSyllables(text: String): Int {
-    val vowelGroups = Regex("[aeiouy]+", RegexOption.IGNORE_CASE).findAll(text).count()
-    val silentE = Regex("\\b\\w*[^aeiouy]e\\b", RegexOption.IGNORE_CASE).findAll(text).count()
-    return (vowelGroups - silentE).coerceAtLeast(0)
 }

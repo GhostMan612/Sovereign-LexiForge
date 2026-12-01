@@ -5,10 +5,39 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Upsert
+import androidx.room.Transaction
+import java.util.Locale
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface StudioDao {
+    /** Room serializes transactions, so concurrent tool/UI pins cannot create two seeds. */
+    @Transaction
+    suspend fun pinWord(mapId: Long, word: String, branchType: String = "rhyme") {
+        val label = word.trim().lowercase(Locale.ROOT)
+        require(label.isNotBlank()) { "Cannot pin an empty word" }
+        if (getMap(mapId) == null) upsertMap(MindMapEntity(id = mapId, title = "LexiForge Studio"))
+        val seed = getSeedNode(mapId)
+        val id = upsertNode(
+            MapNodeEntity(
+                mapId = mapId, label = label,
+                x = if (seed == null) 360f else (120..600).random().toFloat(),
+                y = if (seed == null) 440f else (180..700).random().toFloat(),
+                nodeType = if (seed == null) "seed" else branchType,
+            ),
+        )
+        if (seed != null) upsertEdge(
+            MapEdgeEntity(mapId = mapId, srcNodeId = seed.id, dstNodeId = id, edgeType = branchType, label = label),
+        )
+    }
+
+    @Transaction
+    suspend fun replaceLyrics(mapId: Long, lines: List<LyricLineEntity>) {
+        if (getMap(mapId) == null) upsertMap(MindMapEntity(id = mapId, title = "LexiForge Studio"))
+        clearLyrics(mapId)
+        lines.forEach { upsertLyricLine(it) }
+    }
+
     @Query("SELECT * FROM mind_maps ORDER BY updatedAt DESC")
     fun observeMaps(): Flow<List<MindMapEntity>>
 

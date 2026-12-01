@@ -9,6 +9,10 @@ import com.sovereign.lexiforge.data.lexicon.RhymeMatch
 import com.sovereign.lexiforge.data.lexicon.WordDossier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,6 +43,7 @@ class DossierViewModel(application: Application) : AndroidViewModel(application)
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
     private val _query = MutableStateFlow("melancholy")
+    private var loadJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -48,7 +53,6 @@ class DossierViewModel(application: Application) : AndroidViewModel(application)
                 .distinctUntilChanged()
                 .collect { load(it) }
         }
-        load("melancholy")
     }
 
     fun onQueryChange(text: String) {
@@ -58,7 +62,7 @@ class DossierViewModel(application: Application) : AndroidViewModel(application)
 
     /** Pick a word from a chip, the mind map, or the voice orb. */
     fun selectWord(word: String) {
-        val trimmed = word.trim().lowercase()
+        val trimmed = word.trim().lowercase(Locale.ROOT)
         _query.value = trimmed
         _uiState.update { it.copy(query = trimmed, word = trimmed) }
         load(trimmed)
@@ -71,9 +75,11 @@ class DossierViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun load(word: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
-            val dossier = runCatching { lexicon.lookupDossier(word) }.getOrNull()
+            val dossier = withContext(Dispatchers.IO) { runCatching { lexicon.lookupDossier(word) }.getOrNull() }
+            ensureActive()
             if (dossier == null) {
                 _uiState.update {
                     it.copy(
@@ -87,12 +93,14 @@ class DossierViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
             val relation = _uiState.value.relation
-            val rhymes = runCatching {
-                lexicon.findRhymes(dossier.lemma, syllables = dossier.syllableCount, limit = 24)
-            }.getOrDefault(emptyList())
-            val ontology = runCatching {
-                lexicon.getOntology(dossier.id, relation)
-            }.getOrDefault(emptyList())
+            val rhymes = withContext(Dispatchers.IO) {
+                runCatching { lexicon.findRhymes(dossier.lemma, syllables = dossier.syllableCount, limit = 24) }
+                    .getOrDefault(emptyList())
+            }
+            val ontology = withContext(Dispatchers.IO) {
+                runCatching { lexicon.getOntology(dossier.id, relation) }.getOrDefault(emptyList())
+            }
+            ensureActive()
             _uiState.update {
                 it.copy(
                     isLoading = false,

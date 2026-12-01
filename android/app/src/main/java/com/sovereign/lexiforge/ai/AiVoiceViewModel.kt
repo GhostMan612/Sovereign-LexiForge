@@ -8,6 +8,7 @@ import com.sovereign.lexiforge.voice.VoiceInputEngine
 import kotlinx.coroutines.flow.SharedFlow
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,7 +18,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Owns the voice turn lifecycle: speech input -> offline fast-path / AI -> speech output.
- * Kept activity-scoped so state survives configuration changes and process death.
+ * Kept activity-scoped so state survives configuration changes (not process death).
  */
 class AiVoiceViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as LexiForgeApp
@@ -31,6 +32,7 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
 
     /** Navigation requested by the LLM's open_word tool (Dossier or Root Map). */
     val navigationEvents: SharedFlow<NavigationEvent> = app.navigationEvents
+    private var awaitingSpeechCompletion = false
 
     init {
         viewModelScope.launch {
@@ -48,10 +50,22 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update { it.copy(isGenerating = busy) }
             }
         }
+        viewModelScope.launch {
+            var wasSpeaking = false
+            voiceOutput.isSpeaking.collect { speaking ->
+                if (wasSpeaking && !speaking && awaitingSpeechCompletion) {
+                    awaitingSpeechCompletion = false
+                    app.soundscape.playVoiceDone()
+                }
+                wasSpeaking = speaking
+            }
+        }
     }
 
     fun startListening() {
+        awaitingSpeechCompletion = false
         voiceOutput.stop() // Barge-in: stop any in-flight TTS before listening.
+        app.soundscape.playVoiceWake()
         _uiState.update {
             it.copy(
                 transcript = "",
@@ -59,6 +73,7 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
                 suggestedWords = emptyList(),
                 toolEvents = emptyList(),
                 error = null,
+                requiresModelSetup = false,
             )
         }
         voiceInput.startListening(
@@ -80,7 +95,10 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
     /** Debug/QA hook: routes a typed utterance through the same fast-path/AI turn as speech. */
     fun submitText(text: String) {
         if (text.isBlank()) return
-        _uiState.update { it.copy(transcript = text) }
+        awaitingSpeechCompletion = false
+        voiceOutput.stop()
+        app.soundscape.playVoiceWake()
+        _uiState.update { it.copy(transcript = text, reply = "", error = null, requiresModelSetup = false) }
         handleUtterance(text)
     }
 
@@ -92,8 +110,13 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
 
     private fun handleUtterance(text: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            val turn = runCatching { orchestrator.handleUserUtterance(text) }.getOrElse { error ->
-                AssistantTurn(spokenReply = "", toolEvents = listOf("error: ${error.orUnknown()}"))
+            val turn = try {
+                orchestrator.handleUserUtterance(text)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _uiState.update { it.copy(reply = "", isGenerating = false, error = error.orUnknown()) }
+                return@launch
             }
             withContext(Dispatchers.Main) {
                 _uiState.update { state ->
@@ -102,9 +125,13 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
                         suggestedWords = turn.suggestedWords,
                         toolEvents = turn.toolEvents,
                         error = null,
+                        requiresModelSetup = turn.requiresModelSetup,
                     )
                 }
-                if (turn.spokenReply.isNotBlank()) voiceOutput.speakNormal(turn.spokenReply)
+                if (turn.spokenReply.isNotBlank()) {
+                    awaitingSpeechCompletion = true
+                    voiceOutput.speakNormal(turn.spokenReply)
+                }
             }
         }
     }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify sub-10ms lookup, rhyme, ontology, and recursive etymology queries on lexicon.db."""
+"""Print measured lookup, rhyme, FTS5 and recursive etymology timings; no latency bound is assumed."""
 import argparse
 import sqlite3
 import time
@@ -13,6 +13,7 @@ def bench(label: str, fn):
     print(f"[{dt:6.2f} ms] {label} -> {len(res)} rows")
     for row in res[:5]:
         print("   ", row)
+    return res
 
 
 def main():
@@ -24,10 +25,12 @@ def main():
     conn = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
     cur = conn.cursor()
 
-    bench(f"Exact lookup '{args.word}'", lambda: cur.execute(
+    matches = bench(f"Exact lookup '{args.word}'", lambda: cur.execute(
         "SELECT id, lemma, pos, ipa, syllable_text, syllable_count, stress_pattern FROM words WHERE lemma_lower = ?",
         (args.word.lower(),),
     ).fetchall())
+    if not matches:
+        raise SystemExit(f"Probe word not found: {args.word}")
 
     row = cur.execute(
         """SELECT w.id, p.rhyme_key_primary, p.rhyme_key_tail, p.tail_vowels
