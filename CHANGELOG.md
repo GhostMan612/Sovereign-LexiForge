@@ -11,6 +11,7 @@ All notable verified milestones for **Sovereign LexiForge** (`0.1.0-alpha`).
 - ETL now stages `.part` files, verifies length/gzip and cache receipts, tolerates a missing archive during verify-only, and returns failure on failed probes. Aligned QLoRA output names and corrected schema/data/latency claims.
 - Local verification: **21 ETL tests passed; 36 Android JVM tests passed / 1 cloud test skipped; debug APK built**. [Full query evidence](docs/benchmarks/lexicon_queries.md) records all 12 row counts, including `pie_roots=0`; no sub-millisecond device guarantee is claimed.
 - Release asset preparation: `lexicon_slim.db.gz` is 142,288,059 bytes / 175,679 words and passed gzip CRC, expanded SHA-256 matching and SQLite `quick_check`. Publication/CI status is tracked in the [remediation record](docs/lexiforge-audit-remediation-2026-12-01.md).
+- Published the validated asset under `v0.1.0-alpha`; the public latest-download URL returned HTTP 200 and GitHub's asset digest matched. Corrected CI Android setup to exclude the retired legacy `tools` package after the first hosted run exposed it.
 
 ## Compact Local Prompts, Static KV Prefix & MIT License — 2026-11-30
 - Replaced local JSON Schemas with eight compact tool signatures in a stable ChatML system prefix; user text and grounded tool context live in a separate turn suffix. Cloud tool schemas are unchanged.

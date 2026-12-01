@@ -19,7 +19,13 @@ Local gates: **21 Python tests passed**, **36 Android JVM tests passed / 1 envir
 
 ## Distribution Verification
 
-The prepared release asset is documented with hashes and provenance in [release notes](releases/v0.1.0-alpha.md). Remote CI and live release verification are pending the remediation push; they must not be inferred from local test success.
+- Published [`v0.1.0-alpha`](https://github.com/GhostMan612/Sovereign-LexiForge/releases/tag/v0.1.0-alpha) at source commit `d1a5ddb505b0367b832cb8ed88311085e4b0174b`.
+- `https://github.com/GhostMan612/Sovereign-LexiForge/releases/latest/download/lexicon_slim.db.gz` returned **HTTP 200** after publication.
+- GitHub asset ID `817588379`: **142,288,059 bytes**, uploaded state, SHA-256 `763252ae2d86f5d2b6741e533cb7a1bb7091d9180573d0887d60494d8fff7a2d`, exactly matching the locally validated archive.
+- APK inspection confirmed six raw SFX, no BGM, and a 68-word seed with three-syllable `vigilant` and SQLite quick-check `ok`.
+- First remote run [46658635247](https://github.com/GhostMan612/Sovereign-LexiForge/actions/runs/46658635247) passed ETL but failed before Android tests: the setup action's default legacy `tools` package no longer exists. The workflow now explicitly requests `platform-tools`, then installs the pinned project toolchain. A green replacement run remains to be verified; local results are not substituted for it.
+
+Asset hashes/provenance: [release notes](releases/v0.1.0-alpha.md).
 
 ## Remaining Limits (Not Hidden by a Green CI Run)
 

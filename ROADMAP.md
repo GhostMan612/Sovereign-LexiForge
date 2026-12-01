@@ -16,7 +16,7 @@
 ## Next Sprint (`0.2.0-beta` — Validation & Distribution)
 
 - [ ] Run live airplane-mode GGUF voice QA on the Moto G once a real Q4_K_M model is sideloaded.
-- [ ] Publish `lexicon_slim.db.gz` to GitHub Releases for lower-storage devices (e.g., Blu B160V).
+- [x] Publish `lexicon_slim.db.gz` to GitHub Releases for lower-storage devices: [`v0.1.0-alpha`](https://github.com/GhostMan612/Sovereign-LexiForge/releases/tag/v0.1.0-alpha), 142,288,059 bytes, public latest-download URL verified HTTP 200 on 2026-12-01.
 
 ## Future (`1.0.0`)
 
