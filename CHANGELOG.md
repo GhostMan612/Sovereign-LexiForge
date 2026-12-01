@@ -9,6 +9,20 @@ All notable verified milestones for **Sovereign LexiForge** (`0.1.0-alpha`).
 - Added `ModelCatalog.kt` (verified HF Q4_K_M URLs, 491/1117/2105 MB) and `ModelDownloadManager.kt` (streaming progress `StateFlow`, cancel, free-storage guard, atomic rename, delete) with a compact Device & On-Device AI card in Settings.
 - Added 4 JVM tests for tier selection and thread clamping. Verification: `testDebugUnitTest` 14 passed / 1 gated cloud test skipped; `assembleDebug` successful; Moto G top bar and Settings sheet verified via UI hierarchy dumps with zero text overlap.
 
+### Live On-Device Inference
+- Fixed the native Debug build compiling llama.cpp at `-O0`: `CMakeLists.txt` now forces `-O3 -g` for C/C++, taking the 0.5B model from ~1 token/s and multi-minute hangs to **11.6-11.7 tok/s** on the Moto G 2025.
+- Added the missing `llama_sampler_init_dist` stage; without it `cur_p.selected` stayed `-1` and llama.cpp aborted with `SIGABRT` right after prefill.
+- Added per-turn KV-cache clear + sampler reset, a 30 s hard generation deadline, and native `LexiForgeLlama` logs for load/prefill/token-rate.
+- Lowered `maxTokens` to `128` and capped the ReAct loop at 2 hops in `ONBOARD_GGUF` mode (4 in cloud mode).
+- Added a debug-only `ai_prompt` intent extra and `AiVoiceViewModel.submitText()` to exercise GGUF inference without microphone input.
+- Verified live on Moto G 2025: prompt `"Write a single vivid sentence about petrichor and rain."` produced 32 tokens at 11.6 tok/s with a correct reply; screenshot `docs/screenshots/onboard_gguf_reply.png`.
+- Verified Delete-refresh on Moto G: deleting a 2 MB dummy model removed the row immediately, deleted the file, and left the real 468 MB GGUF intact.
+
+### Model Downloader Hardening
+- Wrapped the streaming loop in `ModelDownloadManager` so a cancel or socket `IOException` always deletes the partial `.tmp`; previously the exception escaped `onResponse` and orphaned a 207 MB partial on-device.
+- Purge stale `.tmp` files when the manager is created, clear `Done` state on `delete()`, and remove the deleted row from Settings immediately.
+- Verified on Blu B160V: LITE download streams with live progress, cancel leaves no `.tmp`, the full 491,400,032-byte download atomically installs as `.gguf`, and Delete removes the installed file.
+
 ## [0.1.0-alpha] — 2026-11-29
 
 ### On-Device Native GGUF Runtime (`a41b06f`, `4c10d2c`)

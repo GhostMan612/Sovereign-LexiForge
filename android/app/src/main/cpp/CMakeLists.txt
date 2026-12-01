@@ -4,6 +4,10 @@ project(lexiforge_llama LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Gradle's Debug build defaults to -O0; llama.cpp needs optimization to be usable on-device.
+set(CMAKE_C_FLAGS_DEBUG "-O3 -g")
+set(CMAKE_CXX_FLAGS_DEBUG "-O3 -g")
+
 include(FetchContent)
 
 # Pinned llama.cpp release. Fetched at configure time; only the C++ library is built.
@@ -27,4 +31,4 @@ target_include_directories(lexiforge_llama PRIVATE
     ${llama_cpp_SOURCE_DIR}/include
     ${llama_cpp_SOURCE_DIR}/ggml/include
 )
-target_link_libraries(lexiforge_llama llama)
+target_link_libraries(lexiforge_llama llama log)

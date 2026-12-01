@@ -151,6 +151,12 @@ fun LexiForgeRoot(
         activity?.intent?.getStringExtra("word")?.takeIf { it.isNotBlank() }?.let { word ->
             dossierVm.selectWord(word)
         }
+        if (BuildConfig.DEBUG) {
+            activity?.intent?.getStringExtra("ai_prompt")?.takeIf { it.isNotBlank() }?.let { prompt ->
+                voiceOpen = true
+                voiceVm.submitText(prompt)
+            }
+        }
     }
 
     LaunchedEffect(Unit) {

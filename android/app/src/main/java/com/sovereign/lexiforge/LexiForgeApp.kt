@@ -99,6 +99,7 @@ class LexiForgeApp : Application() {
             fastPathRouter = fastPath,
             toolRegistry = tools,
             llmProvider = provider,
+            maxHops = if (config.engineMode == AiEngineMode.ONBOARD_GGUF) 2 else 4,
         )
     }
 

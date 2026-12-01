@@ -6,13 +6,13 @@
 - **Pinned Engine:** `llama.cpp` `v1.0.0-b12359-b1b770d` via CMake `FetchContent` (NDK 27, CMake 3.22).
 - **ABI:** `arm64-v8a` only (matches Moto G 2025 and modern Android devices; avoids 32-bit FP16 intrinsic failures).
 - **Packaged Libraries:** `liblexiforge_llama.so`, `libllama.so`, `libggml*.so`, `libc++_shared.so`.
-- **Inference Defaults:** CPU-only (`n_gpu_layers = 0`), device-tier `nCtx` (`1024` LITE / `2048` BALANCED & PRO), `nThreads = (cores / 2).coerceIn(2, 4)`, `maxTokens = 256`, `temp = 0.2`, `top_p = 0.9`, `min_p = 0.05`, stopping on EOS/EOT and `<|im_end|>`.
+- **Inference Defaults:** CPU-only (`n_gpu_layers = 0`), device-tier `nCtx` (`1024` LITE / `2048` BALANCED & PRO), `nThreads = (cores / 2).coerceIn(2, 4)`, `maxTokens = 128`, `temp = 0.2`, `top_p = 0.9`, `min_p = 0.05`, stopping on EOS/EOT and `<|im_end|>`. The KV cache is cleared per turn, and a 30 s wall-clock deadline returns partial output instead of hanging the orb. Native Debug builds force `-O3` because Gradle's default `-O0` made 0.5B inference ~50x slower.
 - **Kotlin Integration (`LocalGgufLlmProvider.kt`)**: Formats prompts in ChatML with compact JSON tool schemas, runs on `Dispatchers.Default`, exposes `isLoading` state (`Generating on-device…`), parses `<tool_call>{...}</tool_call>` blocks into `LlmResponse.toolCalls`, and calls `nativeClose()` on engine switch or app termination.
 
 ## 2. Two-Speed Routing & 8-Tool ReAct Loop
 
 1. **`FastPathRouter.kt` (<15 ms, Zero LLM)**: Handles direct commands (`define X`, `sound out X`, `pronounce X`, `rhymes with X`) directly against `LexiconRepository` and `VoiceOutputEngine`.
-2. **`AiOrchestrator.kt` (Bounded ReAct Loop)**: Runs up to 4 hops (max 4 tool calls/hop), injects grounded JSON tool results back into context, and forces a final no-tool spoken answer when the hop budget is reached.
+2. **`AiOrchestrator.kt` (Bounded ReAct Loop)**: Runs up to 2 hops on-device or 4 in cloud mode (max 4 tool calls/hop), injects grounded JSON tool results back into context, and forces a final no-tool spoken answer when the hop budget is reached.
 3. **`LexiconToolRegistry.kt` (8 Grounded Tools)**:
    - `lookup_word`, `find_rhymes`, `get_ontology`, `trace_etymology`, `reverse_search` (read `lexicon.db`)
    - `pin_to_mindmap` (writes `studio.db` via `StudioDao`, auto-creating seed map + edges)

@@ -244,7 +244,10 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
                         ggufModels.forEach { (name, bytes) ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("${name} (${bytes / 1_048_576} MB)", modifier = Modifier.weight(1f))
-                                TextButton(onClick = { app.modelDownloadManager.delete(name) }) { Text("Delete") }
+                                TextButton(onClick = {
+                                    app.modelDownloadManager.delete(name)
+                                    ggufModels.removeAll { it.first == name }
+                                }) { Text("Delete") }
                             }
                         }
                     }

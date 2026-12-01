@@ -37,6 +37,13 @@ class ModelDownloadManager(private val context: Context) {
 
     val modelDir: File get() = File(context.filesDir, "models").apply { mkdirs() }
 
+    init {
+        // A .tmp left behind means a previous process died mid-download; it is never resumable.
+        modelDir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".tmp", ignoreCase = true) }
+            ?.forEach { it.delete() }
+    }
+
     fun installedModels(): List<Pair<String, Long>> =
         modelDir.listFiles()
             ?.filter { it.isFile && it.extension.equals("gguf", ignoreCase = true) }
@@ -52,14 +59,16 @@ class ModelDownloadManager(private val context: Context) {
             )
             return
         }
-        cancel()
+        currentCall?.cancel()
+        currentCall = null
         val temporary = File(modelDir, "${tier.fileName}.tmp")
         val target = File(modelDir, tier.fileName)
         _state.value = DownloadState.Downloading(tier, 0L, tier.sizeMb * MB)
 
         val request = Request.Builder().url(tier.url).get().build()
-        currentCall = client.newCall(request)
-        currentCall!!.enqueue(object : Callback {
+        val call = client.newCall(request)
+        currentCall = call
+        call.enqueue(object : Callback {
             override fun onFailure(call: Call, error: java.io.IOException) {
                 temporary.delete()
                 if (!call.isCanceled()) _state.value = DownloadState.Failed(error.message ?: "download failed")
@@ -80,34 +89,43 @@ class ModelDownloadManager(private val context: Context) {
                     val expected = body.contentLength().takeIf { length -> length > 0 } ?: tier.sizeMb * MB
                     val buffer = ByteArray(128 * 1024)
                     var copied = 0L
-                    body.byteStream().use { input ->
-                        temporary.outputStream().use { output ->
-                            while (true) {
-                                val read = input.read(buffer)
-                                if (read < 0) break
-                                if (call.isCanceled()) break
-                                output.write(buffer, 0, read)
-                                copied += read
-                                _state.value = DownloadState.Downloading(tier, copied, expected)
+                    try {
+                        body.byteStream().use { input ->
+                            temporary.outputStream().use { output ->
+                                while (true) {
+                                    if (call.isCanceled()) break
+                                    val read = input.read(buffer)
+                                    if (read < 0) break
+                                    output.write(buffer, 0, read)
+                                    copied += read
+                                    _state.value = DownloadState.Downloading(tier, copied, expected)
+                                }
                             }
                         }
-                    }
-                    if (call.isCanceled()) {
+                        if (call.isCanceled()) {
+                            temporary.delete()
+                            _state.value = DownloadState.Cancelled
+                            return
+                        }
+                        try {
+                            Files.move(
+                                temporary.toPath(),
+                                target.toPath(),
+                                StandardCopyOption.REPLACE_EXISTING,
+                                StandardCopyOption.ATOMIC_MOVE,
+                            )
+                        } catch (_: AtomicMoveNotSupportedException) {
+                            Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                        }
+                        _state.value = DownloadState.Done(target)
+                    } catch (error: Exception) {
                         temporary.delete()
-                        _state.value = DownloadState.Cancelled
-                        return
+                        if (call.isCanceled()) {
+                            _state.value = DownloadState.Cancelled
+                        } else {
+                            _state.value = DownloadState.Failed(error.message ?: "download failed")
+                        }
                     }
-                    try {
-                        Files.move(
-                            temporary.toPath(),
-                            target.toPath(),
-                            StandardCopyOption.REPLACE_EXISTING,
-                            StandardCopyOption.ATOMIC_MOVE,
-                        )
-                    } catch (_: AtomicMoveNotSupportedException) {
-                        Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                    }
-                    _state.value = DownloadState.Done(target)
                 }
             }
         })
@@ -119,8 +137,11 @@ class ModelDownloadManager(private val context: Context) {
         _state.value = DownloadState.Cancelled
     }
 
-    fun delete(fileName: String): Boolean =
-        File(modelDir, fileName).takeIf { it.exists() }?.delete() ?: false
+    fun delete(fileName: String): Boolean {
+        val removed = File(modelDir, fileName).takeIf { it.exists() }?.delete() ?: false
+        if (removed) _state.value = DownloadState.Idle
+        return removed
+    }
 
     private companion object {
         const val MB = 1024L * 1024L

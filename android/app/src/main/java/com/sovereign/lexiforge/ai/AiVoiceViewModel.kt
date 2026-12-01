@@ -77,6 +77,13 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(isListening = false) }
     }
 
+    /** Debug/QA hook: routes a typed utterance through the same fast-path/AI turn as speech. */
+    fun submitText(text: String) {
+        if (text.isBlank()) return
+        _uiState.update { it.copy(transcript = text) }
+        handleUtterance(text)
+    }
+
     fun onPermissionDenied() {
         _uiState.update {
             it.copy(error = "Microphone permission is required for voice input.")

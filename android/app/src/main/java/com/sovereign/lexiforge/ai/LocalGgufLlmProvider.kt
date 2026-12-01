@@ -80,7 +80,7 @@ class LocalGgufLlmProvider(
     companion object {
         const val DEFAULT_N_CTX = 2048
         const val DEFAULT_N_THREADS = 4
-        const val DEFAULT_MAX_TOKENS = 256
+        const val DEFAULT_MAX_TOKENS = 128
 
         private const val SYSTEM_PROMPT =
             "You are LexiForge, an offline-first linguistic assistant. " +

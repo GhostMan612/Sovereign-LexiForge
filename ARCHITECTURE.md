@@ -9,7 +9,7 @@ flowchart TB
     UI["Jetpack Compose UI (Dossier, Root Map, Mind Map, Voice Orb, Settings)"]
     VM["Activity-Scoped ViewModels (DossierVM, EtymologyVM, StudioVM, AiVoiceVM)"]
     FP["FastPathRouter (<15 ms offline commands)"]
-    ORCH["AiOrchestrator (Bounded 4-hop ReAct Loop)"]
+    ORCH["AiOrchestrator (Bounded ReAct: 2 hops local / 4 cloud)"]
     TOOLS["LexiconToolRegistry (8 Grounded Tools)"]
     GGUF["LocalGgufLlmProvider (llama.cpp JNI arm64-v8a)"]
     CLOUD["OpenAiCompatibleLlmProvider (Optional TLS-only Hybrid)"]
@@ -42,7 +42,7 @@ flowchart TB
 ### 2. Native `llama.cpp` JNI Layer (`android/app/src/main/cpp/`)
 - Targets **`arm64-v8a` only** (NDK 27, CMake 3.22, pinned `llama.cpp` `v1.0.0-b12359-b1b770d` via CMake `FetchContent`).
 - Packages `liblexiforge_llama.so`, `libllama.so`, `libggml*.so`, and `libc++_shared.so` directly inside the APK.
-- Caches model, context, and sampler per GGUF file path; executes strictly on `Dispatchers.Default` with CPU-only inference (`n_gpu_layers = 0`). `nCtx` is device-tier driven (`1024` LITE / `2048` BALANCED & PRO) and `nThreads = (cores / 2).coerceIn(2, 4)`; `maxTokens = 256`, `temp = 0.2`, `top_p = 0.9`, `min_p = 0.05`.
+- Caches model, context, and sampler per GGUF file path; executes strictly on `Dispatchers.Default` with CPU-only inference (`n_gpu_layers = 0`). `nCtx` is device-tier driven (`1024` LITE / `2048` BALANCED & PRO) and `nThreads = (cores / 2).coerceIn(2, 4)`; `maxTokens = 128`, `temp = 0.2`, `top_p = 0.9`, `min_p = 0.05`, with a 30 s hard generation deadline and KV-cache reset per turn.
 - Releases native handles via `nativeClose()` on engine switch or teardown.
 
 ### 3. Deterministic Grounding Over LLM Memory

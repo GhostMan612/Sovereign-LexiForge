@@ -14,4 +14,4 @@ Sovereign LexiForge is designed from the ground up as a **local-first, zero-tele
 - **Read-Only Lexicon**: `lexicon.db` is opened strictly `OPEN_READONLY` with synchronized atomic temp-file copy on initialization.
 - **Query Injection Prevention**: All `LexiconRepository` queries use parameterized SQLite bindings, explicit `LIKE` wildcard escaping, and FTS5 token quoting with exception guards so malformed user input cannot crash or inject SQL.
 - **Atomic File Swaps**: Both `LexiconDownloadManager` and `ModelDownloadManager` stream downloads to `.tmp` files and perform atomic rename/move swaps only after completion, preventing corrupted partial databases or GGUF weights.
-- **Bounded Agentic Execution**: `AiOrchestrator` caps tool-calling loops at 4 hops (max 4 tool calls per hop) and restricts tools strictly to the 8 allowlisted functions in `LexiconToolRegistry`.
+- **Bounded Agentic Execution**: `AiOrchestrator` caps tool-calling loops at 2 hops for on-device GGUF and 4 hops for cloud (max 4 tool calls per hop), and restricts tools strictly to the 8 allowlisted functions in `LexiconToolRegistry`.

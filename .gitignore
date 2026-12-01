@@ -1,5 +1,7 @@
 # Android / Gradle
 android/.gradle/
+android/.kotlin/
+android/**/.kotlin/
 android/.cxx/
 android/**/.cxx/
 android/local.properties
