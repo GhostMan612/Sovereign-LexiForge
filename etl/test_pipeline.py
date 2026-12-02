@@ -142,6 +142,108 @@ def test_finalize_db_populates_pie_roots_from_ine_pro_etymology_nodes(tmp_path):
     conn.close()
 
 
+def test_extract_syllable_text_uses_kaikki_hyphenations():
+    # Real shapes from the raw 2026-12-02 Kaikki dump.
+    assert builder.extract_syllable_text(
+        {"hyphenations": [{"parts": ["cor", "dial"]}]}, "cordial"
+    ) == "cor·dial"
+    assert builder.extract_syllable_text(
+        {"hyphenations": [{"parts": ["dic", "tion", "a", "ry"]}, {"parts": ["dic", "tion", "ary"]}]},
+        "dictionary",
+    ) == "dic·tion·a·ry"
+    assert builder.extract_syllable_text(
+        {"hyphenations": [{"parts": ["pe", "tri", "chor"]}]}, "petrichor"
+    ) == "pe·tri·chor"
+    # "fiber" is the one word the shipped slim DB had text for: its parts
+    # already contain the dot.
+    assert builder.extract_syllable_text(
+        {"hyphenation": ["fi·ber"], "hyphenations": [{"parts": ["fi·ber"]}]}, "fiber"
+    ) == "fi·ber"
+    # Tier 2: sounds hyphenation string, then legacy top-level key.
+    assert builder.extract_syllable_text(
+        {"sounds": [{"hyphenation": "mel·an·chol·y"}]}, "melancholy"
+    ) == "mel·an·chol·y"
+    assert builder.extract_syllable_text({"hyphenation": ["vig", "i", "lant"]}, "vigilant") == "vig·i·lant"
+    # No hyphenation anywhere -> None (tier 3 fills it later).
+    assert builder.extract_syllable_text({"hyphenations": None, "sounds": [{"ipa": "/ˈmɛlənkəli/"}]}, "melancholy") is None
+    # Parts that rejoin to a different spelling are rejected, not trusted.
+    assert builder.extract_syllable_text(
+        {"hyphenations": [{"parts": ["or", "gan", "ise"]}]}, "organize"
+    ) is None
+
+
+def test_split_syllables_orthographic_aligns_to_syllable_count():
+    split = builder.split_syllables_orthographic
+    assert split("melancholy", 4) == ["mel", "an", "chol", "y"]
+    assert split("ephemeral", 4) == ["eph", "em", "er", "al"]
+    assert split("dictionary", 4) == ["dic", "tion", "ar", "y"]
+    assert split("fiber", 2) == ["fib", "er"]
+    assert split("petrichor", 3) == ["pet", "ri", "chor"]
+    assert split("vigilant", 3) == ["vig", "il", "ant"]
+    assert split("mother", 2) == ["moth", "er"]
+    assert split("teacher", 2) == ["teach", "er"]
+    # Count-correct fallback splits; Kaikki tier 1 gives the standard form
+    # (psy·chol·o·gy) for words that carry hyphenations.
+    assert split("psychology", 4) == ["psy", "chol", "og", "y"]
+    assert split("heart", 1) == ["heart"]
+    assert split("free", 1) == ["free"]
+    # Multi-vowel clusters split when the count demands one more part.
+    assert split("melancholia", 5) == ["mel", "an", "chol", "i", "a"]
+    assert split("poetry", 3) == ["po", "et", "ry"]
+    # Silent-e words merge back to a single part.
+    assert split("style", 1) == ["style"]
+    assert split("create", 2) == ["creat", "e"]
+    # Hyphenated compounds split per segment.
+    assert split("mother-in-law", 4) == ["moth", "er", "in", "law"]
+
+
+def test_finalize_db_backfills_syllable_text(tmp_path):
+    conn = sqlite3.connect(tmp_path / "syll_test.db")
+    conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
+    conn.executemany(
+        "INSERT INTO words (id, lemma, lemma_lower, pos, syllable_text, syllable_count) VALUES (?, ?, ?, 'noun', ?, ?)",
+        [
+            (1, "melancholy", "melancholy", None, 4),
+            (2, "ephemeral", "ephemeral", None, 4),
+            (3, "heart", "heart", None, 1),
+            (4, "rhythm", "rhythm", None, 2),
+            (5, "fiber", "fiber", "fi·ber", 2),
+            (6, "dictionary", "dictionary", "dic·tion·a·ry", 4),
+        ],
+    )
+    for wid in (1, 2, 3, 4, 5, 6):
+        conn.execute(
+            "INSERT INTO senses (word_id, sense_order, definition) VALUES (?, 0, ?)",
+            (wid, f"def {wid}"),
+        )
+    for wid in (1, 2, 3, 4, 5):
+        conn.execute(
+            """INSERT INTO phonetics
+               (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail,
+                vowel_skeleton, tail_vowels, consonant_tail, onset)
+               VALUES (?, 0, 'X', 'X', 'X', 'X', 'X', 'X', 'X')""",
+            (wid,),
+        )
+    builder.finalize_db(conn)
+
+    texts = {row[0]: row[1] for row in conn.execute("SELECT lemma, syllable_text FROM words")}
+    assert texts["melancholy"] == "mel·an·chol·y"
+    assert texts["ephemeral"] == "eph·em·er·al"
+    assert texts["heart"] == "heart"
+    # No vowel letters to split on: stays NULL so the app's lemma fallback
+    # (not a wrong split) applies.
+    assert texts["rhythm"] is None
+    assert texts["fiber"] == "fi·ber"
+    assert texts["dictionary"] == "dic·tion·a·ry"
+    cov = builder.syllable_coverage(conn)
+    assert cov["total_words"] == 6
+    assert cov["with_phonetics"] == 5
+    assert cov["with_text_and_phonetics"] == 4
+    assert cov["pct_of_phonetic"] == pytest.approx(80.0)
+    assert cov["inconsistent_part_counts"] == 0
+    conn.close()
+
+
 def test_apply_mobile_slim_retains_top_ranked_cmu_and_extras(tmp_path):
     conn = sqlite3.connect(tmp_path / "slim_test.db")
     conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
