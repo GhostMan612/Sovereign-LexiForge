@@ -81,7 +81,10 @@ class LexiconToolRegistry(
             val chain = lexicon.traceEtymology(dossier.id)
             val deepest = chain.maxByOrNull { it.depth } ?: return "no_etymology"
             lexicon.findRootCousins(deepest.id).map { it.lemma }
-                .filter { it != dossier.lemma }.distinct().take(10).joinToString(",")
+                .filter { !it.equals(dossier.lemma, ignoreCase = true) }
+                .distinctBy { it.lowercase(Locale.ROOT) }
+                .take(10)
+                .joinToString(",")
         }
         "reverse_search" -> {
             val kw = call.args["keywords"].orEmpty()

@@ -43,17 +43,31 @@ def reverse_search(conn: sqlite3.Connection, query: str, limit: int = 10) -> lis
         quoted = ['"' + term.replace('"', '""') + '"' for term in terms]
         groups.append(quoted[0] if len(quoted) == 1 else "(" + " OR ".join(quoted) + ")")
     fts_expr = " AND ".join(groups)
-    # bm25(lexicon_fts) is FTS5's ORDER BY rank function (explicitly invoked when joining words),
-    # weighted with freq_rank to demote unattested homonym collisions.
-    return conn.execute(
-        """SELECT f.word_id, f.lemma
-           FROM lexicon_fts f
-           JOIN words w ON w.id = f.word_id
-           WHERE lexicon_fts MATCH ?
-           ORDER BY (bm25(lexicon_fts) + (w.freq_rank / 10000.0)) ASC, w.freq_rank ASC
+    candidate_limit = max(limit * 8, 200)
+    # Materialize inner FTS5 bm25(lexicon_fts) scan with LIMIT before joining words and grouping
+    # by lemma_lower via a single composite MIN() rank key (SQLite 3.19+ bare-column rule).
+    rows = conn.execute(
+        """SELECT m.word_id, w.lemma,
+                  MIN(
+                      (CASE WHEN w.lemma = w.lemma_lower THEN 0 ELSE 1 END) * 1000.0 +
+                      m.fts_bm25 +
+                      (w.freq_rank / 10000.0) +
+                      (m.word_id * 1e-9)
+                  ) AS rank_key
+           FROM (
+               SELECT word_id, bm25(lexicon_fts) AS fts_bm25
+               FROM lexicon_fts
+               WHERE lexicon_fts MATCH ?
+               ORDER BY rank
+               LIMIT ?
+           ) m
+           JOIN words w ON w.id = m.word_id
+           GROUP BY w.lemma_lower
+           ORDER BY rank_key ASC
            LIMIT ?""",
-        (fts_expr, limit),
+        (fts_expr, candidate_limit, limit),
     ).fetchall()
+    return [(row[0], row[1]) for row in rows]
 
 
 def bench(label: str, fn):
@@ -85,23 +99,47 @@ def main():
     row = cur.execute(
         """SELECT w.id, p.rhyme_key_primary, p.rhyme_key_tail, p.tail_vowels
            FROM words w JOIN phonetics p ON p.word_id = w.id
-           WHERE w.lemma_lower = ? LIMIT 1""",
+           WHERE w.lemma_lower = ?
+           ORDER BY CASE WHEN w.lemma = w.lemma_lower THEN 0 ELSE 1 END ASC, w.freq_rank ASC, p.pron_variant ASC
+           LIMIT 1""",
         (args.word.lower(),),
     ).fetchone()
 
     if row:
         wid, r_pri, r_tail, t_vow = row
-        bench(f"Perfect + Slant rhymes for '{args.word}'", lambda: cur.execute(
-            """SELECT DISTINCT w.lemma, w.syllable_count,
-                      CASE WHEN p.rhyme_key_primary = ? THEN 'PERFECT'
-                           WHEN p.rhyme_key_tail = ? THEN 'TAIL'
-                           ELSE 'SLANT' END AS tier
-               FROM phonetics p JOIN words w ON w.id = p.word_id
-               WHERE (p.rhyme_key_primary = ? OR p.rhyme_key_tail = ? OR p.tail_vowels = ?)
-                 AND w.lemma_lower != ?
-               ORDER BY tier, w.freq_rank LIMIT 20""",
-            (r_pri, r_tail, r_pri, r_tail, t_vow, args.word.lower()),
-        ).fetchall())
+        bench(f"Perfect + Slant rhymes for '{args.word}'", lambda: [
+            (r[0], r[1], r[2]) for r in cur.execute(
+                """SELECT lemma, syllable_count,
+                          CASE tier WHEN 1 THEN 'PERFECT' WHEN 2 THEN 'TAIL' ELSE 'SLANT' END AS tier_label,
+                          MIN(
+                              tier * 1000000000000000 +
+                              is_upper * 100000000000000 +
+                              freq_clamped * 10000000 +
+                              id
+                          ) AS rank_key
+                   FROM (
+                       SELECT w.id AS id,
+                              w.lemma AS lemma,
+                              w.lemma_lower AS lemma_lower,
+                              w.syllable_count AS syllable_count,
+                              CASE WHEN p.rhyme_key_primary = ? THEN 1
+                                   WHEN p.rhyme_key_tail = ? THEN 2
+                                   ELSE 3 END AS tier,
+                              CASE WHEN w.lemma = w.lemma_lower THEN 0 ELSE 1 END AS is_upper,
+                              CASE WHEN w.freq_rank < 0 THEN 0
+                                   WHEN w.freq_rank > 9999999 THEN 9999999
+                                   ELSE w.freq_rank END AS freq_clamped
+                       FROM phonetics p
+                       JOIN words w ON w.id = p.word_id
+                       WHERE (p.rhyme_key_primary = ? OR p.rhyme_key_tail = ? OR p.tail_vowels = ?)
+                         AND w.lemma_lower != ?
+                   )
+                   GROUP BY lemma_lower
+                   ORDER BY rank_key ASC
+                   LIMIT 20""",
+                (r_pri, r_tail, r_pri, r_tail, t_vow, args.word.lower()),
+            ).fetchall()
+        ])
 
         bench(f"Recursive etymology lineage for '{args.word}'", lambda: cur.execute(
             """WITH RECURSIVE lineage(node_id, parent_id, rel_type, depth) AS (

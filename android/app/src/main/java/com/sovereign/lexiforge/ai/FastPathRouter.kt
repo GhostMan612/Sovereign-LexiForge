@@ -127,7 +127,9 @@ class FastPathRouter(
     // -- handlers -----------------------------------------------------------
 
     private fun handleRhymes(word: String): AssistantTurn {
-        val rhymes = lexicon.findRhymes(word, limit = 12).map { it.lemma }
+        val rhymes = lexicon.findRhymes(word, limit = 12)
+            .map { it.lemma }
+            .distinctBy { it.lowercase(Locale.ROOT) }
         val reply = if (rhymes.isEmpty()) "No rhymes found for $word in lexicon."
         else "Top rhymes for $word: ${rhymes.take(5).joinToString(", ")}."
         return AssistantTurn(reply, suggestedWords = rhymes, toolEvents = listOf("find_rhymes($word)"))
@@ -157,8 +159,8 @@ class FastPathRouter(
         }
         val cousins = chain.maxByOrNull { it.depth }
             ?.let { lexicon.findRootCousins(it.id).map { node -> node.lemma } }
-            ?.filter { it != word } ?: emptyList()
-        val chips = (dossier.doublets + cousins).distinct().take(8)
+            ?.filter { !it.equals(word, ignoreCase = true) } ?: emptyList()
+        val chips = (dossier.doublets + cousins).distinctBy { it.lowercase(Locale.ROOT) }.take(8)
         return AssistantTurn(
             reply,
             suggestedWords = chips.ifEmpty { listOf(word) },
@@ -169,7 +171,7 @@ class FastPathRouter(
     private fun handleOntology(word: String, relation: String): AssistantTurn {
         val dossier = lexicon.lookupDossier(word)
         val lemmas = dossier?.let { lexicon.getOntology(it.id, relation) }
-            ?.map { it.lemma }?.distinct()?.take(12) ?: emptyList()
+            ?.map { it.lemma }?.distinctBy { it.lowercase(Locale.ROOT) }?.take(12) ?: emptyList()
         val label = if (relation == "SYN") "Synonyms" else "Antonyms"
         val reply = if (lemmas.isEmpty()) "No ${label.lowercase(Locale.ROOT)} found for $word in lexicon."
         else "$label for $word: ${lemmas.take(5).joinToString(", ")}."

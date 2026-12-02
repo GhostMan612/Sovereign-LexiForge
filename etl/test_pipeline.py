@@ -375,3 +375,29 @@ def test_lora_generator_defaults_and_deterministic_seed(tmp_path):
         )
     assert out1.read_bytes() == out2.read_bytes()
     subprocess.run([sys.executable, str(val_script), str(out1), "--expect", "20"], check=True)
+
+
+def test_reverse_search_dedupes_mixed_case_and_multi_pos(tmp_path):
+    conn = sqlite3.connect(tmp_path / "dedupe_fts.db")
+    conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
+    conn.executemany(
+        "INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (?, ?, ?, ?, ?)",
+        [
+            (1, "Holly", "holly", "name", 35000),
+            (2, "holly", "holly", "noun", 41200),
+            (3, "holly", "holly", "verb", 41200),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO senses (word_id, sense_order, definition) VALUES (?, 0, ?)",
+        [
+            (1, "Prickly evergreen shrub with red berries."),
+            (2, "Prickly evergreen shrub with red berries."),
+            (3, "To decorate with prickly evergreen shrub."),
+        ],
+    )
+    builder.finalize_db(conn)
+
+    hits = test_queries.reverse_search(conn, "prickly evergreen shrub", limit=10)
+    assert hits == [(2, "holly")]
+    conn.close()

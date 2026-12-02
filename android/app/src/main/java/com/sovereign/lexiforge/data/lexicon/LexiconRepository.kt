@@ -213,7 +213,17 @@ class LexiconRepository internal constructor(
             .replace("%", "\\%")
             .replace("_", "\\_")
         database.rawQuery(
-            "SELECT DISTINCT lemma FROM words WHERE lemma_lower LIKE ? ESCAPE '\\' ORDER BY freq_rank ASC LIMIT ?",
+            """SELECT lemma,
+                      MIN(
+                          (CASE WHEN lemma = lemma_lower THEN 0 ELSE 1 END) * 100000000000000 +
+                          (CASE WHEN freq_rank < 0 THEN 0 WHEN freq_rank > 9999999 THEN 9999999 ELSE freq_rank END) * 10000000 +
+                          id
+                      ) AS rank_key
+               FROM words
+               WHERE lemma_lower LIKE ? ESCAPE '\'
+               GROUP BY lemma_lower
+               ORDER BY rank_key ASC, lemma_lower ASC
+               LIMIT ?""",
             arrayOf("$escaped%", limit.toString()),
         ).use { c ->
             while (c.moveToNext()) results += c.getString(0)
@@ -256,18 +266,32 @@ class LexiconRepository internal constructor(
             if (terms.size == 1) terms[0] else "(${terms.joinToString(" OR ")})"
         }
         val ftsQuery = groups.joinToString(" AND ")
+        val candidateLimit = maxOf(limit * 8, 200)
         val results = mutableListOf<Pair<Long, String>>()
         runCatching {
-            // bm25(lexicon_fts) is FTS5's ORDER BY rank function (explicitly invoked when joining words),
-            // combined with freq_rank to demote unattested homonym collisions.
+            // Materialize the inner FTS5 bm25(lexicon_fts) scan with LIMIT so SQLite does not
+            // flatten bm25() into the outer GROUP BY aggregate, then dedupe by lemma_lower
+            // preferring lowercase common words via a single composite MIN() rank key.
             database.rawQuery(
-                """SELECT f.word_id, f.lemma
-                   FROM lexicon_fts f
-                   JOIN words w ON w.id = f.word_id
-                   WHERE lexicon_fts MATCH ?
-                   ORDER BY (bm25(lexicon_fts) + (w.freq_rank / 10000.0)) ASC, w.freq_rank ASC
+                """SELECT m.word_id, w.lemma,
+                          MIN(
+                              (CASE WHEN w.lemma = w.lemma_lower THEN 0 ELSE 1 END) * 1000.0 +
+                              m.fts_bm25 +
+                              (w.freq_rank / 10000.0) +
+                              (m.word_id * 1e-9)
+                          ) AS rank_key
+                   FROM (
+                       SELECT word_id, bm25(lexicon_fts) AS fts_bm25
+                       FROM lexicon_fts
+                       WHERE lexicon_fts MATCH ?
+                       ORDER BY rank
+                       LIMIT ?
+                   ) m
+                   JOIN words w ON w.id = m.word_id
+                   GROUP BY w.lemma_lower
+                   ORDER BY rank_key ASC
                    LIMIT ?""",
-                arrayOf(ftsQuery, limit.toString()),
+                arrayOf(ftsQuery, candidateLimit.toString(), limit.toString()),
             ).use { c ->
                 while (c.moveToNext()) results += c.getLong(0) to c.getString(1)
             }
@@ -281,7 +305,10 @@ class LexiconRepository internal constructor(
         val database = ensureOpen() ?: return null
         database.rawQuery(
             """SELECT id, lemma, pos, ipa, syllable_text, syllable_count, stress_pattern, first_era, etymology_summary
-               FROM words WHERE lemma_lower = ? ORDER BY freq_rank ASC LIMIT 1""",
+               FROM words
+               WHERE lemma_lower = ?
+               ORDER BY CASE WHEN lemma = lemma_lower THEN 0 ELSE 1 END ASC, freq_rank ASC, id ASC
+               LIMIT 1""",
             arrayOf(lemma.lowercase(Locale.ROOT)),
         ).use { c ->
             if (!c.moveToFirst()) return null
@@ -313,9 +340,17 @@ class LexiconRepository internal constructor(
             }
             val doublets = mutableListOf<String>()
             database.rawQuery(
-                """SELECT w.lemma FROM doublet_pairs d
+                """SELECT w.lemma,
+                          MIN(
+                              (CASE WHEN w.lemma = w.lemma_lower THEN 0 ELSE 1 END) * 100000000000000 +
+                              (CASE WHEN w.freq_rank < 0 THEN 0 WHEN w.freq_rank > 9999999 THEN 9999999 ELSE w.freq_rank END) * 10000000 +
+                              w.id
+                          ) AS rank_key
+                   FROM doublet_pairs d
                    JOIN words w ON w.id = CASE WHEN d.word_id_a = ? THEN d.word_id_b ELSE d.word_id_a END
-                   WHERE d.word_id_a = ? OR d.word_id_b = ?""",
+                   WHERE d.word_id_a = ? OR d.word_id_b = ?
+                   GROUP BY w.lemma_lower
+                   ORDER BY rank_key ASC""",
                 arrayOf(wid.toString(), wid.toString(), wid.toString()),
             ).use { dc ->
                 while (dc.moveToNext()) doublets += dc.getString(0)
@@ -348,7 +383,9 @@ class LexiconRepository internal constructor(
         database.rawQuery(
             """SELECT p.rhyme_key_primary, p.rhyme_key_tail, p.tail_vowels
                FROM phonetics p JOIN words w ON w.id = p.word_id
-               WHERE w.lemma_lower = ? LIMIT 1""",
+               WHERE w.lemma_lower = ?
+               ORDER BY CASE WHEN w.lemma = w.lemma_lower THEN 0 ELSE 1 END ASC, w.freq_rank ASC, p.pron_variant ASC
+               LIMIT 1""",
             arrayOf(lemma.lowercase(Locale.ROOT)),
         ).use { c ->
             if (!c.moveToFirst()) return emptyList()
@@ -363,15 +400,35 @@ class LexiconRepository internal constructor(
         arguments += limit.toString()
         val out = mutableListOf<RhymeMatch>()
         database.rawQuery(
-            """SELECT DISTINCT w.id, w.lemma, w.syllable_count, w.stress_pattern,
-                      CASE WHEN p.rhyme_key_primary = ? THEN 1
-                           WHEN p.rhyme_key_tail = ? THEN 2
-                           ELSE 3 END AS tier
-               FROM phonetics p JOIN words w ON w.id = p.word_id
-               WHERE (p.rhyme_key_primary = ? OR p.rhyme_key_tail = ? OR p.tail_vowels = ?)
-                 AND w.lemma_lower != ?
-                 $sylFilter
-               ORDER BY tier ASC, w.freq_rank ASC LIMIT ?""",
+            """SELECT id, lemma, syllable_count, stress_pattern, tier,
+                      MIN(
+                          tier * 1000000000000000 +
+                          is_upper * 100000000000000 +
+                          freq_clamped * 10000000 +
+                          id
+                      ) AS rank_key
+               FROM (
+                   SELECT w.id AS id,
+                          w.lemma AS lemma,
+                          w.lemma_lower AS lemma_lower,
+                          w.syllable_count AS syllable_count,
+                          w.stress_pattern AS stress_pattern,
+                          CASE WHEN p.rhyme_key_primary = ? THEN 1
+                               WHEN p.rhyme_key_tail = ? THEN 2
+                               ELSE 3 END AS tier,
+                          CASE WHEN w.lemma = w.lemma_lower THEN 0 ELSE 1 END AS is_upper,
+                          CASE WHEN w.freq_rank < 0 THEN 0
+                               WHEN w.freq_rank > 9999999 THEN 9999999
+                               ELSE w.freq_rank END AS freq_clamped
+                   FROM phonetics p
+                   JOIN words w ON w.id = p.word_id
+                   WHERE (p.rhyme_key_primary = ? OR p.rhyme_key_tail = ? OR p.tail_vowels = ?)
+                     AND w.lemma_lower != ?
+                     $sylFilter
+               )
+               GROUP BY lemma_lower
+               ORDER BY rank_key ASC
+               LIMIT ?""",
             arguments.toTypedArray(),
         ).use { c ->
             while (c.moveToNext()) {
@@ -435,10 +492,28 @@ class LexiconRepository internal constructor(
         val database = ensureOpen() ?: return emptyList()
         val out = mutableListOf<OntologyNeighbor>()
         database.rawQuery(
-            """SELECT w.id, w.lemma, o.rel_type
-               FROM ontology_edges o JOIN words w ON w.id = o.dst_word_id
-               WHERE o.src_word_id = ? AND o.rel_type = ?
-               ORDER BY w.freq_rank ASC LIMIT 40""",
+            """SELECT id, lemma, rel_type,
+                      MIN(
+                          is_upper * 100000000000000 +
+                          freq_clamped * 10000000 +
+                          id
+                      ) AS rank_key
+               FROM (
+                   SELECT w.id AS id,
+                          w.lemma AS lemma,
+                          w.lemma_lower AS lemma_lower,
+                          o.rel_type AS rel_type,
+                          CASE WHEN w.lemma = w.lemma_lower THEN 0 ELSE 1 END AS is_upper,
+                          CASE WHEN w.freq_rank < 0 THEN 0
+                               WHEN w.freq_rank > 9999999 THEN 9999999
+                               ELSE w.freq_rank END AS freq_clamped
+                   FROM ontology_edges o
+                   JOIN words w ON w.id = o.dst_word_id
+                   WHERE o.src_word_id = ? AND o.rel_type = ?
+               )
+               GROUP BY lemma_lower
+               ORDER BY rank_key ASC
+               LIMIT 40""",
             arrayOf(wordId.toString(), relation),
         ).use { c ->
             while (c.moveToNext()) {
@@ -465,11 +540,34 @@ class LexiconRepository internal constructor(
                    FROM etymology_edges e JOIN descendants d ON e.parent_id = d.node_id
                    WHERE d.depth < ?
                )
-               SELECT n.id, d.depth, d.rel_type, n.lang_code, n.era_label,
-                      n.lemma, n.gloss, n.word_id
-               FROM descendants d JOIN etymology_nodes n ON n.id = d.node_id
-               WHERE d.depth > 0 AND n.word_id IS NOT NULL
-               ORDER BY d.depth ASC, n.lemma ASC""",
+               SELECT id, depth, rel_type, lang_code, era_label, lemma, gloss, word_id,
+                      MIN(
+                          depth * 1000000000000000 +
+                          is_upper * 100000000000000 +
+                          freq_clamped * 10000000 +
+                          id
+                      ) AS rank_key
+               FROM (
+                   SELECT n.id AS id,
+                          d.depth AS depth,
+                          d.rel_type AS rel_type,
+                          n.lang_code AS lang_code,
+                          n.era_label AS era_label,
+                          COALESCE(w.lemma, n.lemma) AS lemma,
+                          COALESCE(w.lemma_lower, LOWER(n.lemma)) AS lemma_lower,
+                          n.gloss AS gloss,
+                          n.word_id AS word_id,
+                          CASE WHEN COALESCE(w.lemma, n.lemma) = COALESCE(w.lemma_lower, LOWER(n.lemma)) THEN 0 ELSE 1 END AS is_upper,
+                          CASE WHEN COALESCE(w.freq_rank, 999999) < 0 THEN 0
+                               WHEN COALESCE(w.freq_rank, 999999) > 9999999 THEN 9999999
+                               ELSE COALESCE(w.freq_rank, 999999) END AS freq_clamped
+                   FROM descendants d
+                   JOIN etymology_nodes n ON n.id = d.node_id
+                   LEFT JOIN words w ON w.id = n.word_id
+                   WHERE d.depth > 0 AND n.word_id IS NOT NULL
+               )
+               GROUP BY lemma_lower
+               ORDER BY rank_key ASC, lemma_lower ASC""",
             arrayOf(etymNodeId.toString(), maxDepth.toString()),
         ).use { c ->
             while (c.moveToNext()) {

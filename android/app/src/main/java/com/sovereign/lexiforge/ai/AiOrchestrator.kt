@@ -125,7 +125,10 @@ class AiOrchestrator(
         }
         return when (domain) {
             LexiconDomain.RHYME -> {
-                val rhymes = result.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                val rhymes = result.split(",")
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinctBy { it.lowercase(Locale.ROOT) }
                 if (rhymes.isEmpty()) {
                     AssistantTurn("No rhymes found for $word in lexicon.", suggestedWords = listOf(word))
                 } else {
@@ -158,7 +161,10 @@ class AiOrchestrator(
             }
             LexiconDomain.SYNONYM, LexiconDomain.ANTONYM -> {
                 val label = if (domain == LexiconDomain.SYNONYM) "Synonyms" else "Antonyms"
-                val lemmas = result.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                val lemmas = result.split(",")
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinctBy { it.lowercase(Locale.ROOT) }
                 if (lemmas.isEmpty()) {
                     AssistantTurn("No ${label.lowercase(Locale.ROOT)} found for $word in lexicon.", suggestedWords = listOf(word))
                 } else {
@@ -218,7 +224,7 @@ class AiOrchestrator(
         map { "${it.call.name}(${it.call.args}) -> ${it.result.take(120)}" }
 
     private fun suggestedWordsFrom(text: String): List<String> =
-        QUOTED_WORD.findAll(text).map { it.groupValues[1] }.distinct().take(8).toList()
+        QUOTED_WORD.findAll(text).map { it.groupValues[1] }.distinctBy { it.lowercase(Locale.ROOT) }.take(8).toList()
 
     private companion object {
         const val MAX_CALLS_PER_HOP = 4

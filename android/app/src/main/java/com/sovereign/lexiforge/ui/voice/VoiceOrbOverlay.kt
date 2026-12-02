@@ -25,6 +25,7 @@ import com.sovereign.lexiforge.ui.theme.InkPrimary
 import com.sovereign.lexiforge.ui.theme.LivingGold
 import com.sovereign.lexiforge.ui.theme.SlantViolet
 import com.sovereign.lexiforge.ui.theme.SlateSurface
+import java.util.Locale
 
 @Composable
 fun VoiceOrbOverlay(
@@ -79,10 +80,11 @@ fun VoiceOrbOverlay(
 
             // Chips come only from real tool results. Before any turn has run,
             // show starter hints (labeled as such); never hardcoded words.
-            if (state.suggestedWords.isNotEmpty()) {
+            val uniqueChips = state.suggestedWords.distinctBy { it.lowercase(Locale.ROOT) }
+            if (uniqueChips.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    state.suggestedWords.take(8).forEach { chip ->
+                    uniqueChips.take(8).forEach { chip ->
                         AssistChip(onClick = { onWordPicked(chip) }, label = { Text(chip) })
                     }
                 }

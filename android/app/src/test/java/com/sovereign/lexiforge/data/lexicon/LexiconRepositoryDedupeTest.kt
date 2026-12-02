@@ -1,0 +1,192 @@
+package com.sovereign.lexiforge.data.lexicon
+
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import io.mockk.every
+import io.mockk.mockk
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.sql.DriverManager
+import java.util.Locale
+
+class LexiconRepositoryDedupeTest {
+    @get:Rule val temporary = TemporaryFolder()
+
+    private fun jdbcSqliteOpener(): (File) -> SQLiteDatabase = { file ->
+        val connection = DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}")
+        var open = true
+        val db = mockk<SQLiteDatabase>(relaxed = true)
+        every { db.isOpen } answers { open }
+        every { db.close() } answers {
+            open = false
+            connection.close()
+        }
+        every { db.rawQuery(any(), any()) } answers {
+            val sql = firstArg<String>()
+            val args = secondArg<Array<String>?>()
+            val rows = mutableListOf<Array<Any?>>()
+            connection.prepareStatement(sql).use { stmt ->
+                args?.forEachIndexed { idx, value -> stmt.setString(idx + 1, value) }
+                stmt.executeQuery().use { rs ->
+                    val cols = rs.metaData.columnCount
+                    while (rs.next()) {
+                        rows += Array(cols) { i -> rs.getObject(i + 1) }
+                    }
+                }
+            }
+            materializedCursor(rows)
+        }
+        db
+    }
+
+    private fun materializedCursor(rows: List<Array<Any?>>): Cursor {
+        var index = -1
+        val cursor = mockk<Cursor>(relaxed = true)
+        every { cursor.moveToFirst() } answers {
+            if (rows.isEmpty()) false else {
+                index = 0
+                true
+            }
+        }
+        every { cursor.moveToNext() } answers {
+            if (index + 1 < rows.size) {
+                index += 1
+                true
+            } else {
+                false
+            }
+        }
+        every { cursor.getString(any()) } answers { rows[index][firstArg()]?.toString() }
+        every { cursor.getLong(any()) } answers { (rows[index][firstArg()] as Number).toLong() }
+        every { cursor.getInt(any()) } answers { (rows[index][firstArg()] as Number).toInt() }
+        every { cursor.isNull(any()) } answers { rows[index][firstArg()] == null }
+        return cursor
+    }
+
+    private fun buildRepo(populate: (java.sql.Statement) -> Unit): LexiconRepository {
+        val filesDir = temporary.newFolder()
+        val dbFile = File(filesDir, "lexicon.db")
+        DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}").use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("CREATE TABLE db_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                st.execute("CREATE TABLE words (id INTEGER PRIMARY KEY, lemma TEXT NOT NULL, lemma_lower TEXT NOT NULL, pos TEXT NOT NULL, ipa TEXT, syllable_text TEXT, syllable_count INTEGER, stress_pattern TEXT, freq_rank INTEGER NOT NULL DEFAULT 999999, first_era TEXT, etymology_summary TEXT)")
+                st.execute("CREATE TABLE senses (id INTEGER PRIMARY KEY, word_id INTEGER NOT NULL, sense_order INTEGER NOT NULL, definition TEXT NOT NULL, tags TEXT, example TEXT)")
+                st.execute("CREATE TABLE phonetics (id INTEGER PRIMARY KEY, word_id INTEGER NOT NULL, pron_variant INTEGER NOT NULL DEFAULT 0, arpabet TEXT NOT NULL, rhyme_key_primary TEXT NOT NULL, rhyme_key_tail TEXT NOT NULL, vowel_skeleton TEXT NOT NULL, tail_vowels TEXT NOT NULL, consonant_tail TEXT NOT NULL, onset TEXT NOT NULL)")
+                st.execute("CREATE TABLE ontology_edges (src_word_id INTEGER NOT NULL, dst_word_id INTEGER NOT NULL, rel_type TEXT NOT NULL, source TEXT NOT NULL)")
+                st.execute("CREATE TABLE etymology_nodes (id INTEGER PRIMARY KEY, lang_code TEXT NOT NULL, era_label TEXT NOT NULL, lemma TEXT NOT NULL, gloss TEXT, word_id INTEGER)")
+                st.execute("CREATE TABLE etymology_edges (child_id INTEGER NOT NULL, parent_id INTEGER NOT NULL, rel_type TEXT NOT NULL)")
+                st.execute("CREATE TABLE morphemes (id INTEGER PRIMARY KEY, form TEXT NOT NULL, kind TEXT NOT NULL, origin_lang TEXT, meaning TEXT)")
+                st.execute("CREATE TABLE word_morphemes (word_id INTEGER NOT NULL, morpheme_id INTEGER NOT NULL, position INTEGER NOT NULL)")
+                st.execute("CREATE TABLE doublet_pairs (word_id_a INTEGER NOT NULL, word_id_b INTEGER NOT NULL, shared_root_hint TEXT)")
+                st.execute("CREATE VIRTUAL TABLE lexicon_fts USING fts5(word_id UNINDEXED, lemma, definitions, tokenize = 'porter unicode61')")
+                populate(st)
+            }
+        }
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        return LexiconRepository(context, jdbcSqliteOpener())
+    }
+
+    @Test fun `findRhymes dedupes multi-POS and mixed-case lemmas preferring tier then lowercase then freq_rank`() {
+        val repo = buildRepo { st ->
+            // Seed word: melancholy (primary='EH L AH N K AA L IY', tail='AA L IY', tail_vowels='AA IY')
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_count, stress_pattern, freq_rank) VALUES (1, 'melancholy', 'melancholy', 'noun', 4, '1020', 46099)")
+            st.execute("INSERT INTO phonetics (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset) VALUES (1, 0, 'M EH1 L AH0 N K AA2 L IY0', 'EH L AH N K AA L IY', 'AA L IY', 'EH AH AA IY', 'AA IY', '', 'M')")
+
+            // PERFECT tier rhyme (beats all TAIL rhymes even if higher freq_rank)
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_count, stress_pattern, freq_rank) VALUES (2, 'unmelancholy', 'unmelancholy', 'adj', 5, '01020', 70000)")
+            st.execute("INSERT INTO phonetics (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset) VALUES (2, 0, 'AH0 N M EH1 L AH0 N K AA2 L IY0', 'EH L AH N K AA L IY', 'AA L IY', 'AH EH AH AA IY', 'AA IY', '', '')")
+
+            // Capitalized Holly has LOWER freq_rank (35000) and smaller id (10) than lowercase holly (41200, id 11):
+            // lowercase 'holly' must still win at equal TAIL tier.
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_count, stress_pattern, freq_rank) VALUES (10, 'Holly', 'holly', 'name', 2, '10', 35000)")
+            st.execute("INSERT INTO phonetics (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset) VALUES (10, 0, 'HH AA1 L IY0', 'AA L IY', 'AA L IY', 'AA IY', 'AA IY', '', 'HH')")
+
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_count, stress_pattern, freq_rank) VALUES (11, 'holly', 'holly', 'noun', 2, '10', 41200)")
+            st.execute("INSERT INTO phonetics (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset) VALUES (11, 0, 'HH AA1 L IY0', 'AA L IY', 'AA L IY', 'AA IY', 'AA IY', '', 'HH')")
+
+            // Multi-POS molly (noun + verb) plus capitalized Molly -> must appear exactly once as lowercase 'molly' (id 20).
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_count, stress_pattern, freq_rank) VALUES (20, 'molly', 'molly', 'noun', 2, '10', 41300)")
+            st.execute("INSERT INTO phonetics (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset) VALUES (20, 0, 'M AA1 L IY0', 'AA L IY', 'AA L IY', 'AA IY', 'AA IY', '', 'M')")
+
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_count, stress_pattern, freq_rank) VALUES (21, 'molly', 'molly', 'verb', 2, '10', 41300)")
+            st.execute("INSERT INTO phonetics (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset) VALUES (21, 0, 'M AA1 L IY0', 'AA L IY', 'AA L IY', 'AA IY', 'AA IY', '', 'M')")
+
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_count, stress_pattern, freq_rank) VALUES (22, 'Molly', 'molly', 'name', 2, '10', 41300)")
+            st.execute("INSERT INTO phonetics (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset) VALUES (22, 0, 'M AA1 L IY0', 'AA L IY', 'AA L IY', 'AA IY', 'AA IY', '', 'M')")
+
+            // Proper-noun-only Ali (TAIL tier) -> survives after lowercase TAIL words, ahead of SLANT words.
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_count, stress_pattern, freq_rank) VALUES (30, 'Ali', 'ali', 'name', 2, '10', 36900)")
+            st.execute("INSERT INTO phonetics (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset) VALUES (30, 0, 'AA1 L IY0', 'AA L IY', 'AA L IY', 'AA IY', 'AA IY', '', '')")
+
+            // SLANT tier lowercase word
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_count, stress_pattern, freq_rank) VALUES (40, 'body', 'body', 'noun', 2, '10', 12000)")
+            st.execute("INSERT INTO phonetics (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset) VALUES (40, 0, 'B AA1 D IY0', 'AA D IY', 'AA D IY', 'AA IY', 'AA IY', '', 'B')")
+        }
+
+        val rhymes = repo.findRhymes("melancholy", limit = 20)
+        val lemmas = rhymes.map { it.lemma }
+        val lowerSet = lemmas.map { it.lowercase(Locale.ROOT) }.toSet()
+
+        assertEquals("Every lemma_lower must appear at most once: $lemmas", lowerSet.size, lemmas.size)
+        assertEquals(listOf("unmelancholy", "holly", "molly", "Ali", "body"), lemmas)
+        assertEquals(11L, rhymes.first { it.lemma == "holly" }.wordId)
+        assertEquals(20L, rhymes.first { it.lemma == "molly" }.wordId)
+        assertEquals(RhymeTier.PERFECT, rhymes[0].tier)
+        assertEquals(RhymeTier.TAIL, rhymes[1].tier)
+        assertEquals(RhymeTier.TAIL, rhymes[3].tier)
+        assertEquals(RhymeTier.SLANT, rhymes[4].tier)
+        repo.invalidate()
+    }
+
+    @Test fun `getOntology, reverseSearch, findRootCousins, and searchPrefix dedupe by lemma_lower preferring lowercase`() {
+        val repo = buildRepo { st ->
+            // Source word + ontology neighbors (Sorrow name + sorrow noun + sorrow verb)
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'melancholy', 'melancholy', 'noun', 46099)")
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (2, 'Sorrow', 'sorrow', 'name', 1000)")
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (3, 'sorrow', 'sorrow', 'noun', 1100)")
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (4, 'sorrow', 'sorrow', 'verb', 1100)")
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (5, 'sadness', 'sadness', 'noun', 1800)")
+            st.execute("INSERT INTO ontology_edges VALUES (1, 2, 'SYN', 'wikt')")
+            st.execute("INSERT INTO ontology_edges VALUES (1, 3, 'SYN', 'wikt')")
+            st.execute("INSERT INTO ontology_edges VALUES (1, 4, 'SYN', 'wikt')")
+            st.execute("INSERT INTO ontology_edges VALUES (1, 5, 'SYN', 'wikt')")
+
+            // Reverse search duplicates: capitalized Holly + lowercase holly noun + verb
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (10, 'Holly', 'holly', 'name', 35000)")
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (11, 'holly', 'holly', 'noun', 41200)")
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (12, 'holly', 'holly', 'verb', 41200)")
+            st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (10, 'Holly', 'Prickly evergreen shrub with red berries.')")
+            st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (11, 'holly', 'Prickly evergreen shrub with red berries.')")
+            st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (12, 'holly', 'To decorate with prickly evergreen shrub.')")
+
+            // Root cousins duplicates: Cordial (capitalized) + cordial (lowercase) under PIE *ker
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (20, 'Cordial', 'cordial', 'name', 2000)")
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (21, 'cordial', 'cordial', 'adj', 3400)")
+            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (100, 'ine-pro', 'Proto-Indo-European', '*ker', 'heart', NULL)")
+            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (101, 'en', 'Modern English', 'Cordial', NULL, 20)")
+            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (102, 'en', 'Modern English', 'cordial', NULL, 21)")
+            st.execute("INSERT INTO etymology_edges VALUES (101, 100, 'der')")
+            st.execute("INSERT INTO etymology_edges VALUES (102, 100, 'der')")
+        }
+
+        val synonyms = repo.getOntology(1L, "SYN")
+        assertEquals(listOf("sorrow", "sadness"), synonyms.map { it.lemma })
+        assertEquals(3L, synonyms.first().wordId)
+
+        val ftsHits = repo.reverseSearch("prickly evergreen shrub", limit = 10)
+        assertEquals(listOf(11L to "holly"), ftsHits)
+
+        val cousins = repo.findRootCousins(100L)
+        assertEquals(listOf("cordial"), cousins.map { it.lemma })
+        assertEquals(21L, cousins.single().wordId)
+
+        val prefixHits = repo.searchPrefix("hol", limit = 10)
+        assertEquals(listOf("holly"), prefixHits)
+
+        repo.invalidate()
+    }
+}
