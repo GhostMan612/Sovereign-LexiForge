@@ -61,12 +61,14 @@ class LocalGgufLlmProviderTest {
     }
 
     @Test
-    fun `all eight signatures fit in the compact static block`() {
+    fun `all ten signatures fit in the compact static block`() {
         val signatures = listOf(
             "lookup_word(lemma)",
             "find_rhymes(word, syllables?)",
             "get_ontology(word, relation)",
             "trace_etymology(word)",
+            "get_etymology(word)",
+            "find_root_cousins(word)",
             "reverse_search(keywords)",
             "pin_to_mindmap(word, branch_type?)",
             "speak_word(word, mode?)",
@@ -146,5 +148,59 @@ class LocalGgufLlmProviderTest {
         val response = LocalGgufLlmProvider.parseGenerated("A short answer without tools.")
         assertTrue(response.toolCalls.isEmpty())
         assertEquals("A short answer without tools.", response.content)
+    }
+
+    private val liteFile = GgufTier.LITE.fileName to 491_400_032L
+    private val balancedFile = GgufTier.BALANCED.fileName to 1_117_320_736L
+    private val proFile = GgufTier.PRO.fileName to 2_104_932_768L
+
+    @Test
+    fun `selected model wins when installed and fits device RAM`() {
+        val selected = LocalGgufLlmProvider.selectModelFile(
+            listOf(liteFile, balancedFile), GgufTier.BALANCED.fileName, GgufTier.BALANCED,
+        )
+        assertEquals(GgufTier.BALANCED.fileName, selected)
+    }
+
+    @Test
+    fun `missing selection falls back to the largest installed tier that fits RAM`() {
+        val selected = LocalGgufLlmProvider.selectModelFile(
+            listOf(liteFile, balancedFile, proFile), null, GgufTier.BALANCED,
+        )
+        assertEquals(GgufTier.BALANCED.fileName, selected)
+    }
+
+    @Test
+    fun `selected model that exceeds device RAM falls back to the largest compatible tier`() {
+        val selected = LocalGgufLlmProvider.selectModelFile(
+            listOf(liteFile, proFile), GgufTier.PRO.fileName, GgufTier.LITE,
+        )
+        assertEquals(GgufTier.LITE.fileName, selected)
+    }
+
+    @Test
+    fun `no compatible tier loads the smallest installed file rather than nothing`() {
+        val selected = LocalGgufLlmProvider.selectModelFile(
+            listOf(balancedFile, proFile), null, GgufTier.LITE,
+        )
+        assertEquals(GgufTier.BALANCED.fileName, selected)
+    }
+
+    @Test
+    fun `no installed models selects nothing`() {
+        assertEquals(null, LocalGgufLlmProvider.selectModelFile(emptyList(), null, GgufTier.PRO))
+    }
+
+    @Test
+    fun `unknown filenames are classed by size`() {
+        val fineTune = "lexiforge-lora-1.5b.gguf" to 1_200_000_000L
+        assertEquals(
+            "lexiforge-lora-1.5b.gguf",
+            LocalGgufLlmProvider.selectModelFile(listOf(liteFile, fineTune), null, GgufTier.BALANCED),
+        )
+        assertEquals(
+            GgufTier.LITE.fileName,
+            LocalGgufLlmProvider.selectModelFile(listOf(liteFile, fineTune), null, GgufTier.LITE),
+        )
     }
 }

@@ -114,4 +114,20 @@ class AiSettingsTest {
         assertNotNull(settings.apiKeyError)
         verify(exactly = 0) { secrets.write("") }
     }
+
+    @Test fun `selected GGUF file round-trips through settings`() {
+        values["selected_gguf_file"] = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+        val settings = AiSettings(context, secrets)
+        assertEquals("qwen2.5-1.5b-instruct-q4_k_m.gguf", settings.load().selectedGgufFile)
+        settings.saveSelectedGgufFile("qwen2.5-0.5b-instruct-q4_k_m.gguf")
+        assertEquals("qwen2.5-0.5b-instruct-q4_k_m.gguf", settings.load().selectedGgufFile)
+        settings.saveSelectedGgufFile(null)
+        assertNull(settings.load().selectedGgufFile)
+        assertFalse(values.containsKey("selected_gguf_file"))
+    }
+
+    @Test fun `dirty check detects a changed selected model`() {
+        val base = AiConfig()
+        assertTrue(AiSettings.shouldApplyAiConfig(base, base.copy(selectedGgufFile = "qwen2.5-1.5b-instruct-q4_k_m.gguf")))
+    }
 }

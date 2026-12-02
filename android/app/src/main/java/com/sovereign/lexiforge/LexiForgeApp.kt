@@ -1,6 +1,7 @@
 package com.sovereign.lexiforge
 
 import android.app.Application
+import android.util.Log
 import com.sovereign.lexiforge.ai.AiConfig
 import com.sovereign.lexiforge.ai.AiEngineMode
 import com.sovereign.lexiforge.ai.AiOrchestrator
@@ -15,6 +16,7 @@ import com.sovereign.lexiforge.ai.LexiconToolRegistry
 import com.sovereign.lexiforge.ai.NavigationEvent
 import com.sovereign.lexiforge.ai.OpenAiCompatibleLlmProvider
 import com.sovereign.lexiforge.ai.StubOfflineLlmProvider
+import com.sovereign.lexiforge.ai.ToolContextBudget
 import com.sovereign.lexiforge.data.lexicon.LexiconDownloadManager
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.studio.StudioDatabase
@@ -69,6 +71,11 @@ class LexiForgeApp : Application() {
             onOpenWord = { word, target ->
                 _navigationEvents.tryEmit(NavigationEvent(word, target))
             },
+            etymologyBudgetChars = if (deviceSpec.recommendedNctx <= 1024) {
+                LexiconToolRegistry.LITE_ETYMOLOGY_BUDGET_CHARS
+            } else {
+                LexiconToolRegistry.FULL_ETYMOLOGY_BUDGET_CHARS
+            },
         )
 
         val config = settings.load()
@@ -92,6 +99,9 @@ class LexiForgeApp : Application() {
                 onBusyChange = { busy -> _engineBusy.value = busy },
                 nCtx = deviceSpec.recommendedNctx,
                 nThreads = deviceSpec.safeThreads,
+                selectedModel = config.selectedGgufFile,
+                recommendedTier = deviceSpec.tier,
+                onDebugLog = { msg -> if (BuildConfig.DEBUG) Log.d("LexiForgeAI", msg) },
             )
             AiEngineMode.OFFLINE_FAST_PATH -> StubOfflineLlmProvider()
         }
@@ -100,7 +110,15 @@ class LexiForgeApp : Application() {
             fastPathRouter = fastPath,
             toolRegistry = tools,
             llmProvider = provider,
-            maxHops = if (config.engineMode == AiEngineMode.ONBOARD_GGUF) 2 else 4,
+            // Onboard gets one extra hop (2 -> 3) so the guard/RAG-lite loop
+            // can recover from a missed tool call; cloud keeps 4.
+            maxHops = if (config.engineMode == AiEngineMode.ONBOARD_GGUF) 3 else 4,
+            contextBudgetChars = if (config.engineMode == AiEngineMode.ONBOARD_GGUF) {
+                ToolContextBudget.maxCharsFor(deviceSpec.recommendedNctx)
+            } else {
+                ToolContextBudget.FULL_CONTEXT_BUDGET_CHARS
+            },
+            onDebugLog = { msg -> if (BuildConfig.DEBUG) Log.d("LexiForgeAI", msg) },
         )
     }
 

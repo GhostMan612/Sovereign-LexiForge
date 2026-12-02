@@ -142,6 +142,7 @@ fun LexiForgeRoot(
     var settingsOpen by remember { mutableStateOf(false) }
     var showSplash by remember { mutableStateOf(true) }
     val voiceState by voiceVm.uiState.collectAsState()
+    val dossierState by dossierVm.uiState.collectAsState()
     val speaking by app.voiceOutput.isSpeaking.collectAsState()
 
     val orbTransition = rememberInfiniteTransition(label = "voice-orb")
@@ -158,12 +159,19 @@ fun LexiForgeRoot(
         label = "active-ring",
     )
 
+    // The lemma open on screen is the orb's "this word": "rhymes for this"
+    // and "where does this come from" resolve against it.
+    LaunchedEffect(dossierState.dossier?.lemma, dossierState.word) {
+        voiceVm.setActiveWord(dossierState.dossier?.lemma ?: dossierState.word)
+    }
+
     val activity = LocalContext.current as? Activity
     LaunchedEffect(Unit) {
         if (BuildConfig.DEBUG) {
             activity?.intent?.getStringExtra("ai_prompt")?.takeIf { it.isNotBlank() }?.let { prompt ->
                 activity.intent?.removeExtra("ai_prompt")
                 voiceOpen = true
+                voiceVm.setActiveWord(dossierVm.uiState.value.dossier?.lemma ?: dossierVm.uiState.value.word)
                 voiceVm.submitText(prompt)
             }
         }
@@ -274,6 +282,7 @@ fun LexiForgeRoot(
                         activeTab = LexiTab.DOSSIER
                         voiceOpen = false
                     },
+                    onHintPicked = { voiceVm.submitText(it) },
                     onOpenSettings = {
                         voiceOpen = false
                         settingsOpen = true
