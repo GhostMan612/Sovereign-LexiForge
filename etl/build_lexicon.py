@@ -633,6 +633,22 @@ def ingest_oewn(conn: sqlite3.Connection, lemma_to_ids: dict[str, list[int]]):
     conn.commit()
 
 
+# Words the app itself surfaces (WordDossierScreen EXPLORE_SEEDS). Always kept
+# by the mobile slim, on top of the rank/phonetics cut: the rank cut is
+# boundary-sensitive (freq_rank is a dense Zipf-mapped 0..80,000 scale, so a
+# word with no CMU phonetics row can fall outside the top-N cut on a fresh
+# corpus) and on the 2026-12-02 rebuild it dropped "petrichor" — the flagship
+# demo word — even though the v0.1.0 slim kept it.
+MOBILE_SLIM_KEEP_WORDS = (
+    "melancholy",
+    "petrichor",
+    "cordial",
+    "fragile",
+    "hollow",
+    "nostalgia",
+)
+
+
 def apply_mobile_slim(
     conn: sqlite3.Connection,
     top_ranked: int = 80_000,
@@ -651,7 +667,8 @@ def apply_mobile_slim(
         (top_ranked,),
     )
     cur.execute("INSERT OR IGNORE INTO slim_keep (id) SELECT DISTINCT word_id FROM phonetics")
-    for word in extra_words:
+    # The explore seeds are always kept, whatever the caller passes.
+    for word in tuple(MOBILE_SLIM_KEEP_WORDS) + tuple(extra_words):
         cur.execute(
             "INSERT OR IGNORE INTO slim_keep (id) SELECT id FROM words WHERE lemma_lower = ?",
             (word.lower(),),

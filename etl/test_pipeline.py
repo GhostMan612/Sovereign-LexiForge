@@ -286,6 +286,33 @@ def test_apply_mobile_slim_retains_top_ranked_cmu_and_extras(tmp_path):
     conn.close()
 
 
+def test_apply_mobile_slim_always_keeps_explore_seeds(tmp_path):
+    # Regression: the 2026-12-02 rebuild dropped "petrichor" from the slim DB
+    # (freq_rank 64000, no CMU phonetics row) even though the v0.1.0 slim
+    # kept it — the rank cut is boundary-sensitive. The explore seeds the app
+    # surfaces must survive the slim regardless of rank or phonetics.
+    conn = sqlite3.connect(tmp_path / "slim_seeds.db")
+    conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
+    conn.executemany(
+        "INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank, syllable_text) VALUES (?, ?, ?, 'noun', ?, ?)",
+        [
+            (1, "common", "common", 10, None),
+            (2, "petrichor", "petrichor", 64000, "pe·tri·chor"),
+            (3, "dropped", "dropped", 900000, None),
+        ],
+    )
+    conn.commit()
+
+    builder.apply_mobile_slim(conn, top_ranked=1)
+
+    kept = {row[0] for row in conn.execute("SELECT lemma FROM words")}
+    assert kept == {"common", "petrichor"}
+    assert conn.execute(
+        "SELECT syllable_text FROM words WHERE lemma = 'petrichor'"
+    ).fetchone()[0] == "pe·tri·chor"
+    conn.close()
+
+
 def test_lora_generator_uses_runtime_tool_shapes(tmp_path):
     seed_db = build(pipeline.HERE / "schema.sql", tmp_path / "seed.db")
     out = tmp_path / "shapes.jsonl"
