@@ -7,6 +7,7 @@ from pathlib import Path
 
 TOOLS = {
     "lookup_word", "find_rhymes", "get_ontology", "trace_etymology",
+    "get_etymology", "find_root_cousins",
     "reverse_search", "pin_to_mindmap", "speak_word", "open_word",
 }
 

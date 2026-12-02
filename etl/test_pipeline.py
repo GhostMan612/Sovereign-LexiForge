@@ -286,6 +286,49 @@ def test_apply_mobile_slim_retains_top_ranked_cmu_and_extras(tmp_path):
     conn.close()
 
 
+def test_lora_generator_uses_runtime_tool_shapes(tmp_path):
+    seed_db = build(pipeline.HERE / "schema.sql", tmp_path / "seed.db")
+    out = tmp_path / "shapes.jsonl"
+    subprocess.run(
+        [sys.executable, str(pipeline.HERE / "generate_lora_dataset.py"),
+         "--db", str(seed_db), "--out", str(out), "--samples", "20", "--seed", "42"],
+        check=True,
+    )
+    rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(rows) == 20
+    etym_contents = []
+    rhyme_contents = []
+    final_replies = []
+    tool_names = set()
+    for row in rows:
+        for msg in row["messages"]:
+            for call in msg.get("tool_calls") or []:
+                tool_names.add(call["function"]["name"])
+            if msg.get("role") == "tool":
+                if msg.get("name") == "trace_etymology":
+                    etym_contents.append(msg["content"])
+                elif msg.get("name") == "find_rhymes":
+                    rhyme_contents.append(msg["content"])
+        final_replies.append(row["messages"][-1]["content"])
+    # Pattern A: the runtime string, not {"word","summary"} JSON.
+    assert etym_contents, "expected trace_etymology examples"
+    for content in etym_contents:
+        assert not content.strip().startswith("{"), content
+        assert "summary:" in content, content
+    # Rhyme tool contents are plain comma lists (possibly empty), not JSON.
+    assert rhyme_contents, "expected find_rhymes examples"
+    for content in rhyme_contents:
+        assert not content.strip().startswith("{"), content
+    # Refusal-avoidance: the assistant calls the tool and reports the
+    # result honestly instead of claiming it cannot look up rhymes.
+    assert any("I couldn't find rhymes for" in reply for reply in final_replies)
+    assert not any("don't have the ability" in reply for reply in final_replies)
+    # New tools are used and known to the validator.
+    assert tool_names <= {"lookup_word", "find_rhymes", "get_ontology", "trace_etymology",
+                          "get_etymology", "find_root_cousins", "reverse_search",
+                          "pin_to_mindmap", "speak_word", "open_word"}
+
+
 def test_lora_generator_defaults_and_deterministic_seed(tmp_path):
     seed_db = build(pipeline.HERE / "schema.sql", tmp_path / "seed.db")
     out1 = tmp_path / "run1.jsonl"
