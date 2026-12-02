@@ -7,7 +7,7 @@
 - [x] **WO-003**: Interactive pan/zoom Etymology Canvas with downward recursive `findRootCousins` bloom + draggable Mind Map Canvas with Bezier edges and quick-spawn dialog.
 - [x] **WO-004**: 8-tool ReAct `AiOrchestrator` (2 GGUF / 4 cloud tool hops plus a final no-tool completion), deterministic `FastPathRouter`, Sound-It-Out syllable-synced TTS, and `AudioFocus` ducking.
 - [x] **WO-005**: Procedural manifest-driven visual/audio asset packs (`2cb7af8`) + Settings Sheet (`4263789`).
-- [x] **WO-006**: Native `arm64-v8a` `llama.cpp` JNI runtime (`24c875e`) + 20,000-conversation validated QLoRA dataset (`26,073` tool calls).
+- [x] **WO-006**: Native `arm64-v8a` `llama.cpp` JNI runtime (`24c875e`) + reproducible 20,000-conversation QLoRA dataset generator (`--samples 20000 --seed 42`, `26,109` validated tool calls locally; `.jsonl` gitignored).
 
 - [x] **WO-007 — Chrome Cleanup & Splash Screen** (`d953e99`): top bar reduced to the Settings gear only; `SoundscapeManager` is SFX-only with a UI Sound Effects switch in Settings; `SplashOverlay.kt` shows the crest and fades after the lexicon is ready.
 - [x] **WO-008 — Device Spec Inspector & Smart GGUF Downloader** (`d953e99`): RAM/storage/ABI/CPU detection maps to LITE/BALANCED/PRO tiers and auto-tunes `nCtx`/`nThreads`; `ModelCatalog.kt` + `ModelDownloadManager.kt` provide verified HF URLs, progress, cancel, atomic install, and delete.

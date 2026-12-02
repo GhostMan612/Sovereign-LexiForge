@@ -13,7 +13,7 @@
 4. **Word Frequency (`wordfreq` Zipf scale)**
    - Ranks common words ahead of archaic/obscure terms in rhyme & synonym results.
 
-## Pre-Computed Phonetic Keys (Sub-2ms Rhymes)
+## Pre-Computed Phonetic Keys *(legacy target — see `benchmarks/lexicon_queries.md` for measured desktop timings)*
 
 For every pronunciation variant in `phonetics`, `build_lexicon.py` computes:
 - `rhyme_key_primary`: Phonemes from the last primary-stressed (`1`) vowel to end (stress digits stripped). Exact textbook rhymes.

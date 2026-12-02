@@ -1,0 +1,326 @@
+package com.sovereign.lexiforge.data.lexicon
+
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.sql.DriverManager
+import java.util.zip.GZIPOutputStream
+
+class LexiconDownloadManagerTest {
+    @get:Rule val temporary = TemporaryFolder()
+
+    private fun jdbcSqliteOpener(
+        failSmokeQueryForFile: ((File, String) -> Boolean)? = null,
+    ): (File) -> SQLiteDatabase = { file ->
+        val connection = DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}")
+        var open = true
+        val db = mockk<SQLiteDatabase>(relaxed = true)
+        every { db.isOpen } answers { open }
+        every { db.close() } answers {
+            open = false
+            connection.close()
+        }
+        every { db.rawQuery(any(), any()) } answers {
+            val sql = firstArg<String>()
+            val args = secondArg<Array<String>?>()
+            if (failSmokeQueryForFile?.invoke(file, sql) == true) {
+                error("Simulated smoke-query failure")
+            }
+            val rows = mutableListOf<Array<Any?>>()
+            connection.prepareStatement(sql).use { stmt ->
+                args?.forEachIndexed { idx, value -> stmt.setString(idx + 1, value) }
+                stmt.executeQuery().use { rs ->
+                    val cols = rs.metaData.columnCount
+                    while (rs.next()) {
+                        rows += Array(cols) { i -> rs.getObject(i + 1) }
+                    }
+                }
+            }
+            materializedCursor(rows)
+        }
+        db
+    }
+
+    private fun materializedCursor(rows: List<Array<Any?>>): Cursor {
+        var index = -1
+        val cursor = mockk<Cursor>(relaxed = true)
+        every { cursor.moveToFirst() } answers {
+            if (rows.isEmpty()) false else {
+                index = 0
+                true
+            }
+        }
+        every { cursor.moveToNext() } answers {
+            if (index + 1 < rows.size) {
+                index += 1
+                true
+            } else {
+                false
+            }
+        }
+        every { cursor.getString(any()) } answers { rows[index][firstArg()]?.toString() }
+        every { cursor.getLong(any()) } answers { (rows[index][firstArg()] as Number).toLong() }
+        every { cursor.getInt(any()) } answers { (rows[index][firstArg()] as Number).toInt() }
+        every { cursor.isNull(any()) } answers { rows[index][firstArg()] == null }
+        return cursor
+    }
+
+    private fun createLexiconDb(
+        file: File,
+        schemaVersion: String = "2",
+        wordCountMeta: String? = "1",
+        tag: String = "seed",
+        dropTable: String? = null,
+        includeWords: Boolean = true,
+    ) {
+        file.delete()
+        DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}").use { conn ->
+            conn.createStatement().use { st ->
+                val ddl = listOf(
+                    "CREATE TABLE db_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+                    "CREATE TABLE words (id INTEGER PRIMARY KEY, lemma TEXT NOT NULL, lemma_lower TEXT NOT NULL, pos TEXT NOT NULL, ipa TEXT, syllable_text TEXT, syllable_count INTEGER, stress_pattern TEXT, freq_rank INTEGER NOT NULL DEFAULT 999999, first_era TEXT, etymology_summary TEXT)",
+                    "CREATE TABLE senses (id INTEGER PRIMARY KEY, word_id INTEGER NOT NULL, sense_order INTEGER NOT NULL, definition TEXT NOT NULL, tags TEXT, example TEXT)",
+                    "CREATE TABLE phonetics (id INTEGER PRIMARY KEY, word_id INTEGER NOT NULL, pron_variant INTEGER NOT NULL DEFAULT 0, arpabet TEXT NOT NULL, rhyme_key_primary TEXT NOT NULL, rhyme_key_tail TEXT NOT NULL, vowel_skeleton TEXT NOT NULL, tail_vowels TEXT NOT NULL, consonant_tail TEXT NOT NULL, onset TEXT NOT NULL)",
+                    "CREATE TABLE ontology_edges (src_word_id INTEGER NOT NULL, dst_word_id INTEGER NOT NULL, rel_type TEXT NOT NULL, source TEXT NOT NULL)",
+                    "CREATE TABLE etymology_nodes (id INTEGER PRIMARY KEY, lang_code TEXT NOT NULL, era_label TEXT NOT NULL, lemma TEXT NOT NULL, gloss TEXT, word_id INTEGER)",
+                    "CREATE TABLE etymology_edges (child_id INTEGER NOT NULL, parent_id INTEGER NOT NULL, rel_type TEXT NOT NULL)",
+                    "CREATE TABLE morphemes (id INTEGER PRIMARY KEY, form TEXT NOT NULL, kind TEXT NOT NULL, origin_lang TEXT, meaning TEXT)",
+                    "CREATE TABLE word_morphemes (word_id INTEGER NOT NULL, morpheme_id INTEGER NOT NULL, position INTEGER NOT NULL)",
+                    "CREATE TABLE doublet_pairs (word_id_a INTEGER NOT NULL, word_id_b INTEGER NOT NULL, shared_root_hint TEXT)",
+                    "CREATE VIRTUAL TABLE lexicon_fts USING fts5(word_id UNINDEXED, lemma, definitions, tokenize = 'porter unicode61')",
+                )
+                ddl.forEach { sql ->
+                    if (dropTable == null || !sql.contains(" $dropTable ")) {
+                        st.execute(sql)
+                    }
+                }
+                st.execute("INSERT INTO db_meta VALUES ('schema_version', '$schemaVersion')")
+                st.execute("INSERT INTO db_meta VALUES ('profile', '$tag')")
+                if (wordCountMeta != null) {
+                    st.execute("INSERT INTO db_meta VALUES ('word_count', '$wordCountMeta')")
+                }
+                if (includeWords) {
+                    st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'vigilant', 'vigilant', 'adj', 6000)")
+                    st.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (1, 0, 'Watchful and alert.')")
+                    st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (1, 'vigilant', 'Watchful and alert.')")
+                }
+            }
+        }
+    }
+
+    private fun gzipFileBytes(file: File): ByteArray =
+        ByteArrayOutputStream().apply {
+            GZIPOutputStream(this).use { gz -> gz.write(file.readBytes()) }
+        }.toByteArray()
+
+    private fun sha256(bytes: ByteArray): String {
+        val temp = temporary.newFile()
+        temp.writeBytes(bytes)
+        return DownloadIntegrity.sha256Hex(temp)
+    }
+
+    private fun mockContext(filesDir: File): Context = mockk<Context>().apply {
+        every { this@apply.filesDir } returns filesDir
+    }
+
+    @Test fun `valid slim gzip passes sha256, schema check, and swaps atomically`() = runTest {
+        val filesDir = temporary.newFolder("files_valid")
+        val existingDb = File(filesDir, "lexicon.db")
+        createLexiconDb(existingDb, tag = "seed-old")
+
+        val candidateDb = temporary.newFile("candidate.db")
+        createLexiconDb(candidateDb, tag = "mobile-slim-new")
+        val gzBytes = gzipFileBytes(candidateDb)
+        val digest = sha256(gzBytes)
+
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+        assertEquals("seed-old", repo.readMeta()["profile"])
+
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(Buffer().write(gzBytes)))
+            val manager = LexiconDownloadManager(
+                context = mockContext(filesDir),
+                repository = repo,
+                assetUrl = server.url("/lexicon_slim.db.gz").toString(),
+                expectedCompressedBytes = gzBytes.size.toLong(),
+                expectedSha256 = digest,
+            )
+            val progress = mutableListOf<Float>()
+            val result = manager.downloadFullLexicon { progress += it }
+            assertTrue("Expected success, got ${result.exceptionOrNull()}", result.isSuccess)
+            assertEquals(1f, progress.last(), 0.0001f)
+            assertEquals("mobile-slim-new", repo.readMeta()["profile"])
+            assertFalse(File(filesDir, "lexicon.db.bak").exists())
+            assertFalse(File(filesDir, "lexicon.db.download").exists())
+            assertFalse(File(filesDir, "lexicon.db.gz.download").exists())
+        }
+        repo.invalidate()
+    }
+
+    @Test fun `wrong schema_version is rejected and old DB is preserved`() = runTest {
+        val filesDir = temporary.newFolder("files_wrong_schema")
+        createLexiconDb(File(filesDir, "lexicon.db"), tag = "good-seed")
+
+        val badDb = temporary.newFile("bad_schema.db")
+        createLexiconDb(badDb, schemaVersion = "1", tag = "wrong-schema")
+        val gzBytes = gzipFileBytes(badDb)
+
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(Buffer().write(gzBytes)))
+            val manager = LexiconDownloadManager(
+                context = mockContext(filesDir),
+                repository = repo,
+                assetUrl = server.url("/lexicon_slim.db.gz").toString(),
+                expectedCompressedBytes = gzBytes.size.toLong(),
+                expectedSha256 = sha256(gzBytes),
+            )
+            val result = manager.downloadFullLexicon()
+            assertTrue(result.isFailure)
+            assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("schema_version"))
+            assertEquals("good-seed", repo.readMeta()["profile"])
+        }
+        repo.invalidate()
+    }
+
+    @Test fun `missing required table and mismatched word_count are rejected while preserving old DB`() = runTest {
+        val filesDir = temporary.newFolder("files_missing_table")
+        createLexiconDb(File(filesDir, "lexicon.db"), tag = "good-seed")
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+
+        val missingTableDb = temporary.newFile("missing_table.db")
+        createLexiconDb(missingTableDb, dropTable = "ontology_edges", tag = "incomplete")
+        val gzMissing = gzipFileBytes(missingTableDb)
+
+        val badCountDb = temporary.newFile("bad_count.db")
+        createLexiconDb(badCountDb, wordCountMeta = "999", tag = "bad-count")
+        val gzCount = gzipFileBytes(badCountDb)
+
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(Buffer().write(gzMissing)))
+            server.enqueue(MockResponse().setBody(Buffer().write(gzCount)))
+
+            val m1 = LexiconDownloadManager(
+                context = mockContext(filesDir),
+                repository = repo,
+                assetUrl = server.url("/missing.db.gz").toString(),
+                expectedCompressedBytes = gzMissing.size.toLong(),
+                expectedSha256 = sha256(gzMissing),
+            )
+            assertTrue(m1.downloadFullLexicon().isFailure)
+            assertEquals("good-seed", repo.readMeta()["profile"])
+
+            val m2 = LexiconDownloadManager(
+                context = mockContext(filesDir),
+                repository = repo,
+                assetUrl = server.url("/count.db.gz").toString(),
+                expectedCompressedBytes = gzCount.size.toLong(),
+                expectedSha256 = sha256(gzCount),
+            )
+            assertTrue(m2.downloadFullLexicon().isFailure)
+            assertEquals("good-seed", repo.readMeta()["profile"])
+        }
+        repo.invalidate()
+    }
+
+    @Test fun `sha256 mismatch and truncated gzip fail before swap and preserve old DB`() = runTest {
+        val filesDir = temporary.newFolder("files_bad_gz")
+        createLexiconDb(File(filesDir, "lexicon.db"), tag = "good-seed")
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+
+        val candidate = temporary.newFile("cand.db")
+        createLexiconDb(candidate, tag = "new")
+        val gzBytes = gzipFileBytes(candidate)
+        val truncated = gzBytes.copyOf(gzBytes.size / 2)
+
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(Buffer().write(gzBytes)))
+            server.enqueue(MockResponse().setChunkedBody(Buffer().write(truncated), 64))
+
+            val badHashManager = LexiconDownloadManager(
+                context = mockContext(filesDir),
+                repository = repo,
+                assetUrl = server.url("/badhash.db.gz").toString(),
+                expectedCompressedBytes = gzBytes.size.toLong(),
+                expectedSha256 = "f".repeat(64),
+            )
+            assertTrue(badHashManager.downloadFullLexicon().isFailure)
+            assertEquals("good-seed", repo.readMeta()["profile"])
+
+            val truncatedManager = LexiconDownloadManager(
+                context = mockContext(filesDir),
+                repository = repo,
+                assetUrl = server.url("/trunc.db.gz").toString(),
+                expectedCompressedBytes = gzBytes.size.toLong(),
+                expectedSha256 = null,
+            )
+            assertTrue(truncatedManager.downloadFullLexicon().isFailure)
+            assertEquals("good-seed", repo.readMeta()["profile"])
+        }
+        repo.invalidate()
+    }
+
+    @Test fun `post-swap smoke query failure rolls back to backup DB`() {
+        val filesDir = temporary.newFolder("files_rollback")
+        createLexiconDb(File(filesDir, "lexicon.db"), tag = "original-good")
+        val candidate = temporary.newFile("cand_rollback.db")
+        createLexiconDb(candidate, tag = "fails-smoke")
+
+        var failOnce = true
+        val repo = LexiconRepository(
+            mockContext(filesDir),
+            jdbcSqliteOpener { _, sql ->
+                if (failOnce && sql.startsWith("SELECT id, lemma FROM words LIMIT 1")) {
+                    failOnce = false
+                    true
+                } else {
+                    false
+                }
+            },
+        )
+        assertEquals("original-good", repo.readMeta()["profile"])
+
+        assertThrows(IllegalStateException::class.java) {
+            repo.replaceDatabase(candidate)
+        }
+        assertEquals("original-good", repo.readMeta()["profile"])
+        assertFalse(File(filesDir, "lexicon.db.bak").exists())
+        repo.invalidate()
+    }
+
+    @Test fun `reverseSearch ranks petrichor ahead of earlier-rowid distractor`() {
+        val filesDir = temporary.newFolder("files_fts")
+        val dbFile = File(filesDir, "lexicon.db")
+        createLexiconDb(dbFile, includeWords = false, wordCountMeta = "4")
+        DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}").use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'onding', 'onding', 'noun', 80000)")
+                st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (2, 'smell', 'smell', 'noun', 35100)")
+                st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (3, 'scent', 'scent', 'noun', 41800)")
+                st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (4, 'petrichor', 'petrichor', 'noun', 64000)")
+                st.execute("INSERT INTO ontology_edges VALUES (2, 3, 'SYN', 'wikt')")
+                st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (1, 'onding', 'Breathing; smelling. | A heavy continuous fall of rain.')")
+                st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (2, 'smell', 'A sensation perceived by the nose.')")
+                st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (3, 'scent', 'A distinctive aroma.')")
+                st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (4, 'petrichor', 'The distinctive scent accompanying the first rain after dry weather.')")
+            }
+        }
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+        val hits = repo.reverseSearch("smell of rain", limit = 5)
+        assertTrue("Expected hits for 'smell of rain'", hits.isNotEmpty())
+        assertEquals(4L to "petrichor", hits.first())
+        repo.invalidate()
+    }
+}

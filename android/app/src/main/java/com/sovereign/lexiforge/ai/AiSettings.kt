@@ -19,11 +19,23 @@ class AiSettings(context: Context, private val apiKeys: ApiKeyStore = KeystoreAp
     private fun loadApiKey(): String {
         apiKeyError = null
         return runCatching {
-            // Remove the legacy plaintext only after encryption is durably committed.
             if (prefs.contains(KEY_API_KEY)) {
                 val legacy = prefs.getString(KEY_API_KEY, "").orEmpty()
-                if (legacy.isNotBlank()) apiKeys.write(legacy)
-                check(prefs.edit().remove(KEY_API_KEY).commit()) { "Could not remove legacy API key" }
+                if (apiKeys.hasStoredKey()) {
+                    // Never let a stale legacy plaintext overwrite an existing encrypted key.
+                    val existing = apiKeys.read()
+                    check(prefs.edit().remove(KEY_API_KEY).commit()) { "Could not remove stale legacy API key" }
+                    return@runCatching existing
+                }
+                if (legacy.isNotBlank()) {
+                    apiKeys.write(legacy)
+                    // Verify decryption/read succeeds before deleting the legacy plaintext fallback.
+                    val verified = apiKeys.read()
+                    check(verified.isNotBlank()) { "Migrated API key could not be verified" }
+                    check(prefs.edit().remove(KEY_API_KEY).commit()) { "Could not remove legacy API key" }
+                    return@runCatching verified
+                }
+                check(prefs.edit().remove(KEY_API_KEY).commit()) { "Could not remove blank legacy API key" }
             }
             apiKeys.read()
         }.getOrElse {
@@ -65,15 +77,28 @@ class AiSettings(context: Context, private val apiKeys: ApiKeyStore = KeystoreAp
         prefs.edit().putFloat(KEY_RATE, rate.coerceIn(0.45f, 0.80f)).apply()
     }
 
-    private companion object {
-        const val KEY_MODE = "engine_mode"
-        const val LEGACY_KEY_BOOST = "boost_enabled"
-        const val KEY_BASE_URL = "boost_base_url"
-        const val KEY_MODEL = "boost_model"
-        const val KEY_API_KEY = "boost_api_key"
-        const val KEY_RATE = "sound_it_out_rate"
-        const val DEFAULT_BASE_URL = "https://api.openai.com/v1"
-        const val DEFAULT_MODEL = "gpt-4o-mini"
-        const val DEFAULT_RATE = 0.58f
+    fun isSfxEnabled(): Boolean = prefs.getBoolean(KEY_SFX_ENABLED, true)
+
+    fun saveSfxEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SFX_ENABLED, enabled).apply()
+    }
+
+    companion object {
+        private const val KEY_MODE = "engine_mode"
+        private const val LEGACY_KEY_BOOST = "boost_enabled"
+        private const val KEY_BASE_URL = "boost_base_url"
+        private const val KEY_MODEL = "boost_model"
+        private const val KEY_API_KEY = "boost_api_key"
+        private const val KEY_RATE = "sound_it_out_rate"
+        private const val KEY_SFX_ENABLED = "sfx_enabled"
+        private const val DEFAULT_BASE_URL = "https://api.openai.com/v1"
+        private const val DEFAULT_MODEL = "gpt-4o-mini"
+        private const val DEFAULT_RATE = 0.58f
+
+        fun shouldApplyAiConfig(current: AiConfig, candidate: AiConfig): Boolean =
+            current.engineMode != candidate.engineMode ||
+                current.baseUrl != candidate.baseUrl ||
+                current.model != candidate.model ||
+                current.apiKey != candidate.apiKey
     }
 }

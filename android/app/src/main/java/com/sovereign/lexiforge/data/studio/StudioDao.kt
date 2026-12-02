@@ -75,6 +75,12 @@ interface StudioDao {
     @Query("UPDATE map_nodes SET x = :x, y = :y WHERE id = :nodeId")
     suspend fun updateNodePosition(nodeId: Long, x: Float, y: Float)
 
+    @Transaction
+    suspend fun deleteNodeWithEdges(nodeId: Long) {
+        deleteEdgesForNode(nodeId)
+        deleteNode(nodeId)
+    }
+
     @Query("DELETE FROM map_edges WHERE srcNodeId = :nodeId OR dstNodeId = :nodeId")
     suspend fun deleteEdgesForNode(nodeId: Long)
 

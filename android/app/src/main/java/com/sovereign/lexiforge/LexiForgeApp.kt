@@ -59,7 +59,7 @@ class LexiForgeApp : Application() {
         soundscape = SoundscapeManager(this)
         voiceInput = AndroidVoiceInputEngine(this)
         voiceOutput = AndroidVoiceOutputEngine(this, soundscape)
-        lexiconDownloadManager = LexiconDownloadManager(this)
+        lexiconDownloadManager = LexiconDownloadManager(this, lexiconRepo)
 
         fastPath = FastPathRouter(lexiconRepo, voiceOutput)
         tools = LexiconToolRegistry(
@@ -72,6 +72,7 @@ class LexiForgeApp : Application() {
         )
 
         val config = settings.load()
+        soundscape.setSfxEnabled(settings.isSfxEnabled())
         voiceOutput.setSoundItOutRate(config.soundItOutRate)
         configureAi(config)
     }

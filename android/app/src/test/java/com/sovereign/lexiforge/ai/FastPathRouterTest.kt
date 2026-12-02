@@ -33,27 +33,38 @@ class FastPathRouterTest {
     )
 
     @Test
-    fun `define command is answered from local lexicon`() {
+    fun `define command is answered from local lexicon without double speaking`() {
         every { lexicon.lookupDossier("melancholy") } returns melancholy()
         val turn = router.tryHandle("define melancholy")
         assertEquals("melancholy: a gloomy mood", turn?.spokenReply)
-        verify { voice.speakNormal(any()) }
+        verify(exactly = 0) { voice.speakNormal(any()) }
     }
 
     @Test
-    fun `sound out command splits hyphenation and triggers TTS`() {
+    fun `sound out command splits hyphenation and returns empty spoken reply`() {
         every { lexicon.lookupDossier("melancholy") } returns melancholy()
         val turn = router.tryHandle("sound out melancholy")
+        assertEquals("", turn?.spokenReply)
         assertTrue(turn?.toolEvents?.first()?.startsWith("sound_it_out") == true)
-        verify { voice.soundItOut(listOf("mel", "an", "chol", "y")) }
+        verify(exactly = 1) { voice.soundItOut(listOf("mel", "an", "chol", "y")) }
+        verify(exactly = 0) { voice.speakNormal(any()) }
     }
 
     @Test
-    fun `rhyme command reports an empty local result`() {
+    fun `pronounce command delegates speech to view model via spokenReply`() {
+        every { lexicon.lookupDossier("melancholy") } returns melancholy()
+        val turn = router.tryHandle("pronounce melancholy")
+        assertEquals("melancholy", turn?.spokenReply)
+        verify(exactly = 0) { voice.speakNormal(any()) }
+        verify(exactly = 0) { voice.soundItOut(any()) }
+    }
+
+    @Test
+    fun `rhyme command reports an empty local result without double speaking`() {
         every { lexicon.findRhymes(any(), any(), any()) } returns emptyList()
         val turn = router.tryHandle("rhymes with melancholy")
         assertEquals("No rhymes found for melancholy in lexicon.", turn?.spokenReply)
-        verify { voice.speakNormal(any()) }
+        verify(exactly = 0) { voice.speakNormal(any()) }
     }
 
     @Test

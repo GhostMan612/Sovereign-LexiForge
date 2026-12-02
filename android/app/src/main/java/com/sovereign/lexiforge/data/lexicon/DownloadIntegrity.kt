@@ -2,23 +2,83 @@ package com.sovereign.lexiforge.data.lexicon
 
 import java.io.File
 import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.zip.GZIPInputStream
 
 object DownloadIntegrity {
+    private const val GGUF_HEADER_BYTES = 24
+    private val GGUF_MAGIC = byteArrayOf(0x47, 0x47, 0x55, 0x46) // "GGUF"
+
     fun requireLength(actual: Long, expected: Long) {
-        require(expected < 0 || actual == expected) { "Incomplete download: $actual bytes, expected $expected" }
+        require(expected > 0L) { "Expected download byte size must be positive, got $expected" }
+        require(actual == expected) { "Incomplete download: $actual bytes, expected $expected" }
+    }
+
+    fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(64 * 1024)
+        file.inputStream().use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
+    }
+
+    fun requireSha256(file: File, expectedHex: String) {
+        val normalized = expectedHex.trim().lowercase(Locale.ROOT)
+        require(normalized.length == 64) { "Invalid expected SHA-256 digest" }
+        val actual = sha256Hex(file)
+        require(actual == normalized) {
+            "SHA-256 mismatch for ${file.name}: expected $normalized, got $actual"
+        }
     }
 
     fun validateGguf(file: File, expected: Long) {
         requireLength(file.length(), expected)
-        val header = ByteArray(4)
-        val read = file.inputStream().use { it.read(header) }
-        require(read == 4 && header.contentEquals(byteArrayOf(0x47, 0x47, 0x55, 0x46))) {
-            "Invalid GGUF model header"
+        val header = ByteArray(GGUF_HEADER_BYTES)
+        val read = file.inputStream().use { input ->
+            var offset = 0
+            while (offset < header.size) {
+                val n = input.read(header, offset, header.size - offset)
+                if (n < 0) break
+                offset += n
+            }
+            offset
+        }
+        require(read == GGUF_HEADER_BYTES) { "Invalid GGUF model header: truncated ($read bytes)" }
+        require(header.copyOfRange(0, 4).contentEquals(GGUF_MAGIC)) {
+            "Invalid GGUF model header: bad magic"
+        }
+        val buffer = ByteBuffer.wrap(header, 4, GGUF_HEADER_BYTES - 4).order(ByteOrder.LITTLE_ENDIAN)
+        val version = buffer.int
+        val tensorCount = buffer.long
+        val kvCount = buffer.long
+        require(version == 2 || version == 3) { "Unsupported GGUF version: $version" }
+        require(tensorCount > 0L) { "Invalid GGUF model header: zero tensors" }
+        require(kvCount > 0L) { "Invalid GGUF model header: zero metadata KV entries" }
+    }
+
+    /** Decompress an already-verified .gz file to disk, reporting compressed-byte progress. */
+    fun gunzipFile(
+        compressedFile: File,
+        destination: File,
+        onProgress: (Float) -> Unit = {},
+        checkActive: () -> Unit = {},
+    ) {
+        val total = compressedFile.length()
+        require(total > 0L) { "Compressed archive is empty: ${compressedFile.name}" }
+        compressedFile.inputStream().use { raw ->
+            inflate(raw, destination, total, onProgress, checkActive)
         }
     }
 
-    /** Count the compressed HTTP stream, not the expanded SQLite output. */
+    /** Count the compressed stream, not the expanded SQLite output. */
     fun inflate(
         input: InputStream,
         destination: File,
@@ -34,7 +94,7 @@ object DownloadIntegrity {
             private fun record(count: Int) {
                 checkActive()
                 compressed += count
-                if (expected > 0) onProgress((compressed.toFloat() / expected).coerceIn(0f, 0.99f))
+                if (expected > 0L) onProgress((compressed.toFloat() / expected).coerceIn(0f, 0.99f))
             }
             override fun close() = input.close()
         }

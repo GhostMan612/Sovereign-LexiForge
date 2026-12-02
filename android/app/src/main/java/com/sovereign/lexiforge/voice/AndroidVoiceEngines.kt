@@ -75,6 +75,15 @@ class AndroidVoiceOutputEngine(
 ) : VoiceOutputEngine {
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    @Volatile private var isDucked = false
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> stop()
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> isDucked = true
+            AudioManager.AUDIOFOCUS_GAIN -> isDucked = false
+        }
+    }
     private val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         .setAudioAttributes(
             AudioAttributes.Builder()
@@ -82,6 +91,7 @@ class AndroidVoiceOutputEngine(
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
         )
+        .setOnAudioFocusChangeListener(focusChangeListener)
         .build()
 
     private val _activeSyllableIndex = MutableStateFlow(-1)
@@ -150,30 +160,50 @@ class AndroidVoiceOutputEngine(
     @Synchronized
     private fun clearPending() = pending.clear()
 
+    private fun requestFocus(): Boolean =
+        audioManager.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+
+    private fun speechParams(): Bundle = Bundle().apply {
+        putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, if (isDucked) 0.25f else 1.0f)
+    }
+
     override fun speakNormal(text: String) = enqueue {
-        audioManager.requestAudioFocus(focusRequest)
+        if (!requestFocus()) {
+            _isSpeaking.value = false
+            return@enqueue
+        }
         tts.setSpeechRate(1.0f)
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "normal")
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, speechParams(), "normal")
     }
 
     override fun soundItOut(syllables: List<String>) = enqueue {
         if (syllables.isEmpty()) return@enqueue
-        audioManager.requestAudioFocus(focusRequest)
+        if (!requestFocus()) {
+            _isSpeaking.value = false
+            return@enqueue
+        }
         tts.setSpeechRate(soundItOutRate)
+        val params = speechParams()
         syllables.forEachIndexed { index, syllable ->
             val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            tts.speak(syllable, mode, null, "syl_$index")
+            tts.speak(syllable, mode, params, "syl_$index")
             tts.playSilentUtterance(180L, TextToSpeech.QUEUE_ADD, "pause_$index")
         }
         tts.playSilentUtterance(50L, TextToSpeech.QUEUE_ADD, "end_seq")
     }
 
     override fun speakCadence(lines: String) = enqueue {
-        audioManager.requestAudioFocus(focusRequest)
+        val nonBlank = lines.lines().filter { it.isNotBlank() }
+        if (nonBlank.isEmpty()) return@enqueue
+        if (!requestFocus()) {
+            _isSpeaking.value = false
+            return@enqueue
+        }
         tts.setSpeechRate(0.92f)
-        lines.lines().filter { it.isNotBlank() }.forEachIndexed { index, line ->
+        val params = speechParams()
+        nonBlank.forEachIndexed { index, line ->
             val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            tts.speak(line, mode, null, "cadence_$index")
+            tts.speak(line, mode, params, "cadence_$index")
             tts.playSilentUtterance(240L, TextToSpeech.QUEUE_ADD, "cpause_$index")
         }
         tts.playSilentUtterance(50L, TextToSpeech.QUEUE_ADD, "end_seq")
@@ -185,7 +215,8 @@ class AndroidVoiceOutputEngine(
 
     override fun stop() {
         clearPending()
-        tts.stop()
+        if (::tts.isInitialized) tts.stop()
+        isDucked = false
         _isSpeaking.value = false
         _activeSyllableIndex.value = -1
         audioManager.abandonAudioFocusRequest(focusRequest)
@@ -194,7 +225,8 @@ class AndroidVoiceOutputEngine(
     override fun release() {
         clearPending()
         ttsReady = false
-        tts.shutdown()
+        isDucked = false
+        if (::tts.isInitialized) tts.shutdown()
         audioManager.abandonAudioFocusRequest(focusRequest)
     }
 }

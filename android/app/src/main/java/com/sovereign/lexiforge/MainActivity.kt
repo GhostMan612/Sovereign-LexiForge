@@ -103,6 +103,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        if (::voiceVm.isInitialized) {
+            voiceVm.stopAll()
+        } else {
+            (application as? LexiForgeApp)?.let { app ->
+                app.voiceInput.stopListening()
+                app.voiceOutput.stop()
+            }
+        }
+        super.onPause()
+    }
+
     private fun onVoiceListenRequested() {
         if (ContextCompat.checkSelfPermission(
                 this,
@@ -148,11 +160,9 @@ fun LexiForgeRoot(
 
     val activity = LocalContext.current as? Activity
     LaunchedEffect(Unit) {
-        activity?.intent?.getStringExtra("word")?.takeIf { it.isNotBlank() }?.let { word ->
-            dossierVm.selectWord(word)
-        }
         if (BuildConfig.DEBUG) {
             activity?.intent?.getStringExtra("ai_prompt")?.takeIf { it.isNotBlank() }?.let { prompt ->
+                activity.intent?.removeExtra("ai_prompt")
                 voiceOpen = true
                 voiceVm.submitText(prompt)
             }

@@ -22,19 +22,64 @@ class AiSettingsTest {
         every { prefs.edit() } returns editor
         every { editor.putString(any(), any()) } answers { values[firstArg()] = secondArg<String>(); editor }
         every { editor.putFloat(any(), any()) } answers { values[firstArg()] = secondArg<Float>(); editor }
+        every { editor.putBoolean(any(), any()) } answers { values[firstArg()] = secondArg<Boolean>(); editor }
         every { editor.remove(any()) } answers { values.remove(firstArg<String>()); editor }
         every { editor.commit() } returns true
         every { editor.apply() } just Runs
+        every { secrets.hasStoredKey() } returns false
         every { secrets.read() } returns "protected-key"
         every { secrets.write(any()) } just Runs
     }
 
-    @Test fun `legacy plaintext is migrated before removal`() {
+    @Test fun `legacy plaintext is migrated and verified readable before removal`() {
         values["boost_api_key"] = "legacy-key"
         val settings = AiSettings(context, secrets)
         assertEquals("protected-key", settings.load().apiKey)
-        verifyOrder { secrets.write("legacy-key"); editor.remove("boost_api_key") }
+        verifyOrder {
+            secrets.write("legacy-key")
+            secrets.read()
+            editor.remove("boost_api_key")
+        }
         assertFalse(values.containsKey("boost_api_key"))
+    }
+
+    @Test fun `read failure after write preserves legacy plaintext during migration`() {
+        values["boost_api_key"] = "legacy-key"
+        every { secrets.read() } throws IllegalStateException("Keystore key invalidated")
+        val settings = AiSettings(context, secrets)
+        assertEquals("", settings.load().apiKey)
+        assertNotNull(settings.apiKeyError)
+        assertEquals("legacy-key", values["boost_api_key"])
+        verify(exactly = 0) { editor.remove("boost_api_key") }
+    }
+
+    @Test fun `stale legacy plaintext never clobbers an existing encrypted key`() {
+        values["boost_api_key"] = "stale-old-key"
+        every { secrets.hasStoredKey() } returns true
+        every { secrets.read() } returns "newer-encrypted-key"
+        val settings = AiSettings(context, secrets)
+        assertEquals("newer-encrypted-key", settings.load().apiKey)
+        assertNull(settings.apiKeyError)
+        verify(exactly = 0) { secrets.write(any()) }
+        assertFalse(values.containsKey("boost_api_key"))
+    }
+
+    @Test fun `dirty check detects unchanged AI config and skips no-op rebuilds`() {
+        val base = AiConfig(engineMode = AiEngineMode.ONBOARD_GGUF, baseUrl = "https://api.openai.com/v1", model = "gpt-4o-mini", apiKey = "")
+        assertFalse(AiSettings.shouldApplyAiConfig(base, base))
+        assertFalse(AiSettings.shouldApplyAiConfig(base, base.copy(soundItOutRate = 0.72f)))
+        assertTrue(AiSettings.shouldApplyAiConfig(base, base.copy(engineMode = AiEngineMode.CLOUD_AI)))
+        assertTrue(AiSettings.shouldApplyAiConfig(base, base.copy(model = "gpt-4.1-mini")))
+        assertTrue(AiSettings.shouldApplyAiConfig(base, base.copy(apiKey = "sk-test")))
+    }
+
+    @Test fun `sfx toggle persists across loads`() {
+        val settings = AiSettings(context, secrets)
+        assertTrue(settings.isSfxEnabled())
+        settings.saveSfxEnabled(false)
+        assertFalse(settings.isSfxEnabled())
+        settings.saveSfxEnabled(true)
+        assertTrue(settings.isSfxEnabled())
     }
 
     @Test fun `save does not put API key in ordinary preferences`() {

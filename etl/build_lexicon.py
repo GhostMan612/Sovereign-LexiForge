@@ -16,6 +16,7 @@ import gzip
 import json
 import re
 import sqlite3
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -386,6 +387,17 @@ def apply_mobile_slim(
 
 def finalize_db(conn: sqlite3.Connection):
     cur = conn.cursor()
+    # Backfill PIE Root Atlas from glossed Proto-Indo-European ancestor nodes extracted
+    # from English Wiktionary etymology templates (English Kaikki has no top-level ine-pro entries).
+    cur.execute("""
+        INSERT OR IGNORE INTO pie_roots (root_lemma, core_meaning, etym_node_id)
+        SELECT
+            CASE WHEN lemma LIKE '*%' THEN lemma ELSE '*' || lemma END,
+            TRIM(gloss),
+            id
+        FROM etymology_nodes
+        WHERE lang_code = 'ine-pro' AND gloss IS NOT NULL AND TRIM(gloss) != ''
+    """)
     cur.execute("DELETE FROM lexicon_fts")
     cur.execute("""
         INSERT INTO lexicon_fts (word_id, lemma, definitions)
@@ -438,6 +450,7 @@ def main():
         from wordfreq import zipf_frequency
         freq_fn = lambda w: int((8.0 - zipf_frequency(w, "en")) * 10000)
     except ImportError:
+        print("warning: wordfreq is not installed; all freq_rank values will default to 999999", file=sys.stderr)
         freq_fn = lambda w: 999999
 
     if args.out.exists():

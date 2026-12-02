@@ -80,6 +80,9 @@ def gzip_db() -> None:
 
 
 def report() -> None:
+    if not DB.exists():
+        print(f"error: lexicon database not found at {DB}", file=sys.stderr)
+        raise SystemExit(1)
     conn = sqlite3.connect(DB.resolve().as_uri() + "?mode=ro", uri=True)
     print("\nDatabase summary:")
     print(f"  path: {DB}")

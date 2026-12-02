@@ -1,10 +1,17 @@
 import gzip
 import io
+import json
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+import build_lexicon as builder
 import fetch_and_build_full as pipeline
+import test_queries
 from build_seed_db import build
 
 
@@ -64,3 +71,135 @@ def test_report_propagates_failed_probes(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as error:
         pipeline.report()
     assert error.value.code == 1
+
+
+def test_verify_only_fails_cleanly_when_db_missing(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(pipeline, "DB", tmp_path / "missing_lexicon.db")
+    with pytest.raises(SystemExit) as error:
+        pipeline.report()
+    assert error.value.code == 1
+    assert "not found" in capsys.readouterr().err.lower()
+
+
+def test_fts_reverse_search_prefers_petrichor_over_earlier_distractor(tmp_path):
+    db_path = tmp_path / "rank_test.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
+    conn.executemany(
+        "INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (?, ?, ?, 'noun', ?)",
+        [
+            (1, "onding", "onding", 80000),
+            (2, "smell", "smell", 35100),
+            (3, "scent", "scent", 41800),
+            (4, "petrichor", "petrichor", 64000),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO senses (word_id, sense_order, definition) VALUES (?, ?, ?)",
+        [
+            (1, 0, "Breathing; smelling."),
+            (1, 1, "A heavy continuous fall of rain."),
+            (2, 0, "A sensation perceived by the nose."),
+            (3, 0, "A distinctive odour or aroma."),
+            (4, 0, "The distinctive scent accompanying the first rain after dry weather."),
+        ],
+    )
+    conn.execute("INSERT INTO ontology_edges VALUES (2, 3, 'SYN', 'wikt')")
+    builder.finalize_db(conn)
+
+    # Unranked FTS without synonym expansion returns only the earlier-rowid homonym distractor.
+    unranked = conn.execute(
+        "SELECT word_id, lemma FROM lexicon_fts WHERE lexicon_fts MATCH 'smell rain' LIMIT 5"
+    ).fetchall()
+    assert unranked[0][1] == "onding"
+
+    # Ranked reverse_search returns petrichor first despite higher word_id.
+    ranked = test_queries.reverse_search(conn, "smell of rain", limit=5)
+    assert ranked[0] == (4, "petrichor")
+    conn.close()
+
+
+def test_finalize_db_populates_pie_roots_from_ine_pro_etymology_nodes(tmp_path):
+    kaikki = tmp_path / "sample.jsonl"
+    entry = {
+        "lang_code": "en",
+        "word": "heart",
+        "pos": "noun",
+        "senses": [{"glosses": ["A muscular organ that pumps blood."]}],
+        "etymology_templates": [
+            {"name": "inh", "args": {"1": "en", "2": "ine-pro", "3": "ḱḗr", "4": "heart"}},
+        ],
+    }
+    kaikki.write_text(json.dumps(entry) + "\n", encoding="utf-8")
+    conn = sqlite3.connect(tmp_path / "pie_test.db")
+    conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
+    builder.ingest_kaikki(conn, kaikki, lambda _: 100)
+    assert conn.execute("SELECT COUNT(*) FROM pie_roots").fetchone()[0] == 0
+    builder.finalize_db(conn)
+    rows = conn.execute("SELECT root_lemma, core_meaning, etym_node_id FROM pie_roots").fetchall()
+    assert len(rows) == 1
+    assert rows[0][0] == "*ḱḗr" and rows[0][1] == "heart" and rows[0][2] is not None
+    conn.close()
+
+
+def test_apply_mobile_slim_retains_top_ranked_cmu_and_extras(tmp_path):
+    conn = sqlite3.connect(tmp_path / "slim_test.db")
+    conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
+    conn.executemany(
+        "INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (?, ?, ?, 'noun', ?)",
+        [
+            (1, "common", "common", 10),
+            (2, "phonetic", "phonetic", 500000),
+            (3, "extra", "extra", 600000),
+            (4, "dropped", "dropped", 900000),
+        ],
+    )
+    for wid, lemma in [(1, "common"), (2, "phonetic"), (3, "extra"), (4, "dropped")]:
+        conn.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (?, 0, ?)", (wid, f"def {lemma}"))
+    conn.execute(
+        """INSERT INTO phonetics
+           (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset)
+           VALUES (2, 0, 'F AH0 N EH1 T IH0 K', 'EH T IH K', 'EH T IH K', 'AH EH IH', 'EH IH', 'K', 'F')"""
+    )
+    conn.execute("INSERT INTO ontology_edges VALUES (1, 4, 'SYN', 'wikt')")
+    conn.execute("INSERT INTO doublet_pairs VALUES (1, 4, 'shared')")
+    conn.execute("INSERT INTO morphemes (id, form, kind) VALUES (1, 'drop-', 'root')")
+    conn.execute("INSERT INTO word_morphemes VALUES (4, 1, 0)")
+    conn.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (10, 'en', 'Modern English', 'dropped', NULL, 4)")
+    conn.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (11, 'ine-pro', 'Proto-Indo-European', '*dhrebh-', 'drop', NULL)")
+    conn.execute("INSERT INTO etymology_edges VALUES (10, 11, 'inh')")
+    conn.commit()
+
+    builder.apply_mobile_slim(conn, top_ranked=1, extra_words=("extra",))
+    builder.finalize_db(conn)
+
+    kept = {row[0] for row in conn.execute("SELECT lemma FROM words")}
+    assert kept == {"common", "phonetic", "extra"}
+    assert conn.execute("SELECT COUNT(*) FROM ontology_edges").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM doublet_pairs").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM word_morphemes").fetchone()[0] == 0
+    assert conn.execute("SELECT word_id FROM etymology_nodes WHERE id = 10").fetchone()[0] is None
+    assert conn.execute("SELECT COUNT(*) FROM pie_roots WHERE root_lemma = '*dhrebh-'").fetchone()[0] == 1
+    assert conn.execute("SELECT value FROM db_meta WHERE key = 'word_count'").fetchone()[0] == "3"
+    conn.close()
+
+
+def test_lora_generator_defaults_and_deterministic_seed(tmp_path):
+    seed_db = build(pipeline.HERE / "schema.sql", tmp_path / "seed.db")
+    out1 = tmp_path / "run1.jsonl"
+    out2 = tmp_path / "run2.jsonl"
+    gen_script = pipeline.HERE / "generate_lora_dataset.py"
+    val_script = pipeline.HERE / "validate_lora_dataset.py"
+
+    # Confirm default --samples matches validator default --expect (20000).
+    gen_src = gen_script.read_text(encoding="utf-8")
+    val_src = val_script.read_text(encoding="utf-8")
+    assert "default=20000" in gen_src and "default=20000" in val_src
+
+    for out in (out1, out2):
+        subprocess.run(
+            [sys.executable, str(gen_script), "--db", str(seed_db), "--out", str(out), "--samples", "20", "--seed", "42"],
+            check=True,
+        )
+    assert out1.read_bytes() == out2.read_bytes()
+    subprocess.run([sys.executable, str(val_script), str(out1), "--expect", "20"], check=True)

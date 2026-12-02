@@ -29,7 +29,7 @@
 
 ## 4. QLoRA Training Pipeline (`etl/generate_lora_dataset.py` + `etl/train_qlora.py`)
 
-- **Validated Dataset (`etl/lora_lexiforge_v1.jsonl`)**: **20,000** multi-turn ChatML conversations containing **26,073** tool calls with 100% verified `tool_call_id` pairing.
+- **Deterministic Dataset (`etl/lora_lexiforge_v1.jsonl`, gitignored local build artifact):** Generated from `etl/lexicon.db` via `python etl/generate_lora_dataset.py --db etl/lexicon.db` (defaults: `--samples 20000 --seed 42`) and validated via `python etl/validate_lora_dataset.py` (`--expect 20000`): **20,000** multi-turn ChatML conversations containing **26,109** tool calls with 100% verified `tool_call_id` pairing (the earlier unseeded run had `26,073` calls).
 - **Training Prep**: Run `python etl/train_qlora.py --check-env` to inspect local CUDA/`peft`/`trl` availability and print the exact fine-tune, adapter merge, and `Q4_K_M` GGUF quantization commands for `Qwen2.5-1.5B-Instruct`.
 - **Model Sideloading**: `python etl/push_model.py <path.gguf> --serial <SERIAL>` stages and copies the model into `files/models/` via `run-as`.
 

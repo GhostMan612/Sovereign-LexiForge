@@ -1,0 +1,105 @@
+package com.sovereign.lexiforge.ai
+
+import android.content.Context
+import com.sovereign.lexiforge.data.lexicon.DownloadIntegrityTest
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody
+import okio.Buffer
+import okio.BufferedSource
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class ModelDownloadManagerTest {
+    @get:Rule val temporary = TemporaryFolder()
+
+    private fun mockClient(bytes: ByteArray, contentLength: Long): OkHttpClient =
+        OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val body = object : ResponseBody() {
+                    override fun contentType() = "application/octet-stream".toMediaType()
+                    override fun contentLength(): Long = contentLength
+                    override fun source(): BufferedSource = Buffer().write(bytes)
+                }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body)
+                    .build()
+            }
+            .build()
+
+    private fun awaitTerminal(manager: ModelDownloadManager): DownloadState = runBlocking {
+        withTimeout(5_000L) {
+            manager.state.first { it is DownloadState.Done || it is DownloadState.Failed || it is DownloadState.Cancelled }
+        }
+    }
+
+    @Test fun `corrupt GGUF header is rejected and existing model is preserved`() {
+        val filesDir = temporary.newFolder("model_corrupt")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val modelsDir = File(filesDir, "models").apply { mkdirs() }
+        val existing = File(modelsDir, GgufTier.LITE.fileName).apply {
+            writeBytes(DownloadIntegrityTest.ggufBytes(version = 3, extraBytes = 8))
+        }
+        val originalBytes = existing.readBytes()
+
+        val corruptBytes = DownloadIntegrityTest.ggufBytes(version = 1, extraBytes = 16)
+        val manager = ModelDownloadManager(
+            context = context,
+            client = mockClient(corruptBytes, contentLength = corruptBytes.size.toLong()),
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { corruptBytes.size.toLong() },
+        )
+
+        manager.download(GgufTier.LITE, requiredFreeMb = 1)
+        val terminal = awaitTerminal(manager)
+        assertTrue("Expected failure for bad GGUF version, got $terminal", terminal is DownloadState.Failed)
+        assertArrayEquals(originalBytes, existing.readBytes())
+        assertTrue(modelsDir.listFiles().orEmpty().none { it.name.endsWith(".tmp") })
+    }
+
+    @Test fun `absent Content-Length falls back to tier expectedBytes and rejects truncation`() {
+        val filesDir = temporary.newFolder("model_unknown_len")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val fullValid = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 40)
+        val truncated = fullValid.copyOf(fullValid.size - 10)
+
+        // Chunked/unknown Content-Length (-1) with truncated payload must be rejected against tier expectedBytes.
+        val failingManager = ModelDownloadManager(
+            context = context,
+            client = mockClient(truncated, contentLength = -1L),
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { fullValid.size.toLong() },
+        )
+        failingManager.download(GgufTier.LITE, requiredFreeMb = 1)
+        assertTrue(awaitTerminal(failingManager) is DownloadState.Failed)
+        assertFalse(File(filesDir, "models/${GgufTier.LITE.fileName}").exists())
+
+        // Chunked/unknown Content-Length (-1) with exact tier expectedBytes & valid header installs atomically.
+        val okManager = ModelDownloadManager(
+            context = context,
+            client = mockClient(fullValid, contentLength = -1L),
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { fullValid.size.toLong() },
+        )
+        okManager.download(GgufTier.LITE, requiredFreeMb = 1)
+        val terminal = awaitTerminal(okManager)
+        assertTrue("Expected Done, got $terminal", terminal is DownloadState.Done)
+        val installed = File(filesDir, "models/${GgufTier.LITE.fileName}")
+        assertTrue(installed.exists())
+        assertArrayEquals(fullValid, installed.readBytes())
+    }
+}

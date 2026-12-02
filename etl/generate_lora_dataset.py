@@ -21,7 +21,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", type=Path, required=True)
     parser.add_argument("--out", type=Path, default=Path("lora_lexiforge_v1.jsonl"))
-    parser.add_argument("--samples", type=int, default=10000)
+    parser.add_argument("--samples", type=int, default=20000)
+    parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
     conn = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
@@ -32,12 +33,12 @@ def main():
            FROM words w
            LEFT JOIN phonetics p ON p.word_id = w.id AND p.pron_variant = 0
            WHERE w.etymology_summary IS NOT NULL
-           ORDER BY w.freq_rank ASC
+           ORDER BY w.freq_rank ASC, w.id ASC
            LIMIT ?""",
         (args.samples,),
     ).fetchall()
 
-    random.shuffle(rows)
+    random.Random(args.seed).shuffle(rows)
     written = 0
     with open(args.out, "w", encoding="utf-8") as fh:
         for wid, lemma, syl, etym_summary, r_tail in rows:

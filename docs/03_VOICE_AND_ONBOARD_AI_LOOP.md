@@ -17,7 +17,7 @@ When the user taps **Sound It Out**, `AndroidVoiceOutputEngine` splits `words.sy
 
 ## 2. Two-Speed Routing
 
-1. **Offline Fast-Path (`FastPathRouter.kt`, <15ms)**: Intercepts direct commands (*"define X"*, *"sound out X"*, *"rhymes with X"*, *"roots of X"*) and hits `LexiconRepository` directly—zero LLM latency, works on airplane mode.
+1. **Offline Fast-Path (`FastPathRouter.kt`; earlier latency target superseded)**: Intercepts direct commands (*"define X"*, *"sound out X"*, *"rhymes with X"*, *"roots of X"*) and hits `LexiconRepository` directly—zero LLM latency, works on airplane mode.
 2. **AI Orchestrator (`AiOrchestrator.kt`, max 4 tool hops)**: Handles nuanced, vibe-based, or creative requests (*"Give me a darker 2-syllable slant rhyme for hollow and pin the best two to my map"*).
 
 ## 3. The 8-Tool Grounded Contract (`LexiconToolRegistry.kt`)

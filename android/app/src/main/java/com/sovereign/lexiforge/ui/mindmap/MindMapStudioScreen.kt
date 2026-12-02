@@ -56,8 +56,6 @@ import com.sovereign.lexiforge.ui.theme.SlateSurface
 import com.sovereign.lexiforge.ui.theme.SlantViolet
 import com.sovereign.lexiforge.voice.SoundscapeManager
 
-private val QUICK_ACTIONS = listOf("+ Rhymes", "+ Synonyms", "+ Root Cousins", "Speak", "Delete")
-
 @Composable
 fun MindMapStudioScreen(
     vm: StudioViewModel,
@@ -259,16 +257,20 @@ fun MindMapStudioScreen(
             title = { Text("Quick-spawn from ${target.label}", color = LivingGold) },
             text = {
                 Column {
-                    QUICK_ACTIONS.forEach { action ->
+                    QuickSpawnAction.entries.forEach { action ->
                         TextButton(onClick = {
-                            when (action) {
-                                "Speak" -> onSpeakText(target.label)
-                                "Delete" -> vm.deleteNode(target.id)
-                                else -> vm.quickSpawn(action)
-                            }
+                            vm.quickSpawn(action)
                             vm.dismissQuickSpawn()
-                        }) { Text(action) }
+                        }) { Text(action.label) }
                     }
+                    TextButton(onClick = {
+                        onSpeakText(target.label)
+                        vm.dismissQuickSpawn()
+                    }) { Text("Speak") }
+                    TextButton(onClick = {
+                        vm.deleteNode(target.id)
+                        vm.dismissQuickSpawn()
+                    }) { Text("Delete") }
                 }
             },
             confirmButton = {},

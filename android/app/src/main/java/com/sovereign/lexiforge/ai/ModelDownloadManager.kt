@@ -25,14 +25,16 @@ sealed interface DownloadState {
 }
 
 /** Streaming GGUF downloader with progress, cancel, atomic install and delete. */
-class ModelDownloadManager(private val context: Context) {
+class ModelDownloadManager internal constructor(
+    private val context: Context,
+    private val client: OkHttpClient = defaultClient(),
+    private val freeStorageMb: (File) -> Long = DeviceSpecInspector::freeStorageMb,
+    private val expectedBytesForTier: (GgufTier) -> Long = { it.expectedBytes },
+) {
+    constructor(context: Context) : this(context, defaultClient())
+
     private val _state = MutableStateFlow<DownloadState>(DownloadState.Idle)
     val state: StateFlow<DownloadState> = _state.asStateFlow()
-
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .build()
 
     @Volatile private var currentCall: Call? = null
 
@@ -54,7 +56,7 @@ class ModelDownloadManager(private val context: Context) {
 
     @Synchronized
     fun download(tier: GgufTier, requiredFreeMb: Long = tier.sizeMb + 250) {
-        val freeMb = DeviceSpecInspector.freeStorageMb(context.filesDir)
+        val freeMb = freeStorageMb(context.filesDir)
         if (freeMb < requiredFreeMb) {
             _state.value = DownloadState.Failed(
                 "Need ${requiredFreeMb} MB free for ${tier.label}; only ${freeMb} MB available.",
@@ -66,7 +68,8 @@ class ModelDownloadManager(private val context: Context) {
         // Each call owns its temp file, so late cancellation cannot delete a newer download.
         val temporary = File.createTempFile("${tier.fileName}.", ".tmp", modelDir)
         val target = File(modelDir, tier.fileName)
-        _state.value = DownloadState.Downloading(tier, 0L, tier.sizeMb * MB)
+        val tierBytes = expectedBytesForTier(tier)
+        _state.value = DownloadState.Downloading(tier, 0L, tierBytes)
 
         val request = Request.Builder().url(tier.url).header("Accept-Encoding", "identity").get().build()
         val call = client.newCall(request)
@@ -90,7 +93,7 @@ class ModelDownloadManager(private val context: Context) {
                         return
                     }
                     val declaredLength = body.contentLength()
-                    val expected = declaredLength.takeIf { length -> length > 0 } ?: tier.sizeMb * MB
+                    val expected = if (declaredLength > 0L) declaredLength else tierBytes
                     val buffer = ByteArray(128 * 1024)
                     var copied = 0L
                     try {
@@ -111,8 +114,8 @@ class ModelDownloadManager(private val context: Context) {
                             publish(call, DownloadState.Cancelled)
                             return
                         }
-                        DownloadIntegrity.requireLength(copied, declaredLength)
-                        DownloadIntegrity.validateGguf(temporary, declaredLength)
+                        DownloadIntegrity.requireLength(copied, expected)
+                        DownloadIntegrity.validateGguf(temporary, expected)
                         synchronized(this@ModelDownloadManager) {
                         if (currentCall !== call || call.isCanceled()) {
                             temporary.delete()
@@ -164,6 +167,9 @@ class ModelDownloadManager(private val context: Context) {
     }
 
     private companion object {
-        const val MB = 1024L * 1024L
+        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .build()
     }
 }

@@ -3,6 +3,9 @@ package com.sovereign.lexiforge.data.lexicon
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Locale
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
@@ -12,7 +15,77 @@ import kotlin.concurrent.write
  * Read-only gateway to pre-compiled lexicon.db; query latency depends on corpus/cache state.
  * Copies lexicon.db from assets (or external download path) into app filesDir on first run.
  */
-class LexiconRepository(private val context: Context) {
+class LexiconRepository internal constructor(
+    private val context: Context,
+    private val openReadOnly: (File) -> SQLiteDatabase,
+) {
+    constructor(context: Context) : this(
+        context = context,
+        openReadOnly = { file -> SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY) },
+    )
+
+    companion object {
+        const val EXPECTED_SCHEMA_VERSION = "2"
+        val REQUIRED_TABLES: Set<String> = setOf(
+            "db_meta",
+            "words",
+            "senses",
+            "phonetics",
+            "ontology_edges",
+            "etymology_nodes",
+            "etymology_edges",
+            "morphemes",
+            "word_morphemes",
+            "doublet_pairs",
+            "lexicon_fts",
+        )
+        private val STOPWORDS: Set<String> = setOf(
+            "a", "an", "and", "are", "as", "at", "be", "by", "for", "from",
+            "in", "into", "is", "it", "of", "on", "or", "that", "the", "to", "with",
+        )
+
+        fun validateOpenDatabase(database: SQLiteDatabase) {
+            database.rawQuery("PRAGMA quick_check", null).use { cursor ->
+                check(cursor.moveToFirst() && cursor.getString(0) == "ok" && !cursor.moveToNext()) {
+                    "Downloaded lexicon failed SQLite quick_check"
+                }
+            }
+            val presentTables = mutableSetOf<String>()
+            database.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table'", null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    cursor.getString(0)?.let { presentTables += it }
+                }
+            }
+            val missing = REQUIRED_TABLES - presentTables
+            check(missing.isEmpty()) {
+                "Downloaded lexicon is missing required tables: ${missing.sorted().joinToString(", ")}"
+            }
+            val schemaVersion = database.rawQuery(
+                "SELECT value FROM db_meta WHERE key = 'schema_version'",
+                null,
+            ).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+            check(schemaVersion == EXPECTED_SCHEMA_VERSION) {
+                "Downloaded lexicon has unsupported schema_version: ${schemaVersion ?: "missing"}"
+            }
+            val declaredWords = database.rawQuery(
+                "SELECT value FROM db_meta WHERE key = 'word_count'",
+                null,
+            ).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0)?.toLongOrNull() else null
+            }
+            check(declaredWords != null && declaredWords > 0L) {
+                "Downloaded lexicon has invalid db_meta.word_count: $declaredWords"
+            }
+            val actualWords = database.rawQuery("SELECT COUNT(*) FROM words", null).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getLong(0) else -1L
+            }
+            check(actualWords == declaredWords) {
+                "Downloaded lexicon word_count mismatch: db_meta=$declaredWords, actual=$actualWords"
+            }
+        }
+    }
 
     private var db: SQLiteDatabase? = null
     private val databaseLock = ReentrantReadWriteLock()
@@ -21,6 +94,72 @@ class LexiconRepository(private val context: Context) {
     fun invalidate() = databaseLock.write {
         runCatching { db?.close() }
         db = null
+    }
+
+    /** Validate a candidate SQLite database file without blocking active readers. */
+    fun validateDatabaseFile(candidate: File) {
+        require(candidate.exists() && candidate.length() > 0L) { "Candidate lexicon file is missing or empty" }
+        openReadOnly(candidate).use { database ->
+            validateOpenDatabase(database)
+        }
+    }
+
+    /**
+     * Atomically swaps a validated candidate lexicon into place under the repository write lock.
+     * Backs up any existing lexicon.db to lexicon.db.bak, runs a post-swap validation and 1-row
+     * smoke query, and rolls back automatically from .bak on any failure. Must be called off Main.
+     */
+    fun replaceDatabase(candidate: File): File = databaseLock.write {
+        require(candidate.exists() && candidate.length() > 0L) { "Candidate lexicon file is missing or empty" }
+        val dbFile = File(context.filesDir, "lexicon.db")
+        val backupFile = File(context.filesDir, "lexicon.db.bak")
+        runCatching { db?.close() }
+        db = null
+        backupFile.delete()
+        val hadExisting = dbFile.exists()
+        if (hadExisting) {
+            moveAtomically(dbFile, backupFile)
+        }
+        try {
+            moveAtomically(candidate, dbFile)
+            val opened = openReadOnly(dbFile)
+            try {
+                validateOpenDatabase(opened)
+                opened.rawQuery("SELECT id, lemma FROM words LIMIT 1", null).use { cursor ->
+                    check(cursor.moveToFirst() && !cursor.getString(1).isNullOrBlank()) {
+                        "Installed lexicon failed post-swap smoke query"
+                    }
+                }
+            } catch (error: Throwable) {
+                runCatching { opened.close() }
+                throw error
+            }
+            db = opened
+            backupFile.delete()
+            dbFile
+        } catch (error: Throwable) {
+            runCatching { db?.close() }
+            db = null
+            runCatching { dbFile.delete() }
+            if (hadExisting && backupFile.exists()) {
+                runCatching { moveAtomically(backupFile, dbFile) }
+                db = runCatching { openReadOnly(dbFile) }.getOrNull()
+            }
+            throw error
+        }
+    }
+
+    private fun moveAtomically(source: File, target: File) {
+        try {
+            Files.move(
+                source.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE,
+            )
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
     }
 
     fun isReady(): Boolean = databaseLock.read { ensureOpen() != null }
@@ -43,6 +182,10 @@ class LexiconRepository(private val context: Context) {
     private fun ensureOpen(): SQLiteDatabase? {
         if (db?.isOpen == true) return db
         val dbFile = File(context.filesDir, "lexicon.db")
+        val backupFile = File(context.filesDir, "lexicon.db.bak")
+        if (!dbFile.exists() && backupFile.exists()) {
+            runCatching { moveAtomically(backupFile, dbFile) }
+        }
         if (!dbFile.exists()) {
             // Copy to a temp file first so a failed copy is never mistaken for a valid DB.
             val tmp = File(context.filesDir, "lexicon.db.tmp")
@@ -57,7 +200,7 @@ class LexiconRepository(private val context: Context) {
             }
         }
         return runCatching {
-            SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY)
+            openReadOnly(dbFile)
         }.getOrNull().also { db = it }
     }
 
@@ -82,15 +225,48 @@ class LexiconRepository(private val context: Context) {
     fun reverseSearch(query: String, limit: Int = 15): List<Pair<Long, String>> {
         return databaseLock.read {
         val database = ensureOpen() ?: return emptyList()
-        // Parameter binding prevents SQL injection, but the value is still FTS5 query syntax.
-        // Quote every token so user/tool text cannot parse as operators or malformed expressions.
-        val ftsQuery = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-            .joinToString(" ") { token -> "\"${token.replace("\"", "\"\"")}\"" }
-        if (ftsQuery.isEmpty()) return emptyList()
+        // Parameter binding prevents SQL injection, while quoting every token prevents FTS5 operator injection.
+        val rawTokens = query.trim().lowercase(Locale.ROOT)
+            .split(Regex("[\\s,.;:!?()\\[\\]{}\"]+"))
+            .map { it.trim('\'', '-') }
+            .filter { it.isNotBlank() }
+        if (rawTokens.isEmpty()) return emptyList()
+        val tokens = rawTokens.filter { it !in STOPWORDS }.ifEmpty { rawTokens }
+        val groups = tokens.map { token ->
+            val synonyms = mutableListOf<String>()
+            runCatching {
+                database.rawQuery(
+                    """SELECT DISTINCT w2.lemma_lower
+                       FROM words w1
+                       JOIN ontology_edges o ON o.src_word_id = w1.id AND o.rel_type = 'SYN'
+                       JOIN words w2 ON w2.id = o.dst_word_id
+                       WHERE w1.lemma_lower = ? AND o.source != 'oewn'
+                         AND w2.lemma_lower GLOB '[a-z]*' AND w2.lemma_lower NOT GLOB '*[^a-z-]*'
+                       ORDER BY w2.freq_rank ASC
+                       LIMIT 8""",
+                    arrayOf(token),
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val syn = c.getString(0)
+                        if (!syn.isNullOrBlank() && syn != token) synonyms += syn
+                    }
+                }
+            }
+            val terms = (listOf(token) + synonyms).map { term -> "\"${term.replace("\"", "\"\"")}\"" }
+            if (terms.size == 1) terms[0] else "(${terms.joinToString(" OR ")})"
+        }
+        val ftsQuery = groups.joinToString(" AND ")
         val results = mutableListOf<Pair<Long, String>>()
         runCatching {
+            // bm25(lexicon_fts) is FTS5's ORDER BY rank function (explicitly invoked when joining words),
+            // combined with freq_rank to demote unattested homonym collisions.
             database.rawQuery(
-                "SELECT word_id, lemma FROM lexicon_fts WHERE lexicon_fts MATCH ? LIMIT ?",
+                """SELECT f.word_id, f.lemma
+                   FROM lexicon_fts f
+                   JOIN words w ON w.id = f.word_id
+                   WHERE lexicon_fts MATCH ?
+                   ORDER BY (bm25(lexicon_fts) + (w.freq_rank / 10000.0)) ASC, w.freq_rank ASC
+                   LIMIT ?""",
                 arrayOf(ftsQuery, limit.toString()),
             ).use { c ->
                 while (c.moveToNext()) results += c.getLong(0) to c.getString(1)

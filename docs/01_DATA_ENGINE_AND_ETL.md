@@ -1,10 +1,10 @@
 # 01 — Data Engine & Offline ETL Reference
 
-## Verified Full Database Metrics (`etl/lexicon.db`)
+## Full Database Metrics (`etl/lexicon.db` — Local Build)
 
-Built via `python etl/fetch_and_build_full.py` from Kaikki English Wiktionary (`534 MB` `.jsonl.gz`), CMU Pronouncing Dictionary (`cmudict.dict`), Open English WordNet (`oewn:2024`), and `wordfreq`:
+Built locally via `python etl/fetch_and_build_full.py` from Kaikki English Wiktionary (`534 MB` `.jsonl.gz`), CMU Pronouncing Dictionary (`cmudict.dict`), Open English WordNet (`oewn:2024`), and `wordfreq`. The full desktop `etl/lexicon.db` and `etl/lexicon.db.gz` are gitignored local build outputs (not committed or attached to GitHub Releases); see [desktop query evidence](benchmarks/lexicon_queries.md) for the recorded local snapshot:
 
-| Table / Asset | Verified Count | Purpose |
+| Table / Asset | Local Build Count | Purpose |
 | :--- | ---: | :--- |
 | `words` | **933,629** | Core lemmas, POS, IPA, syllable text/count, stress pattern, frequency rank, first era |
 | `senses` | **1,219,495** | Ordered definitions, register tags (`archaic`, `poetic`, `slang`), usage examples |
@@ -14,17 +14,16 @@ Built via `python etl/fetch_and_build_full.py` from Kaikki English Wiktionary (`
 | `etymology_edges` | **145,061** | Directed `child_id -> parent_id` edges (`inh`, `bor`, `der`, `cog`, `calque`) |
 | `morphemes` | **91,891** | Prefix, root, and suffix Lego blocks (`word_morphemes` join table) |
 | `doublet_pairs` | **19,033** | Etymological doublets sharing one ancient root (e.g., *fragile* ↔ *frail*, *guard* ↔ *ward*) |
-| `pie_roots` | **0** | The full build has no populated PIE atlas; the seed has curated PIE lineages |
-| `lexicon_fts` | **933,629** | FTS5 virtual table (`porter unicode61`) for reverse-dictionary definition search |
+| `pie_roots` | **0** *(2026-11-30 build)* | The English Kaikki dump contains no top-level `ine-pro` entries; `finalize_db()` now backfills `pie_roots` from glossed `ine-pro` `etymology_nodes` on rebuilds. The seed has 11 curated PIE lineages. |
+| `lexicon_fts` | **933,629** | FTS5 virtual table (`porter unicode61`) for BM25 + frequency-ranked reverse-dictionary search |
 | `word_morphemes` | **559,621** | Word-to-morpheme links |
 | `db_meta` | **3** | Build timestamp, schema version, word count |
 
-- **Uncompressed Size:** `763.4 MB` (`763,396,096` bytes)
-- **Gzipped Size:** `315.6 MB` (`etl/lexicon.db.gz`)
-- **Query Evidence:** [Real desktop SQLite output](benchmarks/lexicon_queries.md), including cold/warm caveats. Rhyme searches can take tens/hundreds of milliseconds or more; this does not establish Android/FastPathRouter latency.
+- **Uncompressed Local Full DB:** `763.4 MB` (`763,396,096` bytes, gitignored; gzipped local copy is ~`315.6 MB` in `etl/lexicon.db.gz`, not published as a release artifact).
+- **Query Evidence:** [Real desktop SQLite output](benchmarks/lexicon_queries.md) (one sequential pass, uncontrolled OS/cache state). Rhyme searches can take tens/hundreds of milliseconds or more; this does not establish Android/FastPathRouter latency.
 - **Schema:** 12 relations (11 tables + 1 FTS5 virtual table), excluding SQLite/FTS implementation shadow tables.
 - **Bundled Seed DB:** `android/app/src/main/assets/lexicon.db` (68 words / `196 KB`, including `vigilant`, built by `etl/build_seed_db.py`).
-- **Release Download:** Settings installs `lexicon_slim.db.gz` (175,679 words, 343.7 MB expanded / 142.3 MB gzip). The full desktop build remains separately reproducible.
+- **Published Release Download:** Settings installs `lexicon_slim.db.gz` from `v0.1.0-alpha` (175,679 words, `343,715,840` bytes expanded / `142,288,059` bytes gzip, SHA-256 pinned in `LexiconDownloadManager`). The full desktop build remains separately reproducible locally.
 - **Ingestion limits:** Lemmas longer than 45 characters are skipped and senses are capped at eight per word. Etymology edges are only explicit parsed links; disconnected word/ancestor nodes explain why node counts exceed edges.
 
 ## Pre-Computed Phonetic Keys

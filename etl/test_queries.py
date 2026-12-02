@@ -1,9 +1,59 @@
 #!/usr/bin/env python3
 """Print measured lookup, rhyme, FTS5 and recursive etymology timings; no latency bound is assumed."""
 import argparse
+import re
 import sqlite3
 import time
 from pathlib import Path
+
+STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from",
+    "in", "into", "is", "it", "of", "on", "or", "that", "the", "to", "with",
+}
+
+
+def reverse_search(conn: sqlite3.Connection, query: str, limit: int = 10) -> list[tuple[int, str]]:
+    """BM25 + Zipf-ranked FTS5 reverse search with Wiktionary/seed synonym expansion."""
+    raw_tokens = [
+        tok.strip("'-")
+        for tok in re.split(r'[\s,.;:!?()\[\]{}"]+', query.strip().lower())
+        if tok.strip("'-")
+    ]
+    if not raw_tokens:
+        return []
+    tokens = [tok for tok in raw_tokens if tok not in STOPWORDS] or raw_tokens
+    groups = []
+    for tok in tokens:
+        syns = [
+            row[0]
+            for row in conn.execute(
+                """SELECT DISTINCT w2.lemma_lower
+                   FROM words w1
+                   JOIN ontology_edges o ON o.src_word_id = w1.id AND o.rel_type = 'SYN'
+                   JOIN words w2 ON w2.id = o.dst_word_id
+                   WHERE w1.lemma_lower = ? AND o.source != 'oewn'
+                     AND w2.lemma_lower GLOB '[a-z]*' AND w2.lemma_lower NOT GLOB '*[^a-z-]*'
+                   ORDER BY w2.freq_rank ASC
+                   LIMIT 8""",
+                (tok,),
+            ).fetchall()
+            if row[0] and row[0] != tok
+        ]
+        terms = [tok] + syns
+        quoted = ['"' + term.replace('"', '""') + '"' for term in terms]
+        groups.append(quoted[0] if len(quoted) == 1 else "(" + " OR ".join(quoted) + ")")
+    fts_expr = " AND ".join(groups)
+    # bm25(lexicon_fts) is FTS5's ORDER BY rank function (explicitly invoked when joining words),
+    # weighted with freq_rank to demote unattested homonym collisions.
+    return conn.execute(
+        """SELECT f.word_id, f.lemma
+           FROM lexicon_fts f
+           JOIN words w ON w.id = f.word_id
+           WHERE lexicon_fts MATCH ?
+           ORDER BY (bm25(lexicon_fts) + (w.freq_rank / 10000.0)) ASC, w.freq_rank ASC
+           LIMIT ?""",
+        (fts_expr, limit),
+    ).fetchall()
 
 
 def bench(label: str, fn):
@@ -70,9 +120,7 @@ def main():
             (wid,),
         ).fetchall())
 
-    bench("FTS5 reverse search ('smell of rain')", lambda: cur.execute(
-        "SELECT word_id, lemma FROM lexicon_fts WHERE lexicon_fts MATCH 'smell rain' LIMIT 10"
-    ).fetchall())
+    bench("FTS5 reverse search ('smell of rain')", lambda: reverse_search(conn, "smell of rain", limit=10))
     conn.close()
 
 

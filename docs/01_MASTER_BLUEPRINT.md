@@ -33,7 +33,7 @@
 | **WO-001** | ETL Pipeline & `lexicon.db` v1 | Run `build_lexicon.py` on Kaikki + CMUdict + OEWN; pass `test_queries.py` (<10ms rhymes & PIE CTE). |
 | **WO-002** | Android Core & `LexiconRepository` | Copy/unpack `lexicon.db` on first launch; verify FTS5 prefix search + Word Dossier loading on device. |
 | **WO-003** | Word Dossier UI + Sound-It-Out | Hero card, pulsing syllable pills, Meanings/Rhymes/Ontology/Roots tabs, syllable & stress filters. |
-| **WO-004** | Voice Fast-Path & AudioFocus | Push-to-talk Voice Orb, <15ms offline fast-path commands, TTS ducking over background beats. |
+| **WO-004** | Voice Fast-Path & AudioFocus | Push-to-talk Voice Orb, deterministic offline fast-path commands *(earlier latency target superseded)*, TTS ducking over background beats. |
 | **WO-005** | Etymology Root Map Canvas | Pan/zoom Compose Canvas, historical era rings, tap-to-bloom modern cousin words, long-press pin. |
 | **WO-006** | Poem/Song Mind Map & `studio.db` | Room persistence, radial quick-spawn wheel, Bezier edges, slide-up Lyric Scratchpad with rhyme highlighting. |
 | **WO-007** | AI Tool-Calling Orchestrator | Wire `LexiconToolRegistry` (8 tools) + OpenAI-compatible client (LAN Ollama / Cloud Boost test). |

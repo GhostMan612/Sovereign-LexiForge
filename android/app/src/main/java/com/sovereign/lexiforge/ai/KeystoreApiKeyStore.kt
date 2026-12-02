@@ -11,6 +11,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 interface ApiKeyStore {
+    fun hasStoredKey(): Boolean = false
     fun read(): String
     fun write(value: String)
 }
@@ -18,6 +19,9 @@ interface ApiKeyStore {
 /** Only ciphertext/IV are stored in preferences; the AES key never leaves Android Keystore. */
 class KeystoreApiKeyStore(context: Context) : ApiKeyStore {
     private val prefs = context.getSharedPreferences("lexiforge_secrets", Context.MODE_PRIVATE)
+
+    @Synchronized
+    override fun hasStoredKey(): Boolean = !prefs.getString("api_key_ciphertext", null).isNullOrBlank()
 
     private fun key(create: Boolean): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

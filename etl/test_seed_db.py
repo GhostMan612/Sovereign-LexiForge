@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from build_seed_db import SEED_WORDS, build
+from test_queries import reverse_search
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 
@@ -124,8 +125,23 @@ def test_downward_root_cousins(db):
     assert {row[0] for row in cousins} == {"cordial", "heart"}
 
 
+def test_seed_syllable_text_matches_syllable_count(db):
+    rows = db.execute("SELECT lemma, syllable_text, syllable_count FROM words").fetchall()
+    for lemma, syl_text, syl_count in rows:
+        assert syl_text, f"{lemma} missing syllable_text"
+        assert syl_count == syl_text.count("·") + 1, f"{lemma}: {syl_text!r} vs syllable_count={syl_count}"
+
+
 def test_fts_reverse_search(db):
     hits = db.execute(
-        "SELECT lemma FROM lexicon_fts WHERE lexicon_fts MATCH 'earth' LIMIT 5"
+        "SELECT lemma FROM lexicon_fts WHERE lexicon_fts MATCH 'earth' ORDER BY rank LIMIT 5"
     ).fetchall()
     assert any(row[0] == "earth" for row in hits)
+
+    ranked_raw = db.execute(
+        "SELECT lemma FROM lexicon_fts WHERE lexicon_fts MATCH 'smell rain' ORDER BY rank LIMIT 5"
+    ).fetchall()
+    assert ranked_raw and ranked_raw[0][0] == "petrichor"
+
+    assert reverse_search(db, "smell rain")[0][1] == "petrichor"
+    assert reverse_search(db, "smell of rain")[0][1] == "petrichor"

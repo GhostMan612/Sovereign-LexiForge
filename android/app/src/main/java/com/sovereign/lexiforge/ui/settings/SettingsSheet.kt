@@ -89,6 +89,10 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
     fun updateConfig(next: com.sovereign.lexiforge.ai.AiConfig) {
         runCatching {
             val applied = next.copy(baseUrl = draftBaseUrl.trim(), model = draftModel.trim(), apiKey = draftApiKey.trim())
+            if (!com.sovereign.lexiforge.ai.AiSettings.shouldApplyAiConfig(config, applied)) {
+                settingsError = app.settings.apiKeyError
+                return
+            }
             if (applied.engineMode == AiEngineMode.CLOUD_AI) {
                 require(android.net.Uri.parse(applied.baseUrl).let { it.scheme == "https" && !it.host.isNullOrBlank() }) {
                     "Cloud Base URL must use HTTPS."
@@ -97,6 +101,9 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
             app.settings.save(applied)
             app.configureAi(applied)
             config = applied
+            draftBaseUrl = applied.baseUrl
+            draftModel = applied.model
+            draftApiKey = applied.apiKey
             settingsError = app.settings.apiKeyError
         }.onFailure { settingsError = it.message ?: "Could not apply settings" }
     }
@@ -127,7 +134,6 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
                                 }
                                 downloading = false
                                 result.onSuccess {
-                                    app.lexiconRepo.invalidate()
                                     refreshMeta()
                                 }.onFailure { error ->
                                     downloadError = error.message ?: "download failed"
@@ -274,7 +280,13 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Text("UI Sound Effects", modifier = Modifier.weight(1f))
-                        Switch(checked = sfxOn, onCheckedChange = { app.soundscape.setSfxEnabled(it) })
+                        Switch(
+                            checked = sfxOn,
+                            onCheckedChange = { enabled ->
+                                app.soundscape.setSfxEnabled(enabled)
+                                app.settings.saveSfxEnabled(enabled)
+                            },
+                        )
                     }
                     Spacer(Modifier.height(8.dp))
                     Text("Sound-It-Out speed: ${"%.2f".format(config.soundItOutRate)}x")

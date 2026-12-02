@@ -7,8 +7,11 @@ import com.sovereign.lexiforge.LexiForgeApp
 import com.sovereign.lexiforge.voice.VoiceInputEngine
 import kotlinx.coroutines.flow.SharedFlow
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,8 +27,9 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
     private val app = application as LexiForgeApp
     private val voiceInput: VoiceInputEngine = app.voiceInput
     private val voiceOutput: VoiceOutputEngine = app.voiceOutput
-    // Reads the app's current orchestrator so live Boost Mode changes take effect immediately.
+    // Reads the app's current orchestrator so live AI engine changes take effect immediately.
     private val orchestrator: AiOrchestrator get() = app.orchestrator
+    internal var ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 
     private val _uiState = MutableStateFlow(VoiceUiState())
     val uiState: StateFlow<VoiceUiState> = _uiState.asStateFlow()
@@ -33,6 +37,7 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
     /** Navigation requested by the LLM's open_word tool (Dossier or Root Map). */
     val navigationEvents: SharedFlow<NavigationEvent> = app.navigationEvents
     private var awaitingSpeechCompletion = false
+    private var utteranceJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -63,6 +68,8 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun startListening() {
+        utteranceJob?.cancel()
+        utteranceJob = null
         awaitingSpeechCompletion = false
         voiceOutput.stop() // Barge-in: stop any in-flight TTS before listening.
         app.soundscape.playVoiceWake()
@@ -92,6 +99,16 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(isListening = false) }
     }
 
+    /** Stops STT, TTS, and any in-flight utterance turn (called on Activity pause or VM clear). */
+    fun stopAll() {
+        utteranceJob?.cancel()
+        utteranceJob = null
+        awaitingSpeechCompletion = false
+        voiceInput.stopListening()
+        voiceOutput.stop()
+        _uiState.update { it.copy(isListening = false, isGenerating = false) }
+    }
+
     /** Debug/QA hook: routes a typed utterance through the same fast-path/AI turn as speech. */
     fun submitText(text: String) {
         if (text.isBlank()) return
@@ -109,16 +126,21 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun handleUtterance(text: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+        utteranceJob?.cancel()
+        utteranceJob = viewModelScope.launch(ioDispatcher) {
             val turn = try {
+                ensureActive()
                 orchestrator.handleUserUtterance(text)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                ensureActive()
                 _uiState.update { it.copy(reply = "", isGenerating = false, error = error.orUnknown()) }
                 return@launch
             }
+            ensureActive()
             withContext(Dispatchers.Main) {
+                ensureActive()
                 _uiState.update { state ->
                     state.copy(
                         reply = turn.spokenReply,
@@ -137,8 +159,7 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
-        voiceInput.stopListening()
-        voiceOutput.stop()
+        stopAll()
         super.onCleared()
     }
 }

@@ -22,6 +22,12 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
+enum class QuickSpawnAction(val label: String, val branchType: String) {
+    RHYMES("+ Rhymes", "rhymes"),
+    SYNONYMS("+ Synonyms", "synonyms"),
+    ROOT_COUSINS("+ Root Cousins", "root cousins"),
+}
+
 /** Activity-scoped owner of the studio map, node positions and the lyric scratchpad. */
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as LexiForgeApp
@@ -107,8 +113,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteNode(nodeId: Long) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                dao.deleteEdgesForNode(nodeId)
-                dao.deleteNode(nodeId)
+                dao.deleteNodeWithEdges(nodeId)
             }.onFailure { _uiState.update { state -> state.copy(error = "Could not delete node: ${it.message}") } }
         }
     }
@@ -117,27 +122,26 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun dismissQuickSpawn() = _uiState.update { it.copy(quickSpawnTarget = null) }
 
     /** Grounded radial quick-spawn: all added words come from lexicon.db. */
-    fun quickSpawn(kind: String) {
+    fun quickSpawn(action: QuickSpawnAction) {
         val target = _uiState.value.quickSpawnTarget
         val source = (target?.label ?: _uiState.value.nodes.lastOrNull()?.label ?: "melancholy").lowercase(Locale.ROOT)
         _uiState.update { it.copy(quickSpawnTarget = null) }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                val words = when (kind) {
-                    "+ Rhymes" -> lexicon.findRhymes(source, limit = 6).map { it.lemma }
-                    "+ Synonyms" -> lexicon.lookupDossier(source)?.let { dossier ->
+                val words = when (action) {
+                    QuickSpawnAction.RHYMES -> lexicon.findRhymes(source, limit = 6).map { it.lemma }
+                    QuickSpawnAction.SYNONYMS -> lexicon.lookupDossier(source)?.let { dossier ->
                         lexicon.getOntology(dossier.id, "SYN").map { it.lemma }
                     } ?: emptyList()
-                    "+ Root Cousins" -> lexicon.lookupDossier(source)?.let { dossier ->
+                    QuickSpawnAction.ROOT_COUSINS -> lexicon.lookupDossier(source)?.let { dossier ->
                         lexicon.traceEtymology(dossier.id)
                             .flatMap { lexicon.findRootCousins(it.id) }
                             .map { it.lemma }
                             .distinct()
                     } ?: emptyList()
-                    else -> emptyList()
                 }
                 words.distinct().filter { it.lowercase(Locale.ROOT) != source }.take(6).forEach {
-                    pinInternal(it.lowercase(Locale.ROOT), kind.trimStart('+', ' ').lowercase(Locale.ROOT))
+                    pinInternal(it.lowercase(Locale.ROOT), action.branchType)
                 }
             }.onFailure { _uiState.update { state -> state.copy(error = "Quick-spawn failed: ${it.message}") } }
         }
