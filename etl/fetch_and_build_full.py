@@ -99,6 +99,17 @@ def report() -> None:
             print(f"  {table:18s} ERROR: {error}")
     for key, value in conn.execute("SELECT key, value FROM db_meta"):
         print(f"  meta.{key:14s} {value}")
+    try:
+        from build_lexicon import syllable_coverage
+
+        cov = syllable_coverage(conn)
+        print(
+            f"  syllable_text: {cov['with_text_and_phonetics']:,}/{cov['with_phonetics']:,} "
+            f"of words with phonetics ({cov['pct_of_phonetic']:.1f}%; "
+            f"inconsistent part counts: {cov['inconsistent_part_counts']:,})"
+        )
+    except ImportError:
+        pass
     conn.close()
 
     for word in PROBE_WORDS:

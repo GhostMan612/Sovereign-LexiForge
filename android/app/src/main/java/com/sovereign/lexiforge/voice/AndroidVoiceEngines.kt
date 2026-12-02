@@ -11,6 +11,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
@@ -176,20 +177,29 @@ class AndroidVoiceOutputEngine(
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, speechParams(), "normal")
     }
 
-    override fun soundItOut(syllables: List<String>) = enqueue {
-        if (syllables.isEmpty()) return@enqueue
-        if (!requestFocus()) {
-            _isSpeaking.value = false
-            return@enqueue
+    override fun soundItOut(syllables: List<String>) {
+        if (syllables.isEmpty()) {
+            // Was a silent no-op inside enqueue: the dossier had no
+            // syllable_text, so the button appeared to do nothing. Callers
+            // now fall back to the whole word; an empty list here is a bug,
+            // not a quiet success. Logged at call time, not when TTS drains.
+            Log.w("LexiForgeVoice", "soundItOut called with an empty syllable list; nothing to speak")
+            return
         }
-        tts.setSpeechRate(soundItOutRate)
-        val params = speechParams()
-        syllables.forEachIndexed { index, syllable ->
-            val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            tts.speak(syllable, mode, params, "syl_$index")
-            tts.playSilentUtterance(180L, TextToSpeech.QUEUE_ADD, "pause_$index")
+        enqueue {
+            if (!requestFocus()) {
+                _isSpeaking.value = false
+                return@enqueue
+            }
+            tts.setSpeechRate(soundItOutRate)
+            val params = speechParams()
+            syllables.forEachIndexed { index, syllable ->
+                val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                tts.speak(syllable, mode, params, "syl_$index")
+                tts.playSilentUtterance(180L, TextToSpeech.QUEUE_ADD, "pause_$index")
+            }
+            tts.playSilentUtterance(50L, TextToSpeech.QUEUE_ADD, "end_seq")
         }
-        tts.playSilentUtterance(50L, TextToSpeech.QUEUE_ADD, "end_seq")
     }
 
     override fun speakCadence(lines: String) = enqueue {

@@ -3,6 +3,8 @@ package com.sovereign.lexiforge.ui.dossier
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -48,6 +50,7 @@ import com.sovereign.lexiforge.voice.VoiceOutputEngine
 private val RELATIONS = listOf("SYN", "ANT", "HYPER", "HYPO", "MERO")
 private val EXPLORE_SEEDS = listOf("melancholy", "petrichor", "cordial", "fragile", "hollow", "nostalgia")
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WordDossierScreen(
     vm: DossierViewModel,
@@ -61,10 +64,15 @@ fun WordDossierScreen(
     LaunchedEffect(state.dossier?.lemma) {
         if (state.dossier != null) soundscape.playWordOpen()
     }
-    val syllables = state.dossier?.syllableText
-        ?.split("·")
-        ?.filter { it.isNotBlank() }
-        ?: emptyList()
+    // Syllable pills come from hyphenation in lexicon.db. When a word has no
+    // syllable data, fall back to the whole word so Sound It Out still speaks
+    // it once instead of silently doing nothing.
+    val syllables = state.dossier?.let { dossier ->
+        dossier.syllableText?.split("·")?.filter { it.isNotBlank() }
+            ?.ifEmpty { listOf(dossier.lemma) }
+            ?: listOf(dossier.lemma)
+    } ?: emptyList()
+    val syllablesAreFallback = state.dossier?.syllableText.isNullOrBlank()
 
     Column(
         Modifier
@@ -135,17 +143,32 @@ fun WordDossierScreen(
                     dossier.firstEra?.let { Text("First attested: $it", color = InkMuted, fontSize = 13.sp) }
 
                     Spacer(Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Button(
                             onClick = { voiceOutput.speakNormal(dossier.lemma) },
                             colors = ButtonDefaults.buttonColors(containerColor = LivingGold, contentColor = ObsidianBg),
-                        ) { Text("Pronounce") }
-                        OutlinedButton(onClick = { voiceOutput.soundItOut(syllables) }) {
-                            Text("Sound It Out", color = RhymeCyan)
+                        ) { Text("Pronounce", maxLines = 1, softWrap = false) }
+                        OutlinedButton(
+                            onClick = { voiceOutput.soundItOut(syllables) },
+                            enabled = syllables.isNotEmpty(),
+                        ) {
+                            Text("Sound It Out", color = RhymeCyan, maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(onClick = { onOpenRootMap(dossier.lemma) }) {
-                            Text("Root Map", color = LivingGold)
+                            Text("Root Map", color = LivingGold, maxLines = 1, softWrap = false)
                         }
+                    }
+                    if (syllablesAreFallback) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "No syllable data in this lexicon — sounding out the whole word.",
+                            color = InkMuted,
+                            fontSize = 12.sp,
+                        )
                     }
                 }
             }

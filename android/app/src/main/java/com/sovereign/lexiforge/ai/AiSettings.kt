@@ -8,6 +8,8 @@ data class AiConfig(
     val model: String = "gpt-4o-mini",
     val apiKey: String = "",
     val soundItOutRate: Float = 0.58f,
+    /** .gguf filename the user picked in Settings; null means "largest installed tier that fits RAM". */
+    val selectedGgufFile: String? = null,
 )
 
 /** SharedPreferences-backed runtime configuration for the AI engine and TTS rate. */
@@ -55,6 +57,7 @@ class AiSettings(context: Context, private val apiKeys: ApiKeyStore = KeystoreAp
             model = prefs.getString(KEY_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL,
             apiKey = loadApiKey(),
             soundItOutRate = prefs.getFloat(KEY_RATE, DEFAULT_RATE),
+            selectedGgufFile = prefs.getString(KEY_SELECTED_GGUF, null),
         )
     }
 
@@ -67,9 +70,18 @@ class AiSettings(context: Context, private val apiKeys: ApiKeyStore = KeystoreAp
             .putString(KEY_BASE_URL, config.baseUrl)
             .putString(KEY_MODEL, config.model)
             .putFloat(KEY_RATE, config.soundItOutRate)
+        if (config.selectedGgufFile == null) edit.remove(KEY_SELECTED_GGUF)
+        else edit.putString(KEY_SELECTED_GGUF, config.selectedGgufFile)
         if (!preserveUnavailableKey) edit.remove(KEY_API_KEY)
         check(edit.commit()) { "Could not save settings" }
         if (!preserveUnavailableKey) apiKeyError = null
+    }
+
+    /** Model-only save: must not rewrite cloud secrets or rebuild the AI provider. */
+    fun saveSelectedGgufFile(fileName: String?) {
+        val edit = prefs.edit()
+        if (fileName == null) edit.remove(KEY_SELECTED_GGUF) else edit.putString(KEY_SELECTED_GGUF, fileName)
+        edit.apply()
     }
 
     /** Rate-only saves must not rewrite cloud secrets or rebuild the AI provider. */
@@ -91,6 +103,7 @@ class AiSettings(context: Context, private val apiKeys: ApiKeyStore = KeystoreAp
         private const val KEY_API_KEY = "boost_api_key"
         private const val KEY_RATE = "sound_it_out_rate"
         private const val KEY_SFX_ENABLED = "sfx_enabled"
+        private const val KEY_SELECTED_GGUF = "selected_gguf_file"
         private const val DEFAULT_BASE_URL = "https://api.openai.com/v1"
         private const val DEFAULT_MODEL = "gpt-4o-mini"
         private const val DEFAULT_RATE = 0.58f
@@ -99,6 +112,7 @@ class AiSettings(context: Context, private val apiKeys: ApiKeyStore = KeystoreAp
             current.engineMode != candidate.engineMode ||
                 current.baseUrl != candidate.baseUrl ||
                 current.model != candidate.model ||
-                current.apiKey != candidate.apiKey
+                current.apiKey != candidate.apiKey ||
+                current.selectedGgufFile != candidate.selectedGgufFile
     }
 }

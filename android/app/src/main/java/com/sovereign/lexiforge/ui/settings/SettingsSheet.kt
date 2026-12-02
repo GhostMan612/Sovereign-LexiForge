@@ -72,7 +72,11 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
     val sfxOn by app.soundscape.sfxEnabled.collectAsState()
     val downloadState by app.modelDownloadManager.state.collectAsState()
     val spec = remember { app.deviceSpec }
-    var selectedTier by remember { mutableStateOf(spec.tier) }
+    var selectedTier by remember {
+        mutableStateOf(
+            config.selectedGgufFile?.let { GgufTier.fromFileName(it) } ?: spec.tier,
+        )
+    }
 
     fun refreshMeta() {
         scope.launch {
@@ -84,11 +88,27 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
     LaunchedEffect(Unit, downloadState) {
         ggufModels.clear()
         ggufModels.addAll(LocalGgufLlmProvider(app).modelInfo())
+        // A finished download becomes the selected model so the next turn uses it.
+        val done = downloadState as? DownloadState.Done
+        if (done != null) {
+            app.settings.saveSelectedGgufFile(done.file.name)
+            config = config.copy(selectedGgufFile = done.file.name)
+            selectedTier = GgufTier.fromFileName(done.file.name) ?: selectedTier
+            app.configureAi(app.settings.load())
+        }
     }
 
     fun updateConfig(next: com.sovereign.lexiforge.ai.AiConfig) {
         runCatching {
-            val applied = next.copy(baseUrl = draftBaseUrl.trim(), model = draftModel.trim(), apiKey = draftApiKey.trim())
+            val applied = next.copy(
+                baseUrl = draftBaseUrl.trim(),
+                model = draftModel.trim(),
+                apiKey = draftApiKey.trim(),
+                // The tier chips / download completion write the selection
+                // straight to settings; always take the freshest value here
+                // so an Apply never clobbers it with a stale copy.
+                selectedGgufFile = app.settings.load().selectedGgufFile,
+            )
             if (!com.sovereign.lexiforge.ai.AiSettings.shouldApplyAiConfig(config, applied)) {
                 settingsError = app.settings.apiKeyError
                 return
@@ -228,7 +248,11 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
                         GgufTier.entries.forEach { tier ->
                             FilterChip(
                                 selected = selectedTier == tier,
-                                onClick = { selectedTier = tier },
+                                onClick = {
+                                    selectedTier = tier
+                                    app.settings.saveSelectedGgufFile(tier.fileName)
+                                    config = config.copy(selectedGgufFile = tier.fileName)
+                                },
                                 label = { Text(tier.label) },
                             )
                         }
@@ -263,10 +287,19 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
                         Text("Installed models:", color = InkMuted)
                         ggufModels.forEach { (name, bytes) ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("${name} (${bytes / 1_048_576} MB)", modifier = Modifier.weight(1f))
+                                Text(
+                                    "${name} (${bytes / 1_048_576} MB)" +
+                                        if (name == config.selectedGgufFile) " · selected" else "",
+                                    modifier = Modifier.weight(1f),
+                                )
                                 TextButton(onClick = {
                                     app.modelDownloadManager.delete(name)
                                     ggufModels.removeAll { it.first == name }
+                                    if (name == config.selectedGgufFile) {
+                                        app.settings.saveSelectedGgufFile(null)
+                                        config = config.copy(selectedGgufFile = null)
+                                        app.configureAi(app.settings.load())
+                                    }
                                 }) { Text("Delete") }
                             }
                         }

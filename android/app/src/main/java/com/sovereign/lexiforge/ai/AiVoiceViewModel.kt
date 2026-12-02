@@ -34,6 +34,13 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
     private val _uiState = MutableStateFlow(VoiceUiState())
     val uiState: StateFlow<VoiceUiState> = _uiState.asStateFlow()
 
+    /** Lemma open on screen (the Dossier word), used to resolve "this word" / "it". */
+    private var activeWord: String? = null
+
+    fun setActiveWord(word: String?) {
+        activeWord = word?.trim()?.takeIf { it.isNotBlank() }
+    }
+
     /** Navigation requested by the LLM's open_word tool (Dossier or Root Map). */
     val navigationEvents: SharedFlow<NavigationEvent> = app.navigationEvents
     private var awaitingSpeechCompletion = false
@@ -110,13 +117,13 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /** Debug/QA hook: routes a typed utterance through the same fast-path/AI turn as speech. */
-    fun submitText(text: String) {
+    fun submitText(text: String, activeWord: String? = this.activeWord) {
         if (text.isBlank()) return
         awaitingSpeechCompletion = false
         voiceOutput.stop()
         app.soundscape.playVoiceWake()
         _uiState.update { it.copy(transcript = text, reply = "", error = null, requiresModelSetup = false) }
-        handleUtterance(text)
+        handleUtterance(text, activeWord)
     }
 
     fun onPermissionDenied() {
@@ -125,12 +132,12 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun handleUtterance(text: String) {
+    private fun handleUtterance(text: String, activeWord: String? = this.activeWord) {
         utteranceJob?.cancel()
         utteranceJob = viewModelScope.launch(ioDispatcher) {
             val turn = try {
                 ensureActive()
-                orchestrator.handleUserUtterance(text)
+                orchestrator.handleUserUtterance(text, activeWord)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {

@@ -3,6 +3,13 @@
 Generates ChatML JSONL training pairs from lexicon.db to QLoRA fine-tune a
 1.5B-3B on-board Sovereign LexiForge specialist model (tool-calling + grounded
 2-sentence spoken etymology storytelling + rhyme selection).
+
+Tool contents mirror the exact runtime strings returned by
+LexiconToolRegistry.kt (plain compact strings, not JSON): trace_etymology
+returns "<chain> | summary: <summary>", find_rhymes returns a comma-joined
+list, pin_to_mindmap returns "pinned:<word>". The earlier dataset taught
+trace_etymology returning {"word","summary"} JSON, which the runtime never
+returns -- the model could not ground its reply in the tool result.
 """
 import argparse
 import json
@@ -15,6 +22,179 @@ SYSTEM_PROMPT = (
     "Always call tools against lexicon.db for definitions, rhymes, ontology, and etymology. "
     "Never invent roots or rhymes. Keep spoken replies to 1-3 vivid, natural sentences."
 )
+
+# Etymology summary budget in the runtime tool results: 260 chars on LITE
+# (the default deployed tier), 500 on BALANCED/PRO. The dataset uses the
+# LITE budget so the trained shape fits the most constrained device.
+ETYMOLOGY_BUDGET_CHARS = 260
+DEFINITION_BUDGET_CHARS = 160
+
+ETYMOLOGY_PROMPTS = [
+    "Where does the word '{lemma}' come from?",
+    "What's the root of '{lemma}'?",
+    "What is the etymology of '{lemma}'?",
+    "Where does '{lemma}' come from?",
+    "What's the origin of '{lemma}'?",
+]
+
+RHYME_PROMPTS = [
+    "Give me strong rhymes for '{lemma}' and pin the top one.",
+    "What rhymes would go with '{lemma}'? Pin the best one.",
+    "Find rhymes for '{lemma}' and pin the top one to my mind map.",
+]
+
+RHYME_PROMPTS_NO_PIN = [
+    "What rhymes would go with '{lemma}'?",
+    "Give me rhymes for '{lemma}'.",
+    "What words rhyme with '{lemma}'?",
+    "Find rhymes for '{lemma}'.",
+]
+
+COUSINS_PROMPTS = [
+    "What words share a root with '{lemma}'?",
+    "What other words come from the same root as '{lemma}'?",
+    "Which words are related to '{lemma}' through its root?",
+]
+
+DEFINE_PROMPTS = [
+    "What does '{lemma}' mean?",
+    "Define '{lemma}'.",
+    "What's the meaning of '{lemma}'?",
+]
+
+
+def lineage(cur, word_id):
+    """Ancestor nodes from direct parent to deepest, depth <= 10.
+
+    Python mirror of LexiconRepository.traceEtymology, following the first
+    parent edge at each step (the Kotlin CTE follows all edges; the first
+    parent is deterministic and sufficient for training data).
+    Each item is (node_id, era_label, lemma, gloss).
+    """
+    row = cur.execute(
+        "SELECT id FROM etymology_nodes WHERE word_id = ? LIMIT 1", (word_id,)
+    ).fetchone()
+    if not row:
+        return []
+    node_id = row[0]
+    out = []
+    seen = set()
+    while node_id is not None and node_id not in seen and len(out) < 10:
+        seen.add(node_id)
+        parent = cur.execute(
+            "SELECT parent_id FROM etymology_edges WHERE child_id = ? LIMIT 1",
+            (node_id,),
+        ).fetchone()
+        if not parent:
+            break
+        parent_id = parent[0]
+        prow = cur.execute(
+            "SELECT era_label, lemma, gloss FROM etymology_nodes WHERE id = ?",
+            (parent_id,),
+        ).fetchone()
+        if not prow:
+            break
+        out.append((parent_id, prow[0], prow[1], prow[2]))
+        node_id = parent_id
+    return out
+
+
+def trace_chain(cur, word_id):
+    """Runtime trace_etymology chain string: 'era:lemma(gloss) -> ...'."""
+    return " -> ".join(
+        f"{era}:{lemma}({gloss or ''})" for _, era, lemma, gloss in lineage(cur, word_id)
+    )
+
+
+def trace_etymology_result(cur, word_id, etym_summary):
+    """Exact runtime trace_etymology string (chain + summary)."""
+    chain = trace_chain(cur, word_id)
+    summary = (etym_summary or "")[:ETYMOLOGY_BUDGET_CHARS].strip()
+    if chain and summary:
+        return f"{chain} | summary: {summary}"
+    if chain:
+        return chain
+    if summary:
+        return f"summary: {summary}"
+    return "no_etymology"
+
+
+def root_cousins(cur, word_id, limit=10):
+    """Python mirror of LexiconToolRegistry.find_root_cousins: deepest
+    ancestor, then all linked modern English words except the word itself."""
+    chain = lineage(cur, word_id)
+    if not chain:
+        return []
+    deepest = chain[-1][0]
+    rows = cur.execute(
+        """WITH RECURSIVE descendants(node_id, depth) AS (
+               SELECT ?, 0
+               UNION ALL
+               SELECT e.child_id, d.depth + 1 FROM etymology_edges e
+               JOIN descendants d ON e.parent_id = d.node_id WHERE d.depth < 10
+           )
+           SELECT n.lemma FROM descendants d JOIN etymology_nodes n ON n.id = d.node_id
+           JOIN words w ON w.id = n.word_id
+           WHERE d.depth > 0 AND n.word_id IS NOT NULL
+           ORDER BY d.depth ASC, n.lemma ASC""",
+        (deepest,),
+    ).fetchall()
+    word_lemma = cur.execute("SELECT lemma FROM words WHERE id = ?", (word_id,)).fetchone()
+    seen = set()
+    out = []
+    for (lemma,) in rows:
+        if word_lemma and lemma == word_lemma[0]:
+            continue
+        if lemma in seen:
+            continue
+        seen.add(lemma)
+        out.append(lemma)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def rhymes_for(cur, lemma, r_tail):
+    """Runtime find_rhymes result: comma-joined lemmas, up to 6."""
+    if not r_tail:
+        return []
+    return [
+        r[0]
+        for r in cur.execute(
+            """SELECT DISTINCT w.lemma FROM phonetics p
+               JOIN words w ON w.id = p.word_id
+               WHERE p.rhyme_key_tail = ? AND w.lemma_lower != ?
+               ORDER BY w.freq_rank ASC LIMIT 6""",
+            (r_tail, lemma.lower()),
+        ).fetchall()
+    ]
+
+
+def lookup_word_result(cur, wid, lemma, pos, syl, first_def, etym_summary):
+    """Exact runtime lookup_word string (definition + etym + morph + doublets)."""
+    syl_text = "null" if syl is None else str(syl)
+    definition = (first_def or "")[:DEFINITION_BUDGET_CHARS]
+    parts = [f"{lemma} ({pos}, {syl_text} syl): {definition}"]
+    summary = (etym_summary or "")[:ETYMOLOGY_BUDGET_CHARS].strip()
+    if summary:
+        parts.append(f"etym: {summary}")
+    morphs = cur.execute(
+        """SELECT m.form, m.kind FROM word_morphemes wm
+           JOIN morphemes m ON m.id = wm.morpheme_id
+           WHERE wm.word_id = ? ORDER BY wm.position LIMIT 6""",
+        (wid,),
+    ).fetchall()
+    if morphs:
+        parts.append("morph: " + ", ".join(f"{form} ({kind})" for form, kind in morphs))
+    doublets = cur.execute(
+        """SELECT w.lemma FROM doublet_pairs d
+           JOIN words w ON w.id = CASE WHEN d.word_id_a = ? THEN d.word_id_b ELSE d.word_id_a END
+           WHERE d.word_id_a = ? OR d.word_id_b = ?""",
+        (wid, wid, wid),
+    ).fetchall()
+    if doublets:
+        parts.append("doublets: " + ", ".join(d[0] for d in doublets[:4]))
+    return " | ".join(parts)
 
 
 def main():
@@ -29,7 +209,10 @@ def main():
     cur = conn.cursor()
 
     rows = cur.execute(
-        """SELECT w.id, w.lemma, w.syllable_count, w.etymology_summary, p.rhyme_key_tail
+        """SELECT w.id, w.lemma, w.pos, w.syllable_count,
+                  (SELECT s.definition FROM senses s WHERE s.word_id = w.id
+                   ORDER BY s.sense_order ASC LIMIT 1) AS first_definition,
+                  w.etymology_summary, p.rhyme_key_tail
            FROM words w
            LEFT JOIN phonetics p ON p.word_id = w.id AND p.pron_variant = 0
            WHERE w.etymology_summary IS NOT NULL
@@ -41,16 +224,21 @@ def main():
     random.Random(args.seed).shuffle(rows)
     written = 0
     with open(args.out, "w", encoding="utf-8") as fh:
-        for wid, lemma, syl, etym_summary, r_tail in rows:
+        for row_idx, (wid, lemma, pos, syl, first_def, etym_summary, r_tail) in enumerate(rows):
             if written >= args.samples:
                 break
+            if not (etym_summary or "").strip():
+                continue
             # Pattern A: Tool-calling + Spoken Etymology Synthesis.
             # Every tool_call has an id and a matching role="tool" response.
+            # The tool content is the exact runtime trace_etymology string,
+            # so the assistant's reply quotes a summary that is actually in
+            # the tool result (grounded), not one it invented.
             etym_call_id = f"call_etym_{wid}"
             example_etym = {
                 "messages": [
                     {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": f"Where does the word '{lemma}' come from?"},
+                    {"role": "user", "content": ETYMOLOGY_PROMPTS[row_idx % len(ETYMOLOGY_PROMPTS)].format(lemma=lemma)},
                     {
                         "role": "assistant",
                         "content": None,
@@ -67,7 +255,7 @@ def main():
                         "role": "tool",
                         "tool_call_id": etym_call_id,
                         "name": "trace_etymology",
-                        "content": json.dumps({"word": lemma, "summary": etym_summary[:400]}),
+                        "content": trace_etymology_result(cur, wid, etym_summary),
                     },
                     {
                         "role": "assistant",
@@ -80,67 +268,167 @@ def main():
             if written >= args.samples:
                 break
 
-            # Pattern B: Grounded Rhyme Tool-Call
-            if r_tail:
-                rhymes = [
-                    r[0]
-                    for r in cur.execute(
-                        """SELECT DISTINCT w.lemma FROM phonetics p
-                           JOIN words w ON w.id = p.word_id
-                           WHERE p.rhyme_key_tail = ? AND w.lemma_lower != ?
-                           ORDER BY w.freq_rank ASC LIMIT 6""",
-                        (r_tail, lemma.lower()),
-                    ).fetchall()
-                ]
-                if len(rhymes) >= 3:
-                    rhyme_call_id = f"call_rhyme_{wid}"
-                    pin_call_id = f"call_pin_{wid}"
-                    example_rhyme = {
-                        "messages": [
-                            {"role": "system", "content": SYSTEM_PROMPT},
-                            {"role": "user", "content": f"Give me strong rhymes for '{lemma}' and pin the top one."},
-                            {
-                                "role": "assistant",
-                                "content": None,
-                                "tool_calls": [
-                                    {
-                                        "id": rhyme_call_id,
-                                        "type": "function",
-                                        "function": {
-                                            "name": "find_rhymes",
-                                            "arguments": json.dumps({"word": lemma}),
-                                        },
+            # Second example per row, by priority: root cousins (every 5th
+            # row with a chain), lookup_word (every 7th row), grounded rhyme
+            # with pin (3+ rhymes), or refusal-avoidance rhyme (<3 rhymes).
+            second = None
+            if row_idx % 5 == 0:
+                cousins = root_cousins(cur, wid)
+                if cousins:
+                    second = ("cousins", cousins)
+            if second is None and row_idx % 7 == 0:
+                second = ("define", None)
+            if second is None:
+                rhymes = rhymes_for(cur, lemma, r_tail)
+                second = ("rhyme", rhymes) if len(rhymes) >= 3 else ("rhyme_empty", rhymes)
+
+            kind, payload = second
+            if kind == "cousins":
+                cousins = payload
+                cousins_call_id = f"call_cousins_{wid}"
+                example = {
+                    "messages": [
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "user", "content": COUSINS_PROMPTS[row_idx % len(COUSINS_PROMPTS)].format(lemma=lemma)},
+                        {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": cousins_call_id,
+                                "type": "function",
+                                "function": {
+                                    "name": "find_root_cousins",
+                                    "arguments": json.dumps({"word": lemma}),
+                                },
+                            }],
+                        },
+                        {
+                            "role": "tool",
+                            "tool_call_id": cousins_call_id,
+                            "name": "find_root_cousins",
+                            "content": ",".join(cousins),
+                        },
+                        {
+                            "role": "assistant",
+                            "content": f"Words sharing the root of '{lemma}' include {', '.join(cousins[:6])}.",
+                        },
+                    ]
+                }
+            elif kind == "define":
+                define_call_id = f"call_define_{wid}"
+                definition = (first_def or "")[:DEFINITION_BUDGET_CHARS]
+                example = {
+                    "messages": [
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "user", "content": DEFINE_PROMPTS[row_idx % len(DEFINE_PROMPTS)].format(lemma=lemma)},
+                        {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": define_call_id,
+                                "type": "function",
+                                "function": {
+                                    "name": "lookup_word",
+                                    "arguments": json.dumps({"lemma": lemma}),
+                                },
+                            }],
+                        },
+                        {
+                            "role": "tool",
+                            "tool_call_id": define_call_id,
+                            "name": "lookup_word",
+                            "content": lookup_word_result(cur, wid, lemma, pos, syl, first_def, etym_summary),
+                        },
+                        {
+                            "role": "assistant",
+                            "content": f"'{lemma.capitalize()}': {definition}",
+                        },
+                    ]
+                }
+            elif kind == "rhyme":
+                rhymes = payload
+                rhyme_call_id = f"call_rhyme_{wid}"
+                pin_call_id = f"call_pin_{wid}"
+                example = {
+                    "messages": [
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "user", "content": RHYME_PROMPTS[row_idx % len(RHYME_PROMPTS)].format(lemma=lemma)},
+                        {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": rhyme_call_id,
+                                    "type": "function",
+                                    "function": {
+                                        "name": "find_rhymes",
+                                        "arguments": json.dumps({"word": lemma}),
                                     },
-                                    {
-                                        "id": pin_call_id,
-                                        "type": "function",
-                                        "function": {
-                                            "name": "pin_to_mindmap",
-                                            "arguments": json.dumps({"word": rhymes[0], "branch_type": "rhyme"}),
-                                        },
+                                },
+                                {
+                                    "id": pin_call_id,
+                                    "type": "function",
+                                    "function": {
+                                        "name": "pin_to_mindmap",
+                                        "arguments": json.dumps({"word": rhymes[0], "branch_type": "rhyme"}),
                                     },
-                                ],
-                            },
-                            {
-                                "role": "tool",
-                                "tool_call_id": rhyme_call_id,
-                                "name": "find_rhymes",
-                                "content": json.dumps({"word": lemma, "rhymes": rhymes}),
-                            },
-                            {
-                                "role": "tool",
-                                "tool_call_id": pin_call_id,
-                                "name": "pin_to_mindmap",
-                                "content": json.dumps({"word": rhymes[0], "pinned": True}),
-                            },
-                            {
-                                "role": "assistant",
-                                "content": f"Strong rhymes for '{lemma}' include {', '.join(rhymes[:4])}. I pinned '{rhymes[0]}' to your mind map.",
-                            },
-                        ]
-                    }
-                    fh.write(json.dumps(example_rhyme, ensure_ascii=False) + "\n")
-                    written += 1
+                                },
+                            ],
+                        },
+                        {
+                            "role": "tool",
+                            "tool_call_id": rhyme_call_id,
+                            "name": "find_rhymes",
+                            "content": ",".join(rhymes),
+                        },
+                        {
+                            "role": "tool",
+                            "tool_call_id": pin_call_id,
+                            "name": "pin_to_mindmap",
+                            "content": f"pinned:{rhymes[0]}",
+                        },
+                        {
+                            "role": "assistant",
+                            "content": f"Strong rhymes for '{lemma}' include {', '.join(rhymes[:4])}. I pinned '{rhymes[0]}' to your mind map.",
+                        },
+                    ]
+                }
+            else:  # rhyme_empty: refusal-avoidance. The assistant calls the
+                # tool, reads the (empty or short) result, and reports it
+                # honestly -- it never claims it cannot look up rhymes.
+                rhymes = payload
+                rhyme_call_id = f"call_rhyme_{wid}"
+                if rhymes:
+                    reply = f"Rhymes for '{lemma}' include {', '.join(rhymes)}."
+                else:
+                    reply = f"I couldn't find rhymes for '{lemma}' in the lexicon."
+                example = {
+                    "messages": [
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "user", "content": RHYME_PROMPTS_NO_PIN[row_idx % len(RHYME_PROMPTS_NO_PIN)].format(lemma=lemma)},
+                        {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": rhyme_call_id,
+                                "type": "function",
+                                "function": {
+                                    "name": "find_rhymes",
+                                    "arguments": json.dumps({"word": lemma}),
+                                },
+                            }],
+                        },
+                        {
+                            "role": "tool",
+                            "tool_call_id": rhyme_call_id,
+                            "name": "find_rhymes",
+                            "content": ",".join(rhymes),
+                        },
+                        {"role": "assistant", "content": reply},
+                    ]
+                }
+            fh.write(json.dumps(example, ensure_ascii=False) + "\n")
+            written += 1
 
     conn.close()
     print(f"Wrote {written} QLoRA training conversations to {args.out}")

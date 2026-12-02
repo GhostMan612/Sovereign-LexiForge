@@ -34,6 +34,7 @@ fun VoiceOrbOverlay(
     onDismiss: () -> Unit,
     onWordPicked: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onHintPicked: (String) -> Unit = {},
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = SlateSurface),
@@ -76,13 +77,31 @@ fun VoiceOrbOverlay(
                 OutlinedButton(onClick = onOpenSettings) { Text("Open Settings") }
             }
 
-            Spacer(Modifier.height(10.dp))
-            val chips = state.suggestedWords.ifEmpty { listOf("petrichor", "sorrow", "cordial") }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                chips.take(8).forEach { chip ->
-                    AssistChip(onClick = { onWordPicked(chip) }, label = { Text(chip) })
+            // Chips come only from real tool results. Before any turn has run,
+            // show starter hints (labeled as such); never hardcoded words.
+            if (state.suggestedWords.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    state.suggestedWords.take(8).forEach { chip ->
+                        AssistChip(onClick = { onWordPicked(chip) }, label = { Text(chip) })
+                    }
+                }
+            } else if (state.transcript.isBlank() && state.reply.isBlank() && state.toolEvents.isEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text("Try asking:", color = InkMuted)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    STARTER_HINTS.forEach { hint ->
+                        AssistChip(onClick = { onHintPicked(hint) }, label = { Text(hint) })
+                    }
                 }
             }
         }
     }
 }
+
+private val STARTER_HINTS = listOf(
+    "What rhymes would go with this word?",
+    "Where does this word come from?",
+    "Define this word",
+)

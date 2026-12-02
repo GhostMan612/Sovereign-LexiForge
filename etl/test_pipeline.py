@@ -142,6 +142,108 @@ def test_finalize_db_populates_pie_roots_from_ine_pro_etymology_nodes(tmp_path):
     conn.close()
 
 
+def test_extract_syllable_text_uses_kaikki_hyphenations():
+    # Real shapes from the raw 2026-12-02 Kaikki dump.
+    assert builder.extract_syllable_text(
+        {"hyphenations": [{"parts": ["cor", "dial"]}]}, "cordial"
+    ) == "cor·dial"
+    assert builder.extract_syllable_text(
+        {"hyphenations": [{"parts": ["dic", "tion", "a", "ry"]}, {"parts": ["dic", "tion", "ary"]}]},
+        "dictionary",
+    ) == "dic·tion·a·ry"
+    assert builder.extract_syllable_text(
+        {"hyphenations": [{"parts": ["pe", "tri", "chor"]}]}, "petrichor"
+    ) == "pe·tri·chor"
+    # "fiber" is the one word the shipped slim DB had text for: its parts
+    # already contain the dot.
+    assert builder.extract_syllable_text(
+        {"hyphenation": ["fi·ber"], "hyphenations": [{"parts": ["fi·ber"]}]}, "fiber"
+    ) == "fi·ber"
+    # Tier 2: sounds hyphenation string, then legacy top-level key.
+    assert builder.extract_syllable_text(
+        {"sounds": [{"hyphenation": "mel·an·chol·y"}]}, "melancholy"
+    ) == "mel·an·chol·y"
+    assert builder.extract_syllable_text({"hyphenation": ["vig", "i", "lant"]}, "vigilant") == "vig·i·lant"
+    # No hyphenation anywhere -> None (tier 3 fills it later).
+    assert builder.extract_syllable_text({"hyphenations": None, "sounds": [{"ipa": "/ˈmɛlənkəli/"}]}, "melancholy") is None
+    # Parts that rejoin to a different spelling are rejected, not trusted.
+    assert builder.extract_syllable_text(
+        {"hyphenations": [{"parts": ["or", "gan", "ise"]}]}, "organize"
+    ) is None
+
+
+def test_split_syllables_orthographic_aligns_to_syllable_count():
+    split = builder.split_syllables_orthographic
+    assert split("melancholy", 4) == ["mel", "an", "chol", "y"]
+    assert split("ephemeral", 4) == ["eph", "em", "er", "al"]
+    assert split("dictionary", 4) == ["dic", "tion", "ar", "y"]
+    assert split("fiber", 2) == ["fib", "er"]
+    assert split("petrichor", 3) == ["pet", "ri", "chor"]
+    assert split("vigilant", 3) == ["vig", "il", "ant"]
+    assert split("mother", 2) == ["moth", "er"]
+    assert split("teacher", 2) == ["teach", "er"]
+    # Count-correct fallback splits; Kaikki tier 1 gives the standard form
+    # (psy·chol·o·gy) for words that carry hyphenations.
+    assert split("psychology", 4) == ["psy", "chol", "og", "y"]
+    assert split("heart", 1) == ["heart"]
+    assert split("free", 1) == ["free"]
+    # Multi-vowel clusters split when the count demands one more part.
+    assert split("melancholia", 5) == ["mel", "an", "chol", "i", "a"]
+    assert split("poetry", 3) == ["po", "et", "ry"]
+    # Silent-e words merge back to a single part.
+    assert split("style", 1) == ["style"]
+    assert split("create", 2) == ["creat", "e"]
+    # Hyphenated compounds split per segment.
+    assert split("mother-in-law", 4) == ["moth", "er", "in", "law"]
+
+
+def test_finalize_db_backfills_syllable_text(tmp_path):
+    conn = sqlite3.connect(tmp_path / "syll_test.db")
+    conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
+    conn.executemany(
+        "INSERT INTO words (id, lemma, lemma_lower, pos, syllable_text, syllable_count) VALUES (?, ?, ?, 'noun', ?, ?)",
+        [
+            (1, "melancholy", "melancholy", None, 4),
+            (2, "ephemeral", "ephemeral", None, 4),
+            (3, "heart", "heart", None, 1),
+            (4, "rhythm", "rhythm", None, 2),
+            (5, "fiber", "fiber", "fi·ber", 2),
+            (6, "dictionary", "dictionary", "dic·tion·a·ry", 4),
+        ],
+    )
+    for wid in (1, 2, 3, 4, 5, 6):
+        conn.execute(
+            "INSERT INTO senses (word_id, sense_order, definition) VALUES (?, 0, ?)",
+            (wid, f"def {wid}"),
+        )
+    for wid in (1, 2, 3, 4, 5):
+        conn.execute(
+            """INSERT INTO phonetics
+               (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail,
+                vowel_skeleton, tail_vowels, consonant_tail, onset)
+               VALUES (?, 0, 'X', 'X', 'X', 'X', 'X', 'X', 'X')""",
+            (wid,),
+        )
+    builder.finalize_db(conn)
+
+    texts = {row[0]: row[1] for row in conn.execute("SELECT lemma, syllable_text FROM words")}
+    assert texts["melancholy"] == "mel·an·chol·y"
+    assert texts["ephemeral"] == "eph·em·er·al"
+    assert texts["heart"] == "heart"
+    # No vowel letters to split on: stays NULL so the app's lemma fallback
+    # (not a wrong split) applies.
+    assert texts["rhythm"] is None
+    assert texts["fiber"] == "fi·ber"
+    assert texts["dictionary"] == "dic·tion·a·ry"
+    cov = builder.syllable_coverage(conn)
+    assert cov["total_words"] == 6
+    assert cov["with_phonetics"] == 5
+    assert cov["with_text_and_phonetics"] == 4
+    assert cov["pct_of_phonetic"] == pytest.approx(80.0)
+    assert cov["inconsistent_part_counts"] == 0
+    conn.close()
+
+
 def test_apply_mobile_slim_retains_top_ranked_cmu_and_extras(tmp_path):
     conn = sqlite3.connect(tmp_path / "slim_test.db")
     conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
@@ -182,6 +284,76 @@ def test_apply_mobile_slim_retains_top_ranked_cmu_and_extras(tmp_path):
     assert conn.execute("SELECT COUNT(*) FROM pie_roots WHERE root_lemma = '*dhrebh-'").fetchone()[0] == 1
     assert conn.execute("SELECT value FROM db_meta WHERE key = 'word_count'").fetchone()[0] == "3"
     conn.close()
+
+
+def test_apply_mobile_slim_always_keeps_explore_seeds(tmp_path):
+    # Regression: the 2026-12-02 rebuild dropped "petrichor" from the slim DB
+    # (freq_rank 64000, no CMU phonetics row) even though the v0.1.0 slim
+    # kept it — the rank cut is boundary-sensitive. The explore seeds the app
+    # surfaces must survive the slim regardless of rank or phonetics.
+    conn = sqlite3.connect(tmp_path / "slim_seeds.db")
+    conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
+    conn.executemany(
+        "INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank, syllable_text) VALUES (?, ?, ?, 'noun', ?, ?)",
+        [
+            (1, "common", "common", 10, None),
+            (2, "petrichor", "petrichor", 64000, "pe·tri·chor"),
+            (3, "dropped", "dropped", 900000, None),
+        ],
+    )
+    conn.commit()
+
+    builder.apply_mobile_slim(conn, top_ranked=1)
+
+    kept = {row[0] for row in conn.execute("SELECT lemma FROM words")}
+    assert kept == {"common", "petrichor"}
+    assert conn.execute(
+        "SELECT syllable_text FROM words WHERE lemma = 'petrichor'"
+    ).fetchone()[0] == "pe·tri·chor"
+    conn.close()
+
+
+def test_lora_generator_uses_runtime_tool_shapes(tmp_path):
+    seed_db = build(pipeline.HERE / "schema.sql", tmp_path / "seed.db")
+    out = tmp_path / "shapes.jsonl"
+    subprocess.run(
+        [sys.executable, str(pipeline.HERE / "generate_lora_dataset.py"),
+         "--db", str(seed_db), "--out", str(out), "--samples", "20", "--seed", "42"],
+        check=True,
+    )
+    rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(rows) == 20
+    etym_contents = []
+    rhyme_contents = []
+    final_replies = []
+    tool_names = set()
+    for row in rows:
+        for msg in row["messages"]:
+            for call in msg.get("tool_calls") or []:
+                tool_names.add(call["function"]["name"])
+            if msg.get("role") == "tool":
+                if msg.get("name") == "trace_etymology":
+                    etym_contents.append(msg["content"])
+                elif msg.get("name") == "find_rhymes":
+                    rhyme_contents.append(msg["content"])
+        final_replies.append(row["messages"][-1]["content"])
+    # Pattern A: the runtime string, not {"word","summary"} JSON.
+    assert etym_contents, "expected trace_etymology examples"
+    for content in etym_contents:
+        assert not content.strip().startswith("{"), content
+        assert "summary:" in content, content
+    # Rhyme tool contents are plain comma lists (possibly empty), not JSON.
+    assert rhyme_contents, "expected find_rhymes examples"
+    for content in rhyme_contents:
+        assert not content.strip().startswith("{"), content
+    # Refusal-avoidance: the assistant calls the tool and reports the
+    # result honestly instead of claiming it cannot look up rhymes.
+    assert any("I couldn't find rhymes for" in reply for reply in final_replies)
+    assert not any("don't have the ability" in reply for reply in final_replies)
+    # New tools are used and known to the validator.
+    assert tool_names <= {"lookup_word", "find_rhymes", "get_ontology", "trace_etymology",
+                          "get_etymology", "find_root_cousins", "reverse_search",
+                          "pin_to_mindmap", "speak_word", "open_word"}
 
 
 def test_lora_generator_defaults_and_deterministic_seed(tmp_path):

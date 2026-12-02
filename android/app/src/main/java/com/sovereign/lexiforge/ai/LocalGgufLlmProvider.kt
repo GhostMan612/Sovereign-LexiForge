@@ -22,6 +22,9 @@ class LocalGgufLlmProvider(
     private val onBusyChange: (Boolean) -> Unit = {},
     private val nCtx: Int = DEFAULT_N_CTX,
     private val nThreads: Int = DEFAULT_N_THREADS,
+    private val selectedModel: String? = null,
+    private val recommendedTier: GgufTier = GgufTier.LITE,
+    private val onDebugLog: ((String) -> Unit)? = null,
 ) : LlmProvider {
     override val providerName: String = "On-Board GGUF (llama.cpp)"
 
@@ -51,8 +54,8 @@ class LocalGgufLlmProvider(
         toolContextJson: String,
         tools: List<ToolSpec>,
     ): LlmResponse = withContext(Dispatchers.Default) {
-        val models = detectedModels()
-        if (models.isEmpty()) {
+        val selected = selectModelFile(modelInfo(), selectedModel, recommendedTier)
+        if (selected == null) {
             return@withContext LlmResponse(content = MODEL_SETUP_MESSAGE, requiresModelSetup = true)
         }
         if (!nativeAvailable) {
@@ -65,14 +68,17 @@ class LocalGgufLlmProvider(
             val systemPrefix = buildSystemPrefix(tools)
             val turnSuffix = buildTurnSuffix(prompt, toolContextJson)
             val raw = nativeGenerateWithPrefix(
-                File(modelDir, models.first()).absolutePath,
+                File(modelDir, selected).absolutePath,
                 systemPrefix,
                 turnSuffix,
                 nCtx,
                 nThreads,
                 DEFAULT_MAX_TOKENS,
             )
-            parseGenerated(raw)
+            onDebugLog?.invoke("model=$selected raw=${raw.take(500)}")
+            val parsed = parseGenerated(raw)
+            onDebugLog?.invoke("model=$selected parsed calls=${parsed.toolCalls.map { it.name }} content=${parsed.content.take(200)}")
+            parsed
         } finally {
             _isLoading.value = false
             onBusyChange(false)
@@ -86,7 +92,43 @@ class LocalGgufLlmProvider(
     companion object {
         const val DEFAULT_N_CTX = 2048
         const val DEFAULT_N_THREADS = 4
-        const val DEFAULT_MAX_TOKENS = 128
+        const val DEFAULT_MAX_TOKENS = 192
+
+        /**
+         * Pick the model file to load. The user's selected model wins when it is
+         * installed and fits the device RAM; otherwise the largest installed
+         * tier compatible with device RAM; never the alphabetically first file.
+         * Unknown filenames (e.g. a future fine-tune) are classed by size.
+         */
+        fun selectModelFile(
+            models: List<Pair<String, Long>>,
+            selectedFile: String?,
+            maxTier: GgufTier,
+        ): String? {
+            if (models.isEmpty()) return null
+            selectedFile?.let { wanted ->
+                val found = models.firstOrNull { it.first == wanted }
+                if (found != null && tierForFile(found).ordinal <= maxTier.ordinal) return found.first
+            }
+            val compatible = models.filter { tierForFile(it).ordinal <= maxTier.ordinal }
+            if (compatible.isNotEmpty()) {
+                return compatible.maxWithOrNull(
+                    compareBy<Pair<String, Long>> { tierForFile(it).ordinal }.thenBy { it.second },
+                )?.first
+            }
+            // Nothing fits RAM: try the smallest installed file rather than nothing.
+            return models.minByOrNull { it.second }?.first
+        }
+
+        private fun tierForFile(model: Pair<String, Long>): GgufTier {
+            GgufTier.fromFileName(model.first)?.let { return it }
+            val mb = model.second / 1_048_576
+            return when {
+                mb <= 800 -> GgufTier.LITE
+                mb <= 1600 -> GgufTier.BALANCED
+                else -> GgufTier.PRO
+            }
+        }
 
         /** Compact 1-line tool signatures for the on-device system prefix. */
         private val TOOL_SIGNATURES = mapOf(
@@ -94,6 +136,8 @@ class LocalGgufLlmProvider(
             "find_rhymes" to "find_rhymes(word, syllables?)",
             "get_ontology" to "get_ontology(word, relation)",
             "trace_etymology" to "trace_etymology(word)",
+            "get_etymology" to "get_etymology(word)",
+            "find_root_cousins" to "find_root_cousins(word)",
             "reverse_search" to "reverse_search(keywords)",
             "pin_to_mindmap" to "pin_to_mindmap(word, branch_type?)",
             "speak_word" to "speak_word(word, mode?)",

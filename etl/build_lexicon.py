@@ -116,6 +116,299 @@ def get_or_create_morpheme(
     return mid
 
 
+SYLLABLE_SEP = "·"
+
+# The shipped slim lexicon had syllable_text NULL for 175,678 of 175,679 words
+# (only "fiber" had it), which made Sound It Out silently no-op. The old code
+# read only the top-level Kaikki "hyphenation" key, which exists for almost no
+# entry. Verified against the raw 2026-12-02 dump: the real key is
+# "hyphenations"[].parts (cordial -> ["cor", "dial"], petrichor ->
+# ["pe", "tri", "chor"], vigilant -> ["vi", "gi", "lant"]); "melancholy",
+# "ephemeral", "nostalgia", "free" and "heart" have hyphenations: null and
+# need the pyphen / orthographic tiers. No entry inspected carried a
+# "hyphenation" key inside sounds[]; that tier is kept for older dumps.
+
+
+def _normalize_hyphenation_parts(value) -> list[str]:
+    """Split one Kaikki hyphenation value into clean syllable parts.
+
+    Accepts a list of parts (["mel", "an", "chol", "y"] or ["fi·ber"]) or a
+    joined string ("mel·an·chol·y"). Splits on · - . and drops empties.
+    """
+    if value is None:
+        return []
+    items = value if isinstance(value, list) else [value]
+    parts: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        for piece in re.split(r"[·\-.]", item):
+            piece = piece.strip()
+            if piece:
+                parts.append(piece)
+    return parts
+
+
+def _same_letters(left: str, right: str) -> bool:
+    """Compare two spellings ignoring hyphens and apostrophes (incl. curly)."""
+    strip = re.compile(r"[-'’]")
+    return strip.sub("", left).lower() == strip.sub("", right).lower()
+
+
+def extract_syllable_text(entry: dict, lemma: str) -> str | None:
+    """Tiers 1-2 of the syllable waterfall: Kaikki hyphenation data only.
+
+    Tier 1: entry["hyphenations"] -> first item's "parts".
+    Tier 2: entry["sounds"] hyphenation, then legacy top-level "hyphenation".
+    A candidate is accepted only if its parts rejoin to the lemma, guarding
+    against variant spellings and wrong-entry data. Returns the dot-joined
+    text or None when Kaikki carries no usable hyphenation for the lemma.
+    """
+    if not entry or not lemma:
+        return None
+
+    def accept(parts: list[str]) -> str | None:
+        if not parts:
+            return None
+        if not _same_letters("".join(parts), lemma):
+            return None
+        return SYLLABLE_SEP.join(parts)
+
+    for item in entry.get("hyphenations") or []:
+        if isinstance(item, dict):
+            accepted = accept(_normalize_hyphenation_parts(item.get("parts")))
+            if accepted:
+                return accepted
+    for sound in entry.get("sounds") or []:
+        if isinstance(sound, dict) and sound.get("hyphenation") is not None:
+            accepted = accept(_normalize_hyphenation_parts(sound.get("hyphenation")))
+            if accepted:
+                return accepted
+    return accept(_normalize_hyphenation_parts(entry.get("hyphenation")))
+
+
+def _is_vowel_letter(ch: str, index: int) -> bool:
+    """'y' counts as a vowel unless word-initial (youth, yellow)."""
+    if ch in "aeiou":
+        return True
+    return ch == "y" and index > 0
+
+
+# Two-letter spellings of a single phoneme: never split across a boundary.
+# Exception: "ch" followed by "or"/"ol" is the Greek /k/ onset (petrichor,
+# ichor, psychology), so it splits as ri·chor, not rich·or.
+_SINGLE_PHONEME_PAIRS = {"th", "sh", "ch", "ph", "ng", "ck", "wh", "gh"}
+
+
+def _cluster_parts(segment: str) -> list[str]:
+    """Split one hyphen-free segment at vowel clusters.
+
+    Each part gets one vowel nucleus. A single consonant between two nuclei
+    closes the previous part (mel·an); with two or more consonants the first
+    closes the previous part and the rest open the next (an·chol, pet·ri),
+    except a single-phoneme digraph (th, sh, ch, ph, ng, ck), which is never
+    split (moth·er, eph·em, teach·er).
+    """
+    n = len(segment)
+    if n == 0:
+        return []
+    clusters: list[tuple[int, int]] = []
+    i = 0
+    while i < n:
+        if _is_vowel_letter(segment[i].lower(), i):
+            j = i
+            while j + 1 < n and _is_vowel_letter(segment[j + 1].lower(), j + 1):
+                j += 1
+            clusters.append((i, j))
+            i = j + 1
+        else:
+            i += 1
+    if not clusters:
+        return [segment]
+    parts: list[str] = []
+    start = 0
+    for ci, (cs, ce) in enumerate(clusters):
+        if ci == len(clusters) - 1:
+            parts.append(segment[start:])
+            continue
+        ns = clusters[ci + 1][0]
+        consonants = ns - ce - 1
+        if consonants == 0:
+            cut = ce + 1
+        elif consonants == 1:
+            cut = ce + 2
+        elif consonants == 2:
+            pair = segment[ce + 1 : ce + 3].lower()
+            after = segment[ce + 3 : ce + 5].lower()
+            if pair == "ch" and after in ("or", "ol"):
+                cut = ce + 1  # Greek /k/ onset: pet·ri·chor, psy·chol·o·gy
+            elif pair in _SINGLE_PHONEME_PAIRS:
+                cut = ce + 3
+            else:
+                cut = ce + 2
+        else:
+            cut = ce + 2
+        parts.append(segment[start:cut])
+        start = cut
+    return parts
+
+
+def _split_multi_vowel_cluster(parts: list[str]) -> list[str] | None:
+    """Split the first part holding a multi-vowel run at a vowel boundary.
+
+    Turns "poet" into "po" + "et" and "ia" into "i" + "a", one extra part.
+    Returns None when no part has a splittable run.
+    """
+    for idx, part in enumerate(parts):
+        run_start = None
+        for pos, ch in enumerate(part):
+            if _is_vowel_letter(ch.lower(), pos):
+                if run_start is None:
+                    run_start = pos
+                elif pos > run_start:
+                    return parts[:idx] + [part[:pos], part[pos:]] + parts[idx + 1:]
+            else:
+                run_start = None
+    return None
+
+
+def split_syllables_orthographic(lemma: str, syllable_count: int | None) -> list[str]:
+    """Deterministic vowel-cluster splitter aligned to syllable_count.
+
+    Hyphenated compounds split per segment; apostrophes stay attached.
+    When the part count disagrees with syllable_count, multi-vowel clusters
+    are split (too few parts: poetry -> po·et·ry) or the shortest adjacent
+    pair is merged (too many parts: style -> style, one -> one). Returns the
+    best-effort parts even when exact alignment is impossible (rhythm).
+    """
+    if not lemma:
+        return []
+    segments = [seg for seg in lemma.split("-") if seg]
+    parts: list[str] = []
+    for segment in segments:
+        parts.extend(_cluster_parts(segment))
+    if syllable_count is None or len(parts) == syllable_count:
+        return parts
+    while len(parts) < syllable_count:
+        split = _split_multi_vowel_cluster(parts)
+        if split is None:
+            break
+        parts = split
+    while len(parts) > syllable_count:
+        pair = min(range(len(parts) - 1), key=lambda i: len(parts[i]) + len(parts[i + 1]))
+        parts = parts[:pair] + [parts[pair] + parts[pair + 1]] + parts[pair + 2:]
+    return parts
+
+
+def _best_syllable_text(lemma: str, syllable_count: int | None, hyphenator) -> str | None:
+    """Tier 3: pyphen when its part count matches syllable_count, else the
+    orthographic splitter aligned to syllable_count, else pyphen best effort.
+
+    pyphen hyphenates at orthographic boundaries, not per syllable
+    (melancholy -> melan·choly, 2 parts vs 4 syllables), so its output is
+    only trusted when the count matches. Single-syllable words get the lemma
+    itself; multi-syllable words neither method can split stay None so the
+    app's lemma fallback (not a wrong split) applies.
+    """
+    if not lemma:
+        return None
+    if syllable_count == 1:
+        return lemma
+    pyphen_parts: list[str] = []
+    if hyphenator is not None:
+        try:
+            pyphen_parts = [p for p in hyphenator.inserted(lemma, SYLLABLE_SEP).split(SYLLABLE_SEP) if p]
+        except Exception:
+            pyphen_parts = []
+    if len(pyphen_parts) >= 2 and (syllable_count is None or len(pyphen_parts) == syllable_count):
+        return SYLLABLE_SEP.join(pyphen_parts)
+    split_parts = split_syllables_orthographic(lemma, syllable_count)
+    if len(split_parts) >= 2:
+        return SYLLABLE_SEP.join(split_parts)
+    if len(pyphen_parts) >= 2:
+        return SYLLABLE_SEP.join(pyphen_parts)
+    if syllable_count is None:
+        return lemma
+    return None
+
+
+def backfill_syllable_text(conn: sqlite3.Connection) -> dict:
+    """Fill missing syllable_text and repair texts whose part count disagrees
+    with syllable_count (when a replacement with the exact count exists).
+
+    Returns stats: filled, repaired, still_missing, inconsistent_remaining.
+    pyphen is optional: without it only the orthographic splitter runs.
+    """
+    try:
+        from pyphen import Pyphen
+
+        hyphenator = Pyphen(lang="en_US")
+    except ImportError:
+        hyphenator = None
+    # Two cursors: the SELECT streams rows while the second applies updates.
+    # (Reusing one cursor would reset the iteration on the first executemany.)
+    sel = conn.cursor()
+    cur = conn.cursor()
+    stats = {"filled": 0, "repaired": 0, "still_missing": 0, "inconsistent_remaining": 0}
+    updates: list[tuple[str, int]] = []
+
+    def flush() -> None:
+        if updates:
+            cur.executemany("UPDATE words SET syllable_text = ? WHERE id = ?", updates)
+            updates.clear()
+
+    for wid, lemma, text, count in sel.execute(
+        "SELECT id, lemma, syllable_text, syllable_count FROM words"
+    ):
+        if text is not None and str(text).strip() != "":
+            if count is None or text.count(SYLLABLE_SEP) + 1 == count:
+                continue
+            candidate = _best_syllable_text(lemma, count, hyphenator)
+            if candidate is not None and candidate != text and candidate.count(SYLLABLE_SEP) + 1 == count:
+                updates.append((candidate, wid))
+                stats["repaired"] += 1
+            else:
+                stats["inconsistent_remaining"] += 1
+            continue
+        candidate = _best_syllable_text(lemma, count, hyphenator)
+        if candidate is not None:
+            updates.append((candidate, wid))
+            stats["filled"] += 1
+        else:
+            stats["still_missing"] += 1
+        if len(updates) >= 5000:
+            flush()
+    flush()
+    conn.commit()
+    return stats
+
+
+def syllable_coverage(conn: sqlite3.Connection) -> dict:
+    """Measure syllable_text coverage. Target: >=85% of words with phonetics."""
+    cur = conn.cursor()
+    total = cur.execute("SELECT COUNT(*) FROM words").fetchone()[0]
+    with_text = cur.execute(
+        "SELECT COUNT(*) FROM words WHERE syllable_text IS NOT NULL AND TRIM(syllable_text) != ''"
+    ).fetchone()[0]
+    with_phonetics = cur.execute("SELECT COUNT(DISTINCT word_id) FROM phonetics").fetchone()[0]
+    with_text_and_phonetics = cur.execute(
+        "SELECT COUNT(*) FROM words w WHERE w.syllable_text IS NOT NULL AND TRIM(w.syllable_text) != '' "
+        "AND EXISTS (SELECT 1 FROM phonetics p WHERE p.word_id = w.id)"
+    ).fetchone()[0]
+    inconsistent = cur.execute(
+        "SELECT COUNT(*) FROM words WHERE syllable_text IS NOT NULL AND syllable_count IS NOT NULL "
+        "AND (LENGTH(syllable_text) - LENGTH(REPLACE(syllable_text, '·', '')) + 1) != syllable_count"
+    ).fetchone()[0]
+    return {
+        "total_words": total,
+        "with_syllable_text": with_text,
+        "with_phonetics": with_phonetics,
+        "with_text_and_phonetics": with_text_and_phonetics,
+        "pct_of_phonetic": (100.0 * with_text_and_phonetics / with_phonetics) if with_phonetics else 0.0,
+        "inconsistent_part_counts": inconsistent,
+    }
+
+
 def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn):
     cur = conn.cursor()
     lemma_to_ids: dict[str, list[int]] = {}
@@ -159,8 +452,7 @@ def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn):
                 continue
 
             ipa = next((s.get("ipa") for s in (entry.get("sounds") or []) if s.get("ipa")), None)
-            hyphenation = entry.get("hyphenation") or []
-            syllable_text = "·".join(hyphenation) if hyphenation else None
+            syllable_text = extract_syllable_text(entry, lemma)
             etym_text = entry.get("etymology_text")
             freq_rank = freq_fn(lemma.lower())
 
@@ -341,6 +633,22 @@ def ingest_oewn(conn: sqlite3.Connection, lemma_to_ids: dict[str, list[int]]):
     conn.commit()
 
 
+# Words the app itself surfaces (WordDossierScreen EXPLORE_SEEDS). Always kept
+# by the mobile slim, on top of the rank/phonetics cut: the rank cut is
+# boundary-sensitive (freq_rank is a dense Zipf-mapped 0..80,000 scale, so a
+# word with no CMU phonetics row can fall outside the top-N cut on a fresh
+# corpus) and on the 2026-12-02 rebuild it dropped "petrichor" — the flagship
+# demo word — even though the v0.1.0 slim kept it.
+MOBILE_SLIM_KEEP_WORDS = (
+    "melancholy",
+    "petrichor",
+    "cordial",
+    "fragile",
+    "hollow",
+    "nostalgia",
+)
+
+
 def apply_mobile_slim(
     conn: sqlite3.Connection,
     top_ranked: int = 80_000,
@@ -359,7 +667,8 @@ def apply_mobile_slim(
         (top_ranked,),
     )
     cur.execute("INSERT OR IGNORE INTO slim_keep (id) SELECT DISTINCT word_id FROM phonetics")
-    for word in extra_words:
+    # The explore seeds are always kept, whatever the caller passes.
+    for word in tuple(MOBILE_SLIM_KEEP_WORDS) + tuple(extra_words):
         cur.execute(
             "INSERT OR IGNORE INTO slim_keep (id) SELECT id FROM words WHERE lemma_lower = ?",
             (word.lower(),),
@@ -429,6 +738,18 @@ def finalize_db(conn: sqlite3.Connection):
     cur.execute("INSERT OR REPLACE INTO db_meta VALUES ('schema_version', '2')")
     cur.execute("INSERT OR REPLACE INTO db_meta VALUES ('word_count', ?)", (str(word_count),))
     conn.commit()
+
+    # Tier 3 syllables: fill every word still missing syllable_text (Kaikki
+    # carries hyphenation for only a minority of entries) and repair texts
+    # whose part count disagrees with the CMU syllable_count.
+    syl = backfill_syllable_text(conn)
+    cov = syllable_coverage(conn)
+    print(
+        f"syllables: filled={syl['filled']} repaired={syl['repaired']} "
+        f"still_missing={syl['still_missing']} inconsistent_remaining={syl['inconsistent_remaining']} "
+        f"coverage_of_phonetic={cov['pct_of_phonetic']:.1f}% "
+        f"({cov['with_text_and_phonetics']}/{cov['with_phonetics']})"
+    )
 
     cur.execute("PRAGMA journal_mode = DELETE")
     cur.execute("ANALYZE")

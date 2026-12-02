@@ -19,11 +19,11 @@ Built locally via `python etl/fetch_and_build_full.py` from Kaikki English Wikti
 | `word_morphemes` | **559,621** | Word-to-morpheme links |
 | `db_meta` | **3** | Build timestamp, schema version, word count |
 
-- **Uncompressed Local Full DB:** `763.4 MB` (`763,396,096` bytes, gitignored; gzipped local copy is ~`315.6 MB` in `etl/lexicon.db.gz`, not published as a release artifact).
+- **Uncompressed Local Full DB:** `777.1 MB` (`777,101,312` bytes, gitignored; gzipped local copy is `313,002,771` bytes in `etl/lexicon.db.gz`, not published as a release artifact). Rebuilt 2026-12-02 from the 2026-12-02 Kaikki dump: 933,629 words, 1,219,495 senses, 557,462 etymology nodes, `pie_roots` 797.
 - **Query Evidence:** [Real desktop SQLite output](benchmarks/lexicon_queries.md) (one sequential pass, uncontrolled OS/cache state). Rhyme searches can take tens/hundreds of milliseconds or more; this does not establish Android/FastPathRouter latency.
 - **Schema:** 12 relations (11 tables + 1 FTS5 virtual table), excluding SQLite/FTS implementation shadow tables.
 - **Bundled Seed DB:** `android/app/src/main/assets/lexicon.db` (68 words / `196 KB`, including `vigilant`, built by `etl/build_seed_db.py`).
-- **Published Release Download:** Settings installs `lexicon_slim.db.gz` from `v0.1.0-alpha` (175,679 words, `343,715,840` bytes expanded / `142,288,059` bytes gzip, SHA-256 pinned in `LexiconDownloadManager`). The full desktop build remains separately reproducible locally.
+- **Published Release Download:** Settings installs `lexicon_slim.db.gz` from `v0.2.0-alpha` (175,679 words, `346,021,888` bytes expanded / `137,961,983` bytes gzip, SHA-256 pinned in `LexiconDownloadManager`). `syllable_text` covers 106,872/107,393 (99.51%) of words with phonetics. The full desktop build remains separately reproducible locally.
 - **Ingestion limits:** Lemmas longer than 45 characters are skipped and senses are capped at eight per word. Etymology edges are only explicit parsed links; disconnected word/ancestor nodes explain why node counts exceed edges.
 
 ## Pre-Computed Phonetic Keys
