@@ -34,9 +34,9 @@ class LexiconDownloadManager(
     companion object {
         const val DEFAULT_ASSET_URL =
             "https://github.com/GhostMan612/Sovereign-LexiForge/releases/latest/download/lexicon_slim.db.gz"
-        const val DEFAULT_EXPECTED_BYTES = 142_288_059L
+        const val DEFAULT_EXPECTED_BYTES = 137_961_983L
         const val DEFAULT_EXPECTED_SHA256 =
-            "763252ae2d86f5d2b6741e533cb7a1bb7091d9180573d0887d60494d8fff7a2d"
+            "dc84583e49f8e084e80bde3c9a791e3b8712c239f4b3ab1fc0d8bfd28fe12c83"
     }
 
     private val downloadLock = Mutex()
