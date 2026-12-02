@@ -1,5 +1,7 @@
 package com.sovereign.lexiforge.ai
 
+import java.util.Locale
+
 /**
  * Deterministic fast path first, then a bounded ReAct loop:
  * LLM -> tools -> grounded results: 3 local / 4 cloud tool hops, then a final completion.
@@ -99,10 +101,15 @@ class AiOrchestrator(
         val call = fastPathRouter.detectPrefetch(utterance, activeWord) ?: return null
         val isRefusal = REFUSAL_PATTERNS.any { it.containsMatchIn(content) }
         if (!isRefusal && history.isNotEmpty()) return null
-        val result = runCatching { toolRegistry.execute(call) }.getOrNull() ?: return null
+        // Reuse a prefetch result when the same call already ran: re-executing
+        // speak_word would speak the word twice.
+        val prior = history.firstOrNull { it.call == call }
+        val result = prior?.result
+            ?: runCatching { toolRegistry.execute(call) }.getOrNull() ?: return null
         val turn = deterministicTurn(call, result) ?: return null
         onDebugLog?.invoke("guard auto-executed ${call.name}(${call.args}) -> ${result.take(120)}")
-        return turn.copy(toolEvents = (history + ToolExchange(call, result)).toEvents())
+        return if (prior != null) turn.copy(toolEvents = history.toEvents())
+        else turn.copy(toolEvents = (history + ToolExchange(call, result)).toEvents())
     }
 
     /** Spoken answer built from a tool result; never invents, never refuses. */
@@ -153,7 +160,7 @@ class AiOrchestrator(
                 val label = if (domain == LexiconDomain.SYNONYM) "Synonyms" else "Antonyms"
                 val lemmas = result.split(",").map { it.trim() }.filter { it.isNotBlank() }
                 if (lemmas.isEmpty()) {
-                    AssistantTurn("No ${label.lowercase()} found for $word in lexicon.", suggestedWords = listOf(word))
+                    AssistantTurn("No ${label.lowercase(Locale.ROOT)} found for $word in lexicon.", suggestedWords = listOf(word))
                 } else {
                     AssistantTurn(
                         "$label for $word: ${lemmas.take(5).joinToString(", ")}.",

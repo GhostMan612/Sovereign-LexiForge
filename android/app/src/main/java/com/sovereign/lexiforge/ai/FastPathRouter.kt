@@ -182,7 +182,8 @@ class FastPathRouter(
 
     private fun handleSoundOut(word: String, soundOut: Boolean): AssistantTurn {
         val dossier = lexicon.lookupDossier(word)
-        val syls = dossier?.syllableText?.split("·")?.filter { it.isNotBlank() } ?: listOf(word)
+        val syls = dossier?.syllableText?.split("·")?.filter { it.isNotBlank() }
+            ?.ifEmpty { listOf(word) } ?: listOf(word)
         return if (soundOut) {
             voiceOutput.soundItOut(syls)
             AssistantTurn(
