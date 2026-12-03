@@ -8,6 +8,7 @@ import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.lexicon.OntologyNeighbor
 import com.sovereign.lexiforge.data.lexicon.RhymeMatch
 import com.sovereign.lexiforge.data.lexicon.WordDossier
+import com.sovereign.lexiforge.voice.VoiceOutputEngine
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -31,12 +32,16 @@ class DossierViewModel internal constructor(
     private val lexicon: LexiconRepository,
     private val ioDispatcher: CoroutineDispatcher,
     private val epochDayProvider: () -> Long,
+    private val voiceOutput: VoiceOutputEngine? = null,
+    private val isAutoReadEnabled: () -> Boolean = { false },
 ) : AndroidViewModel(application) {
     constructor(application: Application) : this(
         application = application,
         lexicon = (application as LexiForgeApp).lexiconRepo,
         ioDispatcher = Dispatchers.IO,
         epochDayProvider = { LocalDate.now().toEpochDay() },
+        voiceOutput = (application as LexiForgeApp).voiceOutput,
+        isAutoReadEnabled = { (application as LexiForgeApp).settings.isAutoReadAfterSearchEnabled() },
     )
 
     data class UiState(
@@ -73,41 +78,46 @@ class DossierViewModel internal constructor(
                         !current.word.equals(trimmed, ignoreCase = true) ||
                         (!current.isLoading && current.dossier == null && current.error == null)
                     ) {
-                        load(trimmed, isWordOfTheDay = false)
+                        load(trimmed, isWordOfTheDay = false, triggerAutoRead = true)
                     }
                 }
         }
     }
 
     fun onQueryChange(text: String) {
+        voiceOutput?.stop()
         _query.value = text
         _uiState.update { it.copy(query = text) }
     }
 
-    /** Clears the search box and returns to the Word of the Day home view. */
+    /** Clears the search box, stops playback, and returns to the Word of the Day home view. */
     fun clearQuery() {
+        voiceOutput?.stop()
         _query.value = ""
         _uiState.update { it.copy(query = "", isWordOfTheDay = true, error = null) }
         loadWordOfTheDay()
     }
 
     /** Pick a word from a chip, the mind map, or the voice orb. */
-    fun selectWord(word: String) {
+    fun selectWord(word: String, allowAutoRead: Boolean = true) {
         val trimmed = word.trim().lowercase(Locale.ROOT)
         if (trimmed.isEmpty()) {
             clearQuery()
             return
         }
+        if (allowAutoRead) {
+            voiceOutput?.stop()
+        }
         _query.value = trimmed
         _uiState.update { it.copy(query = trimmed, word = trimmed, isWordOfTheDay = false, error = null) }
-        load(trimmed, isWordOfTheDay = false)
+        load(trimmed, isWordOfTheDay = false, triggerAutoRead = allowAutoRead)
     }
 
     fun setRelation(relation: String) {
         _uiState.update { it.copy(relation = relation) }
         val lemma = _uiState.value.dossier?.lemma ?: _uiState.value.word
         if (lemma.isNotBlank()) {
-            load(lemma, isWordOfTheDay = _uiState.value.isWordOfTheDay)
+            load(lemma, isWordOfTheDay = _uiState.value.isWordOfTheDay, triggerAutoRead = false)
         }
     }
 
@@ -132,19 +142,23 @@ class DossierViewModel internal constructor(
                 }
                 return@launch
             }
-            loadDossierIntoState(daily, isWordOfTheDay = true)
+            loadDossierIntoState(daily, isWordOfTheDay = true, triggerAutoRead = false)
         }
     }
 
-    private fun load(word: String, isWordOfTheDay: Boolean) {
+    private fun load(word: String, isWordOfTheDay: Boolean, triggerAutoRead: Boolean) {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, word = word, isWordOfTheDay = isWordOfTheDay, error = null) }
-            loadDossierIntoState(word, isWordOfTheDay = isWordOfTheDay)
+            loadDossierIntoState(word, isWordOfTheDay = isWordOfTheDay, triggerAutoRead = triggerAutoRead)
         }
     }
 
-    private suspend fun loadDossierIntoState(word: String, isWordOfTheDay: Boolean) {
+    private suspend fun loadDossierIntoState(
+        word: String,
+        isWordOfTheDay: Boolean,
+        triggerAutoRead: Boolean,
+    ) {
         val dossier = withContext(ioDispatcher) { runCatching { lexicon.lookupDossier(word) }.getOrNull() }
         kotlin.coroutines.coroutineContext.ensureActive()
         if (dossier == null) {
@@ -180,6 +194,9 @@ class DossierViewModel internal constructor(
                 ontology = ontology,
                 error = null,
             )
+        }
+        if (!isWordOfTheDay && triggerAutoRead && isAutoReadEnabled()) {
+            voiceOutput?.speakCadence(DossierSpeechFormatter.formatOverview(dossier, maxSenses = 2))
         }
     }
 }

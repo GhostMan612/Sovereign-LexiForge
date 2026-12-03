@@ -5,8 +5,10 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
+import com.sovereign.lexiforge.voice.VoiceOutputEngine
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -137,7 +139,7 @@ class DossierViewModelTest {
         try {
             val app = mockk<Application>(relaxed = true)
             // 3 eligible words: [cordial, fragile, vigilant]. 20001 % 3 == 0 -> cordial.
-            val vmDay0 = DossierViewModel(app, repo, testDispatcher) { 20_001L }
+            val vmDay0 = DossierViewModel(app, repo, testDispatcher, epochDayProvider = { 20_001L })
             assertEquals("", vmDay0.uiState.value.query)
             assertTrue(vmDay0.uiState.value.isWordOfTheDay)
 
@@ -149,14 +151,14 @@ class DossierViewModelTest {
             assertNull(vmDay0.uiState.value.error)
 
             // Next epoch day rotates deterministically: 20002 % 3 == 1 -> fragile.
-            val vmDay1 = DossierViewModel(app, repo, testDispatcher) { 20_002L }
+            val vmDay1 = DossierViewModel(app, repo, testDispatcher, epochDayProvider = { 20_002L })
             advanceUntilIdle()
             assertEquals("", vmDay1.uiState.value.query)
             assertTrue(vmDay1.uiState.value.isWordOfTheDay)
             assertEquals("fragile", vmDay1.uiState.value.dossier?.lemma)
 
             // Day +2 -> vigilant (never rhythm, petrichor, or Apollo).
-            val vmDay2 = DossierViewModel(app, repo, testDispatcher) { 20_003L }
+            val vmDay2 = DossierViewModel(app, repo, testDispatcher, epochDayProvider = { 20_003L })
             advanceUntilIdle()
             assertEquals("vigilant", vmDay2.uiState.value.dossier?.lemma)
         } finally {
@@ -168,7 +170,7 @@ class DossierViewModelTest {
         val repo = buildRepository()
         try {
             val app = mockk<Application>(relaxed = true)
-            val vm = DossierViewModel(app, repo, testDispatcher) { 20_001L }
+            val vm = DossierViewModel(app, repo, testDispatcher, epochDayProvider = { 20_001L })
             advanceUntilIdle()
             assertEquals("cordial", vm.uiState.value.dossier?.lemma)
             assertEquals("", vm.uiState.value.query)
@@ -186,6 +188,56 @@ class DossierViewModelTest {
             assertTrue(vm.uiState.value.isWordOfTheDay)
             assertEquals("cordial", vm.uiState.value.dossier?.lemma)
             assertNull(vm.uiState.value.error)
+        } finally {
+            repo.invalidate()
+        }
+    }
+
+    @Test fun `auto-read skips cold-start Word of the Day, speaks explicit search, and cancels on typing or clear`() = runTest(testDispatcher) {
+        val repo = buildRepository()
+        try {
+            val app = mockk<Application>(relaxed = true)
+            val voiceOutput = mockk<VoiceOutputEngine>(relaxed = true)
+            var autoRead = true
+            val vm = DossierViewModel(
+                application = app,
+                lexicon = repo,
+                ioDispatcher = testDispatcher,
+                epochDayProvider = { 20_001L },
+                voiceOutput = voiceOutput,
+                isAutoReadEnabled = { autoRead },
+            )
+            advanceUntilIdle()
+            assertEquals("cordial", vm.uiState.value.dossier?.lemma)
+            // Cold-start Word of the Day must never auto-read.
+            verify(exactly = 0) { voiceOutput.speakCadence(any()) }
+
+            // Selecting a word triggers top-2 overview read-aloud.
+            vm.selectWord("fragile")
+            advanceUntilIdle()
+            verify(exactly = 1) {
+                voiceOutput.speakCadence(match { it.startsWith("fragile.") && it.contains("Easily broken") && it.contains("Etymology:") })
+            }
+
+            // Typing a new query cancels current playback immediately, then auto-reads once debounce completes.
+            vm.onQueryChange("vigilant")
+            verify(atLeast = 1) { voiceOutput.stop() }
+            advanceUntilIdle()
+            verify(exactly = 1) {
+                voiceOutput.speakCadence(match { it.startsWith("vigilant.") && it.contains("Keeping careful watch") })
+            }
+
+            // Clearing the query cancels playback and restores Word of the Day without auto-reading.
+            vm.clearQuery()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.isWordOfTheDay)
+            verify(exactly = 2) { voiceOutput.speakCadence(any()) }
+
+            // Disabling auto-read prevents reading subsequent selections.
+            autoRead = false
+            vm.selectWord("petrichor")
+            advanceUntilIdle()
+            verify(exactly = 2) { voiceOutput.speakCadence(any()) }
         } finally {
             repo.invalidate()
         }

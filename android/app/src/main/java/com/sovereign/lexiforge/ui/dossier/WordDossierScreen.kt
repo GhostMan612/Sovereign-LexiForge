@@ -6,18 +6,23 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -34,6 +39,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -64,6 +73,12 @@ fun WordDossierScreen(
 ) {
     val state by vm.uiState.collectAsState()
     val activeSyl by voiceOutput.activeSyllableIndex.collectAsState()
+    val isSpeaking by voiceOutput.isSpeaking.collectAsState()
+    var activeReadSection by remember(state.dossier?.lemma) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(isSpeaking) {
+        if (!isSpeaking) activeReadSection = null
+    }
 
     LaunchedEffect(state.dossier?.lemma) {
         if (state.dossier != null) soundscape.playWordOpen()
@@ -204,18 +219,80 @@ fun WordDossierScreen(
             }
 
             Spacer(Modifier.height(16.dp))
-            Section("Etymology") {
+            Section(
+                title = "Etymology",
+                action = {
+                    val readingEtymology = isSpeaking && activeReadSection == "etymology"
+                    SectionListenAction(
+                        isActive = readingEtymology,
+                        enabled = !dossier.etymologySummary.isNullOrBlank(),
+                        onClick = {
+                            if (readingEtymology) {
+                                voiceOutput.stop()
+                            } else {
+                                activeReadSection = "etymology"
+                                voiceOutput.speakCadence(DossierSpeechFormatter.formatEtymology(dossier))
+                            }
+                        },
+                    )
+                },
+            ) {
                 Text(dossier.etymologySummary ?: "No etymology summary in the local lexicon.", color = InkPrimary)
             }
 
             Spacer(Modifier.height(16.dp))
-            Section("Meanings") {
-                dossier.senses.forEach { sense ->
-                    Text("${sense.order + 1}. ${sense.definition}", color = InkPrimary)
+            Section(
+                title = "Meanings",
+                action = {
+                    val readingMeanings = isSpeaking && activeReadSection == "meanings"
+                    SectionListenAction(
+                        isActive = readingMeanings,
+                        enabled = dossier.senses.isNotEmpty(),
+                        onClick = {
+                            if (readingMeanings) {
+                                voiceOutput.stop()
+                            } else {
+                                activeReadSection = "meanings"
+                                voiceOutput.speakCadence(DossierSpeechFormatter.formatMeanings(dossier, maxSenses = 3))
+                            }
+                        },
+                    )
+                },
+            ) {
+                dossier.senses.forEachIndexed { idx, sense ->
+                    Text("${idx + 1}. ${sense.definition}", color = InkPrimary)
                     if (sense.tags.isNotEmpty()) Text(sense.tags.joinToString(" · "), color = InkMuted, fontSize = 12.sp)
                     sense.example?.let { Text("“$it”", color = InkMuted, fontSize = 12.sp) }
                     Spacer(Modifier.height(6.dp))
                 }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    if (isSpeaking) {
+                        voiceOutput.stop()
+                    } else {
+                        activeReadSection = "overview"
+                        voiceOutput.speakCadence(DossierSpeechFormatter.formatOverview(dossier, maxSenses = 3))
+                    }
+                },
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, if (isSpeaking) DoubletCoral else RhymeCyan),
+            ) {
+                Icon(
+                    imageVector = if (isSpeaking) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
+                    contentDescription = null,
+                    tint = if (isSpeaking) DoubletCoral else RhymeCyan,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (isSpeaking) "Stop Reading" else "Read Etymology & Meanings",
+                    color = if (isSpeaking) DoubletCoral else RhymeCyan,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
 
             Spacer(Modifier.height(16.dp))
@@ -279,10 +356,53 @@ private fun ExploreSection(excludeWord: String?, onSelect: (String) -> Unit) {
 }
 
 @Composable
-private fun Section(title: String, content: @Composable () -> Unit) {
-    Text(title, color = LivingGold, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+private fun Section(
+    title: String,
+    action: (@Composable () -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, color = LivingGold, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+        action?.invoke()
+    }
     Spacer(Modifier.height(6.dp))
     content()
+}
+
+@Composable
+private fun SectionListenAction(
+    isActive: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val accent = if (isActive) DoubletCoral else RhymeCyan
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled || isActive,
+        shape = RoundedCornerShape(50),
+        border = BorderStroke(1.dp, if (enabled || isActive) accent else HairlineBorder),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+        modifier = Modifier.height(30.dp),
+    ) {
+        Icon(
+            imageVector = if (isActive) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
+            contentDescription = null,
+            tint = if (enabled || isActive) accent else InkMuted,
+            modifier = Modifier.size(14.dp),
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = if (isActive) "Stop" else "Listen",
+            color = if (enabled || isActive) accent else InkMuted,
+            fontSize = 12.sp,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
 }
 
 @Composable

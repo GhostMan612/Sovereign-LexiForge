@@ -82,6 +82,17 @@ class AiSettingsTest {
         assertTrue(settings.isSfxEnabled())
     }
 
+    @Test fun `autoReadAfterSearch defaults to false and persists across loads without touching secrets`() {
+        val settings = AiSettings(context, secrets)
+        assertFalse(settings.isAutoReadAfterSearchEnabled())
+        settings.saveAutoReadAfterSearch(true)
+        assertTrue(settings.isAutoReadAfterSearchEnabled())
+        assertEquals(true, values["auto_read_after_search"])
+        settings.saveAutoReadAfterSearch(false)
+        assertFalse(settings.isAutoReadAfterSearchEnabled())
+        verify(exactly = 0) { secrets.write(any()) }
+    }
+
     @Test fun `save does not put API key in ordinary preferences`() {
         AiSettings(context, secrets).save(AiConfig(apiKey = "new-key"))
         verify { secrets.write("new-key") }

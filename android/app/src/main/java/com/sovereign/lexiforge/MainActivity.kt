@@ -179,7 +179,7 @@ fun LexiForgeRoot(
 
     LaunchedEffect(Unit) {
         voiceVm.navigationEvents.collect { event ->
-            dossierVm.selectWord(event.word)
+            dossierVm.selectWord(event.word, allowAutoRead = false)
             val toRoots = event.target == NavigationTarget.ROOT_MAP
             if (toRoots) etymologyVm.load(event.word)
             activeTab = if (toRoots) LexiTab.ETYMOLOGY else LexiTab.DOSSIER
