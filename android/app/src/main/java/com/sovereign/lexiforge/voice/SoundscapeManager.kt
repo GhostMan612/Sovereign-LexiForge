@@ -43,7 +43,7 @@ class SoundscapeManager(private val context: Context) {
     private val _sfxEnabled = MutableStateFlow(true)
     val sfxEnabled: StateFlow<Boolean> = _sfxEnabled.asStateFlow()
 
-    private fun playRaw(name: String, rate: Float = 1.0f, volume: Float = 0.7f) {
+    private fun playRaw(name: String, rate: Float = 1.0f, volume: Float = 0.7f, queueIfLoading: Boolean = true) {
         synchronized(soundLock) {
         if (released || !_sfxEnabled.value) return
         val soundId = loaded.getOrPut(name) {
@@ -52,7 +52,7 @@ class SoundscapeManager(private val context: Context) {
         }
         if (soundId != 0) {
             if (soundId in ready) pool.play(soundId, volume, volume, 1, 0, rate)
-            else pending[soundId] = rate to volume
+            else if (queueIfLoading) pending[soundId] = rate to volume
         }
         }
     }
@@ -68,6 +68,13 @@ class SoundscapeManager(private val context: Context) {
     fun playNodeBloom(depth: Int) = playRaw("sfx_node_bloom", rate = (0.95f + depth * 0.08f).coerceAtMost(1.4f))
     fun playPinSnap() = playRaw("sfx_pin_snap")
     fun playSyllableTick() = playRaw("sfx_syllable_tick", volume = 0.45f)
+    fun playMetronomeTick(isDownbeat: Boolean) = playRaw(
+        "sfx_syllable_tick",
+        rate = if (isDownbeat) 1.35f else 1.0f,
+        volume = if (isDownbeat) 0.65f else 0.45f,
+        // A late loaded tick is no longer on the beat (and could arrive after Pause).
+        queueIfLoading = false,
+    )
     fun playVoiceWake() = playRaw("sfx_voice_wake")
     fun playVoiceDone() = playRaw("sfx_voice_done")
 

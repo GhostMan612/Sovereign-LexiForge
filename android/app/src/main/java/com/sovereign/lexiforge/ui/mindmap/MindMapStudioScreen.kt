@@ -2,12 +2,18 @@ package com.sovereign.lexiforge.ui.mindmap
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +26,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -30,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,9 +50,15 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sovereign.lexiforge.data.studio.MapNodeEntity
+import com.sovereign.lexiforge.studio.BeatStatus
+import com.sovereign.lexiforge.studio.FlowPattern
+import com.sovereign.lexiforge.ui.theme.DoubletCoral
 import com.sovereign.lexiforge.ui.theme.HairlineBorder
 import com.sovereign.lexiforge.ui.theme.InkMuted
 import com.sovereign.lexiforge.ui.theme.InkPrimary
@@ -90,7 +104,7 @@ fun MindMapStudioScreen(
         else -> SlantViolet
     }
 
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("Poem & Song Mind Map Studio", color = LivingGold, fontWeight = FontWeight.Bold)
         state.error?.let { Text(it, color = InkMuted) }
         Spacer(Modifier.height(8.dp))
@@ -229,6 +243,8 @@ fun MindMapStudioScreen(
         }
 
         Spacer(Modifier.height(8.dp))
+        PocketAndFlowCard(vm)
+        Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = state.lyrics,
@@ -245,10 +261,24 @@ fun MindMapStudioScreen(
             }
         }
         Spacer(Modifier.height(8.dp))
-        Button(
-            onClick = { onSpeakText(state.lyrics) },
-            colors = ButtonDefaults.buttonColors(containerColor = LivingGold, contentColor = ObsidianBg),
-        ) { Text("Read Cadence") }
+        val speaking by vm.isSpeaking.collectAsState()
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { onSpeakText(state.lyrics) },
+                enabled = state.lyrics.isNotBlank(),
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = LivingGold, contentColor = ObsidianBg),
+            ) { Text("Read Cadence", maxLines = 1, softWrap = false) }
+            Button(
+                onClick = vm::spitFlow,
+                enabled = state.flowLine.isNotBlank() && state.flowAnalysis != null,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = LivingGold, contentColor = ObsidianBg),
+            ) { Text("Spit Flow", maxLines = 1, softWrap = false) }
+        }
+        if (speaking) TextButton(onClick = vm::stopSpeech) { Text("Stop Speech") }
     }
 
     state.quickSpawnTarget?.let { target ->
@@ -276,5 +306,84 @@ fun MindMapStudioScreen(
             confirmButton = {},
             dismissButton = { TextButton(onClick = vm::dismissQuickSpawn) { Text("Close") } },
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PocketAndFlowCard(vm: StudioViewModel) {
+    val state by vm.uiState.collectAsState()
+    val running by vm.metronomeRunning.collectAsState()
+    val metronomeBeat by vm.metronomeBeat.collectAsState()
+    val speechBeat by vm.activeBeatIndex.collectAsState()
+    val sfxEnabled by vm.sfxEnabled.collectAsState()
+    val activeBeat = if (speechBeat >= 0) speechBeat else metronomeBeat
+    var expanded by rememberSaveable { mutableStateOf(true) }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SlateSurface),
+        border = BorderStroke(1.dp, HairlineBorder),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(
+                onClick = { expanded = !expanded },
+                contentPadding = PaddingValues(0.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Pocket & Flow  ${if (expanded) "−" else "+"}", color = LivingGold, fontWeight = FontWeight.Bold)
+            }
+            if (expanded) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = vm::toggleMetronome, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) {
+                        Text(if (running) "Stop" else "Play", maxLines = 1, softWrap = false)
+                    }
+                    TextButton(onClick = { vm.setBpm(state.bpm - 5) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("−5") }
+                    Text("${state.bpm} BPM", color = InkPrimary, maxLines = 1, modifier = Modifier.weight(1.5f), textAlign = TextAlign.Center)
+                    TextButton(onClick = { vm.setBpm(state.bpm + 5) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("+5") }
+                    TextButton(onClick = vm::tapTempo, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Tap") }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    state.flowPattern.beats.forEachIndexed { index, target ->
+                        val slot = state.flowAnalysis?.slots?.getOrNull(index)
+                        val accent = when {
+                            activeBeat == index -> LivingGold
+                            slot?.status == BeatStatus.OVER -> DoubletCoral
+                            slot?.status == BeatStatus.LOCKED -> OntologyEmerald
+                            else -> InkMuted
+                        }
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = accent.copy(alpha = 0.12f)),
+                            border = BorderStroke(1.dp, accent),
+                            modifier = Modifier.weight(1f)
+                                .semantics { contentDescription = "Beat ${index + 1}, target $target, actual ${slot?.actualSyllables ?: 0}, ${slot?.status ?: "loading"}" }
+                                .clickable { vm.cycleBeat(index) },
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("B${index + 1}", color = accent, fontSize = 11.sp)
+                                Text("$target", color = accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                                Text("${slot?.actualSyllables ?: "–"}/$target", color = accent, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+                // FlowRow allows whole chips to move on narrow displays, never the chip label.
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    FlowPattern.PRESETS.forEach { pattern ->
+                        FilterChip(
+                            selected = state.flowPattern.beats == pattern.beats,
+                            onClick = { vm.selectFlowPattern(pattern) },
+                            label = { Text(pattern.name, maxLines = 1, softWrap = false, fontSize = 11.sp) },
+                        )
+                    }
+                }
+                Text("Last lyric line · tap a pad to change its target", color = InkMuted, fontSize = 10.sp)
+                if (!sfxEnabled) Text("Metronome is muted by the SFX setting.", color = InkMuted, fontSize = 10.sp)
+                Text("TTS timing is approximate; long chunks may overrun a beat.", color = InkMuted, fontSize = 10.sp)
+            }
+        }
     }
 }

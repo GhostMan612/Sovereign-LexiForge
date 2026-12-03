@@ -2,6 +2,7 @@ package com.sovereign.lexiforge.ai
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.sovereign.lexiforge.studio.FlowPattern
 import io.mockk.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -80,6 +81,23 @@ class AiSettingsTest {
         assertFalse(settings.isSfxEnabled())
         settings.saveSfxEnabled(true)
         assertTrue(settings.isSfxEnabled())
+    }
+
+    @Test fun `flow pattern persists 2-1-4-2 independently of AI configuration and secrets`() {
+        val settings = AiSettings(context, secrets)
+        settings.saveFlowPattern(FlowPattern.CHOPPER_SURGE)
+        assertEquals("2-1-4-2", values["flow_pattern"])
+        assertEquals(FlowPattern.CHOPPER_SURGE, AiSettings(context, secrets).loadFlowPattern())
+        verify(exactly = 0) { secrets.read() }
+        verify(exactly = 0) { secrets.write(any()) }
+    }
+
+    @Test fun `custom targets persist and malformed flow settings recover to chopper`() {
+        val settings = AiSettings(context, secrets)
+        settings.saveFlowPattern(FlowPattern("Custom", listOf(0, 1, 6, 3)))
+        assertEquals(listOf(0, 1, 6, 3), settings.loadFlowPattern().beats)
+        values["flow_pattern"] = "2-1-9-2"
+        assertEquals(FlowPattern.CHOPPER_SURGE, settings.loadFlowPattern())
     }
 
     @Test fun `autoReadAfterSearch defaults to false and persists across loads without touching secrets`() {

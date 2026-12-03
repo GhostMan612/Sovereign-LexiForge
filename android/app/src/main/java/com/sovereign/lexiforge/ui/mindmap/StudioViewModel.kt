@@ -8,7 +8,9 @@ import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.studio.LyricLineEntity
 import com.sovereign.lexiforge.data.studio.MapEdgeEntity
 import com.sovereign.lexiforge.data.studio.MapNodeEntity
-import com.sovereign.lexiforge.data.studio.MindMapEntity
+import com.sovereign.lexiforge.studio.FlowBarAnalysis
+import com.sovereign.lexiforge.studio.FlowGridEngine
+import com.sovereign.lexiforge.studio.FlowPattern
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -20,6 +22,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.Locale
 
 enum class QuickSpawnAction(val label: String, val branchType: String) {
@@ -45,18 +49,32 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val quickSpawnTarget: MapNodeEntity? = null,
         val isLoading: Boolean = true,
         val error: String? = null,
+        val bpm: Int = 92,
+        val flowPattern: FlowPattern = FlowPattern.CHOPPER_SURGE,
+        val flowLine: String = "",
+        val flowAnalysis: FlowBarAnalysis? = null,
     )
 
-    private val _uiState = MutableStateFlow(UiState())
+    private val _uiState = MutableStateFlow(UiState(flowPattern = app.settings.loadFlowPattern()))
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
+    val metronomeRunning = app.metronome.isRunning
+    val metronomeBeat = app.metronome.currentBeat
+    val activeBeatIndex = app.voiceOutput.activeBeatIndex
+    val isSpeaking = app.voiceOutput.isSpeaking
+    val sfxEnabled = app.soundscape.sfxEnabled
 
     private var saveJob: Job? = null
+    private var analysisJob: Job? = null
+    private val bpmSaveMutex = Mutex()
+    private var bpmEdited = false
 
     init {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch {
             runCatching {
-                if (dao.getMap(mapId) == null) {
-                    dao.upsertMap(MindMapEntity(id = mapId, title = "LexiForge Studio"))
+                val map = withContext(Dispatchers.IO) { dao.ensureMap(mapId) }
+                if (!bpmEdited) {
+                    app.metronome.setBpm(map.bpm ?: 92)
+                    _uiState.update { it.copy(bpm = app.metronome.bpm.value) }
                 }
             }.onFailure { _uiState.update { state -> state.copy(error = "Could not open studio map: ${it.message}") } }
         }
@@ -76,6 +94,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     if (saveJob?.isActive != true) _uiState.update {
                         it.copy(lyrics = text, syllableCount = count.total, estimatedWords = count.estimatedWords)
                     }
+                    refreshFlowAnalysis()
                 }
             }
         }
@@ -149,6 +168,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onLyricsChange(text: String) {
         _uiState.update { it.copy(lyrics = text) }
+        refreshFlowAnalysis()
         saveJob?.cancel()
         saveJob = viewModelScope.launch(Dispatchers.IO) {
             delay(300L)
@@ -171,6 +191,80 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { state -> state.copy(error = "Could not save lyrics: ${it.message}") }
             }
         }
+    }
+
+    fun setBpm(bpm: Int) {
+        bpmEdited = true
+        app.metronome.setBpm(bpm)
+        _uiState.update { it.copy(bpm = app.metronome.bpm.value) }
+        viewModelScope.launch {
+            runCatching {
+                bpmSaveMutex.withLock {
+                    withContext(Dispatchers.IO) { dao.setBpm(mapId, app.metronome.bpm.value) }
+                }
+            }.onFailure { _uiState.update { state -> state.copy(error = "Could not save tempo: ${it.message}") } }
+        }
+    }
+
+    fun tapTempo() = setBpm(app.metronome.tapTempo())
+
+    fun toggleMetronome() {
+        if (metronomeRunning.value) app.metronome.stop() else app.metronome.start()
+    }
+
+    fun selectFlowPattern(pattern: FlowPattern) {
+        app.settings.saveFlowPattern(pattern)
+        _uiState.update { it.copy(flowPattern = pattern) }
+        refreshFlowAnalysis()
+    }
+
+    fun cycleBeat(index: Int) {
+        val beats = _uiState.value.flowPattern.beats.mapIndexed { i, count ->
+            if (i == index) FlowPattern.nextTarget(count) else count
+        }
+        selectFlowPattern(FlowPattern("Custom", beats))
+    }
+
+    private fun refreshFlowAnalysis() {
+        analysisJob?.cancel()
+        val state = _uiState.value
+        val line = state.lyrics.lines().lastOrNull { it.isNotBlank() }.orEmpty()
+        // Clear stale pads immediately when text or targets change.
+        _uiState.update { it.copy(flowLine = line, flowAnalysis = null) }
+        analysisJob = viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val analysis = FlowGridEngine.sliceLineToBeats(line, state.flowPattern) { countSyllables(it).total }
+                ensureActive()
+                _uiState.update { it.copy(flowAnalysis = analysis) }
+            }.onFailure {
+                if (it is CancellationException) throw it
+                _uiState.update { state -> state.copy(error = "Could not analyze flow: ${it.message}") }
+            }
+        }
+    }
+
+    fun spitFlow() {
+        val state = _uiState.value
+        val analysis = state.flowAnalysis ?: return
+        if (state.flowLine.isBlank()) return
+        app.voiceInput.stopListening()
+        app.voiceOutput.speakFlowBar(
+            analysis.slots.map { it.textChunk to FlowGridEngine.computeBeatRate(it.targetSyllables, state.bpm) },
+            state.bpm,
+        )
+    }
+
+    fun stopSpeech() = app.voiceOutput.stop()
+
+    fun stopPocket() {
+        app.metronome.stop()
+        app.voiceInput.stopListening()
+        app.voiceOutput.stop()
+    }
+
+    override fun onCleared() {
+        stopPocket()
+        super.onCleared()
     }
 
     private fun countSyllables(text: String) =
