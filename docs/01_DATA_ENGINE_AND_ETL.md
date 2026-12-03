@@ -19,11 +19,11 @@ Built locally via `python etl/fetch_and_build_full.py` from Kaikki English Wikti
 | `word_morphemes` | **559,621** | Word-to-morpheme links |
 | `db_meta` | **3** | Build timestamp, schema version, word count |
 
-- **Uncompressed Local Full DB:** `777.1 MB` (`777,101,312` bytes, gitignored; gzipped local copy is `313,002,771` bytes in `etl/lexicon.db.gz`, not published as a release artifact). Rebuilt 2026-12-02 from the 2026-12-02 Kaikki dump: 933,629 words, 1,219,495 senses, 557,462 etymology nodes, `pie_roots` 797.
+- **Uncompressed Full DB:** `777.1 MB` (`777,101,312` bytes, gitignored; gzipped release archive `lexicon.db.gz` is `322,615,004` bytes / `322.6 MB` decimal, SHA-256 `a8f56afd452e993c774aa375fce607c479a3293b8b458124d9755ecd88a7ec35`, attached to `v0.2.0-alpha`). Rebuilt with the 3-tier `syllable_text` waterfall (`106,872/107,393` = `99.5%` of phonetic words) and `pie_roots` backfill (`797` PIE roots): 933,629 words, 1,219,495 senses, 557,462 etymology nodes.
 - **Query Evidence:** [Real desktop SQLite output](benchmarks/lexicon_queries.md) (one sequential pass, uncontrolled OS/cache state). Rhyme searches can take tens/hundreds of milliseconds or more; this does not establish Android/FastPathRouter latency.
 - **Schema:** 12 relations (11 tables + 1 FTS5 virtual table), excluding SQLite/FTS implementation shadow tables.
 - **Bundled Seed DB:** `android/app/src/main/assets/lexicon.db` (68 words / `196 KB`, including `vigilant`, built by `etl/build_seed_db.py`).
-- **Published Release Download:** Settings installs `lexicon_slim.db.gz` from `v0.2.0-alpha` (175,679 words, `346,021,888` bytes expanded / `137,961,983` bytes gzip, SHA-256 pinned in `LexiconDownloadManager`). `syllable_text` covers 106,872/107,393 (99.51%) of words with phonetics. The full desktop build remains separately reproducible locally.
+- **Published Release Downloads:** Settings supports both `LexiconTier.SLIM` (`lexicon_slim.db.gz`, 175,679 words, `137,961,983` bytes gzip, SHA-256 `dc84583e49f8e084e80bde3c9a791e3b8712c239f4b3ab1fc0d8bfd28fe12c83`, `600 MB` free-space precheck) and `LexiconTier.FULL` (`lexicon.db.gz`, 933,629 words, `322,615,004` bytes gzip, SHA-256 `a8f56afd452e993c774aa375fce607c479a3293b8b458124d9755ecd88a7ec35`, `1,200 MB` free-space precheck) from `v0.2.0-alpha`, both pinned in `LexiconDownloadManager`. `syllable_text` covers 106,872/107,393 (99.51%) of words with phonetics.
 - **Ingestion limits:** Lemmas longer than 45 characters are skipped and senses are capped at eight per word. Etymology edges are only explicit parsed links; disconnected word/ancestor nodes explain why node counts exceed edges.
 
 ## Pre-Computed Phonetic Keys

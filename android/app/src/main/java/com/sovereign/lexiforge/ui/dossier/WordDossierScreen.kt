@@ -5,7 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,12 +16,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -78,13 +82,26 @@ fun WordDossierScreen(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .padding(PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 88.dp)),
     ) {
         OutlinedTextField(
             value = state.query,
             onValueChange = vm::onQueryChange,
             label = { Text("Search LexiForge (or reverse-describe)") },
             singleLine = true,
+            trailingIcon = if (state.query.isNotEmpty()) {
+                {
+                    IconButton(onClick = vm::clearQuery) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Clear search",
+                            tint = InkMuted,
+                        )
+                    }
+                }
+            } else {
+                null
+            },
             modifier = Modifier.fillMaxWidth(),
         )
 
@@ -94,13 +111,7 @@ fun WordDossierScreen(
 
         if (state.dossier == null) {
             Spacer(Modifier.height(8.dp))
-            Text("Explore the seed lexicon", color = LivingGold, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                EXPLORE_SEEDS.forEach { seed ->
-                    AssistChip(onClick = { vm.selectWord(seed) }, label = { Text(seed) })
-                }
-            }
+            ExploreSection(excludeWord = null, onSelect = vm::selectWord)
             Spacer(Modifier.height(12.dp))
         }
 
@@ -112,11 +123,25 @@ fun WordDossierScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.padding(18.dp)) {
+                    if (state.query.isBlank() && state.isWordOfTheDay) {
+                        Text(
+                            text = "WORD OF THE DAY",
+                            color = RhymeCyan,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.2.sp,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
                     Text(dossier.lemma.replaceFirstChar { it.uppercase() }, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = LivingGold)
                     Spacer(Modifier.height(8.dp))
 
                     // Pills come from hyphenation in lexicon.db; the highlight follows TTS playback.
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         syllables.forEachIndexed { index, syllable ->
                             val lit = index == activeSyl
                             Surface(
@@ -173,6 +198,11 @@ fun WordDossierScreen(
                 }
             }
 
+            if (state.query.isBlank()) {
+                Spacer(Modifier.height(14.dp))
+                ExploreSection(excludeWord = dossier.lemma, onSelect = vm::selectWord)
+            }
+
             Spacer(Modifier.height(16.dp))
             Section("Etymology") {
                 Text(dossier.etymologySummary ?: "No etymology summary in the local lexicon.", color = InkPrimary)
@@ -208,18 +238,42 @@ fun WordDossierScreen(
 
             Spacer(Modifier.height(16.dp))
             Section("Ontology") {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     RELATIONS.forEach { relation ->
                         FilterChip(
                             selected = state.relation == relation,
                             onClick = { vm.setRelation(relation) },
-                            label = { Text(relation) },
+                            label = { Text(relation, maxLines = 1, softWrap = false) },
                         )
                     }
                 }
                 Spacer(Modifier.height(8.dp))
                 WordChips(state.ontology.map { it.lemma }, OntologyEmerald, vm::selectWord)
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ExploreSection(excludeWord: String?, onSelect: (String) -> Unit) {
+    val seeds = EXPLORE_SEEDS.filterNot { excludeWord != null && it.equals(excludeWord, ignoreCase = true) }
+    Text("Explore", color = LivingGold, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+    Spacer(Modifier.height(6.dp))
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        seeds.forEach { seed ->
+            AssistChip(
+                onClick = { onSelect(seed) },
+                label = { Text(seed, maxLines = 1, softWrap = false) },
+            )
         }
     }
 }

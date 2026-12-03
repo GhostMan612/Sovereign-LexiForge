@@ -1,0 +1,193 @@
+package com.sovereign.lexiforge.ui.dossier
+
+import android.app.Application
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import com.sovereign.lexiforge.data.lexicon.LexiconRepository
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.sql.DriverManager
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class DossierViewModelTest {
+    @get:Rule val temporary = TemporaryFolder()
+
+    private val testDispatcher = StandardTestDispatcher()
+
+    @Before fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @After fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    private fun jdbcSqliteOpener(): (File) -> SQLiteDatabase = { file ->
+        val connection = DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}")
+        var open = true
+        val db = mockk<SQLiteDatabase>(relaxed = true)
+        every { db.isOpen } answers { open }
+        every { db.close() } answers {
+            open = false
+            connection.close()
+        }
+        every { db.rawQuery(any(), any()) } answers {
+            val sql = firstArg<String>()
+            val args = secondArg<Array<String>?>()
+            val rows = mutableListOf<Array<Any?>>()
+            connection.prepareStatement(sql).use { stmt ->
+                args?.forEachIndexed { idx, value -> stmt.setString(idx + 1, value) }
+                stmt.executeQuery().use { rs ->
+                    val cols = rs.metaData.columnCount
+                    while (rs.next()) {
+                        rows += Array(cols) { i -> rs.getObject(i + 1) }
+                    }
+                }
+            }
+            materializedCursor(rows)
+        }
+        db
+    }
+
+    private fun materializedCursor(rows: List<Array<Any?>>): Cursor {
+        var index = -1
+        val cursor = mockk<Cursor>(relaxed = true)
+        every { cursor.moveToFirst() } answers {
+            if (rows.isEmpty()) false else {
+                index = 0
+                true
+            }
+        }
+        every { cursor.moveToNext() } answers {
+            if (index + 1 < rows.size) {
+                index += 1
+                true
+            } else {
+                false
+            }
+        }
+        every { cursor.getString(any()) } answers { rows[index][firstArg()]?.toString() }
+        every { cursor.getLong(any()) } answers { (rows[index][firstArg()] as Number).toLong() }
+        every { cursor.getInt(any()) } answers { (rows[index][firstArg()] as Number).toInt() }
+        every { cursor.isNull(any()) } answers { rows[index][firstArg()] == null }
+        return cursor
+    }
+
+    private fun buildRepository(): LexiconRepository {
+        val filesDir = temporary.newFolder()
+        val dbFile = File(filesDir, "lexicon.db")
+        DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}").use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("CREATE TABLE db_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                st.execute("CREATE TABLE words (id INTEGER PRIMARY KEY, lemma TEXT NOT NULL, lemma_lower TEXT NOT NULL, pos TEXT NOT NULL, ipa TEXT, syllable_text TEXT, syllable_count INTEGER, stress_pattern TEXT, freq_rank INTEGER NOT NULL DEFAULT 999999, first_era TEXT, etymology_summary TEXT)")
+                st.execute("CREATE TABLE senses (id INTEGER PRIMARY KEY, word_id INTEGER NOT NULL, sense_order INTEGER NOT NULL, definition TEXT NOT NULL, tags TEXT, example TEXT)")
+                st.execute("CREATE TABLE phonetics (id INTEGER PRIMARY KEY, word_id INTEGER NOT NULL, pron_variant INTEGER NOT NULL DEFAULT 0, arpabet TEXT NOT NULL, rhyme_key_primary TEXT NOT NULL, rhyme_key_tail TEXT NOT NULL, vowel_skeleton TEXT NOT NULL, tail_vowels TEXT NOT NULL, consonant_tail TEXT NOT NULL, onset TEXT NOT NULL)")
+                st.execute("CREATE TABLE ontology_edges (src_word_id INTEGER NOT NULL, dst_word_id INTEGER NOT NULL, rel_type TEXT NOT NULL, source TEXT NOT NULL)")
+                st.execute("CREATE TABLE morphemes (id INTEGER PRIMARY KEY, form TEXT NOT NULL, kind TEXT NOT NULL, origin_lang TEXT, meaning TEXT)")
+                st.execute("CREATE TABLE word_morphemes (word_id INTEGER NOT NULL, morpheme_id INTEGER NOT NULL, position INTEGER NOT NULL)")
+                st.execute("CREATE TABLE doublet_pairs (word_id_a INTEGER NOT NULL, word_id_b INTEGER NOT NULL, shared_root_hint TEXT)")
+
+                // Eligible Word-of-the-Day pool ordered by freq_rank:
+                // index 0: cordial (rank 100), index 1: fragile (rank 200), index 2: vigilant (rank 300)
+                st.execute("INSERT INTO words VALUES (1, 'cordial', 'cordial', 'adj', '/ˈkɔːr.dʒəl/', 'cor·dial', 2, '10', 100, '14c Latin', 'From Latin cor (heart).')")
+                st.execute("INSERT INTO words VALUES (2, 'fragile', 'fragile', 'adj', '/ˈfrædʒ.əl/', 'frag·ile', 2, '10', 200, '16c Latin', 'From Latin fragilis (easily broken).')")
+                st.execute("INSERT INTO words VALUES (3, 'vigilant', 'vigilant', 'adj', '/ˈvɪdʒ.ɪ.lənt/', 'vig·i·lant', 3, '100', 300, '15c Latin', 'From Latin vigilare (to keep watch).')")
+                // Duplicate POS row for cordial should be deduplicated out of the daily pool.
+                st.execute("INSERT INTO words VALUES (4, 'cordial', 'cordial', 'noun', '/ˈkɔːr.dʒəl/', 'cor·dial', 2, '10', 400, '14c Latin', 'A sweet liqueur.')")
+                // Missing syllable_text -> excluded from Word-of-the-Day pool despite low freq_rank.
+                st.execute("INSERT INTO words VALUES (5, 'rhythm', 'rhythm', 'noun', '/ˈrɪð.əm/', NULL, 2, '10', 50, '16c Greek', 'From Greek rhythmos.')")
+                // Missing etymology_summary -> excluded from Word-of-the-Day pool despite low freq_rank.
+                st.execute("INSERT INTO words VALUES (6, 'petrichor', 'petrichor', 'noun', '/ˈpɛt.rɪ.kɔːr/', 'pe·tri·chor', 3, '100', 60, '20c English', NULL)")
+                // Proper noun -> excluded from Word-of-the-Day pool.
+                st.execute("INSERT INTO words VALUES (7, 'Apollo', 'apollo', 'name', '/əˈpɒl.oʊ/', 'A·pol·lo', 3, '010', 70, 'Greek', 'From Greek Apollon.')")
+                // Bound suffix morpheme -> excluded from Word-of-the-Day pool despite very low freq_rank.
+                st.execute("INSERT INTO words VALUES (8, '-long', '-long', 'suffix', '/lɔːŋ/', 'long', 1, '1', 10, 'Old English', 'From long.')")
+
+                st.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (1, 0, 'Warm and friendly.')")
+                st.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (2, 0, 'Easily broken or damaged.')")
+                st.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (3, 0, 'Keeping careful watch.')")
+                st.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (6, 0, 'The scent of rain on dry earth.')")
+            }
+        }
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        return LexiconRepository(context, jdbcSqliteOpener())
+    }
+
+    @Test fun `cold launch starts with empty query and loads deterministic Word of the Day`() = runTest(testDispatcher) {
+        val repo = buildRepository()
+        try {
+            val app = mockk<Application>(relaxed = true)
+            // 3 eligible words: [cordial, fragile, vigilant]. 20001 % 3 == 0 -> cordial.
+            val vmDay0 = DossierViewModel(app, repo, testDispatcher) { 20_001L }
+            assertEquals("", vmDay0.uiState.value.query)
+            assertTrue(vmDay0.uiState.value.isWordOfTheDay)
+
+            advanceUntilIdle()
+            assertEquals("", vmDay0.uiState.value.query)
+            assertTrue(vmDay0.uiState.value.isWordOfTheDay)
+            assertEquals("cordial", vmDay0.uiState.value.word)
+            assertEquals("cordial", vmDay0.uiState.value.dossier?.lemma)
+            assertNull(vmDay0.uiState.value.error)
+
+            // Next epoch day rotates deterministically: 20002 % 3 == 1 -> fragile.
+            val vmDay1 = DossierViewModel(app, repo, testDispatcher) { 20_002L }
+            advanceUntilIdle()
+            assertEquals("", vmDay1.uiState.value.query)
+            assertTrue(vmDay1.uiState.value.isWordOfTheDay)
+            assertEquals("fragile", vmDay1.uiState.value.dossier?.lemma)
+
+            // Day +2 -> vigilant (never rhythm, petrichor, or Apollo).
+            val vmDay2 = DossierViewModel(app, repo, testDispatcher) { 20_003L }
+            advanceUntilIdle()
+            assertEquals("vigilant", vmDay2.uiState.value.dossier?.lemma)
+        } finally {
+            repo.invalidate()
+        }
+    }
+
+    @Test fun `selectWord populates query and clearQuery restores empty search and Word of the Day`() = runTest(testDispatcher) {
+        val repo = buildRepository()
+        try {
+            val app = mockk<Application>(relaxed = true)
+            val vm = DossierViewModel(app, repo, testDispatcher) { 20_001L }
+            advanceUntilIdle()
+            assertEquals("cordial", vm.uiState.value.dossier?.lemma)
+            assertEquals("", vm.uiState.value.query)
+
+            vm.selectWord("petrichor")
+            advanceUntilIdle()
+            assertEquals("petrichor", vm.uiState.value.query)
+            assertFalse(vm.uiState.value.isWordOfTheDay)
+            assertNotNull(vm.uiState.value.dossier)
+            assertEquals("petrichor", vm.uiState.value.dossier?.lemma)
+
+            vm.clearQuery()
+            advanceUntilIdle()
+            assertEquals("", vm.uiState.value.query)
+            assertTrue(vm.uiState.value.isWordOfTheDay)
+            assertEquals("cordial", vm.uiState.value.dossier?.lemma)
+            assertNull(vm.uiState.value.error)
+        } finally {
+            repo.invalidate()
+        }
+    }
+}

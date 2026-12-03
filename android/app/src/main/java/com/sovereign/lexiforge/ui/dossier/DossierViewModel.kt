@@ -4,33 +4,45 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sovereign.lexiforge.LexiForgeApp
+import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.lexicon.OntologyNeighbor
 import com.sovereign.lexiforge.data.lexicon.RhymeMatch
 import com.sovereign.lexiforge.data.lexicon.WordDossier
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
-import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.LocalDate
+import java.util.Locale
 
 /** Owns the search field, the dossier and all of its grounded companion data. */
 @OptIn(FlowPreview::class)
-class DossierViewModel(application: Application) : AndroidViewModel(application) {
-    private val lexicon = (application as LexiForgeApp).lexiconRepo
+class DossierViewModel internal constructor(
+    application: Application,
+    private val lexicon: LexiconRepository,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val epochDayProvider: () -> Long,
+) : AndroidViewModel(application) {
+    constructor(application: Application) : this(
+        application = application,
+        lexicon = (application as LexiForgeApp).lexiconRepo,
+        ioDispatcher = Dispatchers.IO,
+        epochDayProvider = { LocalDate.now().toEpochDay() },
+    )
 
     data class UiState(
-        val query: String = "melancholy",
-        val word: String = "melancholy",
+        val query: String = "",
+        val word: String = "",
+        val isWordOfTheDay: Boolean = true,
         val dossier: WordDossier? = null,
         val rhymes: List<RhymeMatch> = emptyList(),
         val ontology: List<OntologyNeighbor> = emptyList(),
@@ -42,16 +54,28 @@ class DossierViewModel(application: Application) : AndroidViewModel(application)
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
-    private val _query = MutableStateFlow("melancholy")
+    private val _query = MutableStateFlow("")
     private var loadJob: Job? = null
 
     init {
+        loadWordOfTheDay()
         viewModelScope.launch {
             _query.debounce(200L)
-                .filter { it.isNotBlank() }
                 .map { it.trim() }
-                .distinctUntilChanged()
-                .collect { load(it) }
+                .collect { trimmed ->
+                    val current = _uiState.value
+                    if (trimmed.isEmpty()) {
+                        if (!current.isWordOfTheDay || (!current.isLoading && current.dossier == null)) {
+                            loadWordOfTheDay()
+                        }
+                    } else if (
+                        current.isWordOfTheDay ||
+                        !current.word.equals(trimmed, ignoreCase = true) ||
+                        (!current.isLoading && current.dossier == null && current.error == null)
+                    ) {
+                        load(trimmed, isWordOfTheDay = false)
+                    }
+                }
         }
     }
 
@@ -60,57 +84,102 @@ class DossierViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(query = text) }
     }
 
+    /** Clears the search box and returns to the Word of the Day home view. */
+    fun clearQuery() {
+        _query.value = ""
+        _uiState.update { it.copy(query = "", isWordOfTheDay = true, error = null) }
+        loadWordOfTheDay()
+    }
+
     /** Pick a word from a chip, the mind map, or the voice orb. */
     fun selectWord(word: String) {
         val trimmed = word.trim().lowercase(Locale.ROOT)
+        if (trimmed.isEmpty()) {
+            clearQuery()
+            return
+        }
         _query.value = trimmed
-        _uiState.update { it.copy(query = trimmed, word = trimmed) }
-        load(trimmed)
+        _uiState.update { it.copy(query = trimmed, word = trimmed, isWordOfTheDay = false, error = null) }
+        load(trimmed, isWordOfTheDay = false)
     }
 
     fun setRelation(relation: String) {
         _uiState.update { it.copy(relation = relation) }
         val lemma = _uiState.value.dossier?.lemma ?: _uiState.value.word
-        load(lemma)
+        if (lemma.isNotBlank()) {
+            load(lemma, isWordOfTheDay = _uiState.value.isWordOfTheDay)
+        }
     }
 
-    private fun load(word: String) {
+    private fun loadWordOfTheDay() {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
-            val dossier = withContext(Dispatchers.IO) { runCatching { lexicon.lookupDossier(word) }.getOrNull() }
+            _uiState.update { it.copy(isLoading = true, isWordOfTheDay = true, error = null) }
+            val daily = withContext(ioDispatcher) {
+                runCatching { lexicon.wordOfTheDay(epochDayProvider()) }.getOrNull()
+            }
             ensureActive()
-            if (dossier == null) {
+            if (daily.isNullOrBlank()) {
                 _uiState.update {
                     it.copy(
                         isLoading = false,
+                        isWordOfTheDay = true,
                         dossier = null,
                         rhymes = emptyList(),
                         ontology = emptyList(),
-                        error = "$word was not found in the local lexicon.",
+                        error = null,
                     )
                 }
                 return@launch
             }
-            val relation = _uiState.value.relation
-            val rhymes = withContext(Dispatchers.IO) {
-                runCatching { lexicon.findRhymes(dossier.lemma, syllables = dossier.syllableCount, limit = 24) }
-                    .getOrDefault(emptyList())
-            }
-            val ontology = withContext(Dispatchers.IO) {
-                runCatching { lexicon.getOntology(dossier.id, relation) }.getOrDefault(emptyList())
-            }
-            ensureActive()
+            loadDossierIntoState(daily, isWordOfTheDay = true)
+        }
+    }
+
+    private fun load(word: String, isWordOfTheDay: Boolean) {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, word = word, isWordOfTheDay = isWordOfTheDay, error = null) }
+            loadDossierIntoState(word, isWordOfTheDay = isWordOfTheDay)
+        }
+    }
+
+    private suspend fun loadDossierIntoState(word: String, isWordOfTheDay: Boolean) {
+        val dossier = withContext(ioDispatcher) { runCatching { lexicon.lookupDossier(word) }.getOrNull() }
+        kotlin.coroutines.coroutineContext.ensureActive()
+        if (dossier == null) {
             _uiState.update {
                 it.copy(
                     isLoading = false,
-                    word = dossier.lemma,
-                    dossier = dossier,
-                    rhymes = rhymes,
-                    ontology = ontology,
-                    error = null,
+                    word = word,
+                    isWordOfTheDay = isWordOfTheDay,
+                    dossier = null,
+                    rhymes = emptyList(),
+                    ontology = emptyList(),
+                    error = if (isWordOfTheDay) null else "$word was not found in the local lexicon.",
                 )
             }
+            return
+        }
+        val relation = _uiState.value.relation
+        val rhymes = withContext(ioDispatcher) {
+            runCatching { lexicon.findRhymes(dossier.lemma, syllables = dossier.syllableCount, limit = 24) }
+                .getOrDefault(emptyList())
+        }
+        val ontology = withContext(ioDispatcher) {
+            runCatching { lexicon.getOntology(dossier.id, relation) }.getOrDefault(emptyList())
+        }
+        kotlin.coroutines.coroutineContext.ensureActive()
+        _uiState.update {
+            it.copy(
+                isLoading = false,
+                word = dossier.lemma,
+                isWordOfTheDay = isWordOfTheDay,
+                dossier = dossier,
+                rhymes = rhymes,
+                ontology = ontology,
+                error = null,
+            )
         }
     }
 }

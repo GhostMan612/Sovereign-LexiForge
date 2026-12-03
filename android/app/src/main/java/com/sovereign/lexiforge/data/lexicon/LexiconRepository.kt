@@ -6,6 +6,7 @@ import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.time.LocalDate
 import java.util.Locale
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
@@ -88,12 +89,14 @@ class LexiconRepository internal constructor(
     }
 
     private var db: SQLiteDatabase? = null
+    @Volatile private var cachedDailyPick: Pair<Long, String>? = null
     private val databaseLock = ReentrantReadWriteLock()
 
     /** Drop the cached handle so a newly downloaded DB is picked up on the next query. */
     fun invalidate() = databaseLock.write {
         runCatching { db?.close() }
         db = null
+        cachedDailyPick = null
     }
 
     /** Validate a candidate SQLite database file without blocking active readers. */
@@ -115,6 +118,7 @@ class LexiconRepository internal constructor(
         val backupFile = File(context.filesDir, "lexicon.db.bak")
         runCatching { db?.close() }
         db = null
+        cachedDailyPick = null
         backupFile.delete()
         val hadExisting = dbFile.exists()
         if (hadExisting) {
@@ -175,6 +179,72 @@ class LexiconRepository internal constructor(
             }
         }
         return out
+        }
+    }
+
+    /**
+     * Deterministic daily pick over frequent lowercase alphabetic content words with both
+     * syllable_text and etymology_summary populated, bounded by primary key id so cold launch
+     * stays fast on both 175k slim and 933k full lexicons.
+     */
+    fun wordOfTheDay(epochDay: Long = LocalDate.now().toEpochDay()): String? {
+        return databaseLock.read {
+            cachedDailyPick?.let { (cachedDay, cachedLemma) ->
+                if (cachedDay == epochDay) return cachedLemma
+            }
+            val database = ensureOpen() ?: return null
+            val candidates = mutableListOf<String>()
+            database.rawQuery(
+                """SELECT lemma,
+                          MIN(
+                              (CASE WHEN freq_rank < 0 THEN 0 WHEN freq_rank > 9999999 THEN 9999999 ELSE freq_rank END) * 10000000 +
+                              id
+                          ) AS rank_key
+                   FROM (
+                       SELECT id, lemma, lemma_lower, freq_rank
+                       FROM words
+                       WHERE id <= 8000
+                         AND lemma = lemma_lower
+                         AND pos IN ('noun', 'verb', 'adj', 'adv')
+                         AND length(lemma) >= 4
+                         AND lemma NOT GLOB '*[^a-z]*'
+                         AND syllable_text IS NOT NULL AND TRIM(syllable_text) != ''
+                         AND etymology_summary IS NOT NULL AND TRIM(etymology_summary) != ''
+                   )
+                   GROUP BY lemma_lower
+                   ORDER BY rank_key ASC, lemma_lower ASC
+                   LIMIT 365""",
+                null,
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    cursor.getString(0)?.takeIf { it.isNotBlank() }?.let { candidates += it }
+                }
+            }
+            if (candidates.isEmpty()) {
+                database.rawQuery(
+                    """SELECT lemma,
+                              MIN(
+                                  (CASE WHEN lemma = lemma_lower THEN 0 ELSE 1 END) * 100000000000000 +
+                                  (CASE WHEN freq_rank < 0 THEN 0 WHEN freq_rank > 9999999 THEN 9999999 ELSE freq_rank END) * 10000000 +
+                                  id
+                              ) AS rank_key
+                       FROM words
+                       WHERE id <= 8000
+                       GROUP BY lemma_lower
+                       ORDER BY rank_key ASC, lemma_lower ASC
+                       LIMIT 365""",
+                    null,
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        cursor.getString(0)?.takeIf { it.isNotBlank() }?.let { candidates += it }
+                    }
+                }
+            }
+            if (candidates.isEmpty()) return null
+            val index = Math.floorMod(epochDay, candidates.size.toLong()).toInt()
+            val chosen = candidates[index]
+            cachedDailyPick = epochDay to chosen
+            chosen
         }
     }
 
