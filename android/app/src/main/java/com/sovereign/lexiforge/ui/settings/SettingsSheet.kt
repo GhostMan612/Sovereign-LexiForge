@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Card
@@ -34,9 +35,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +53,8 @@ import com.sovereign.lexiforge.ai.DeviceSpecInspector
 import com.sovereign.lexiforge.ai.DownloadState
 import com.sovereign.lexiforge.ai.GgufTier
 import com.sovereign.lexiforge.ai.LocalGgufLlmProvider
+import com.sovereign.lexiforge.ai.PersonaFile
+import com.sovereign.lexiforge.ai.PersonaMemoryStore
 import com.sovereign.lexiforge.data.lexicon.LexiconTier
 import com.sovereign.lexiforge.ui.theme.HairlineBorder
 import com.sovereign.lexiforge.ui.theme.InkMuted
@@ -141,6 +146,7 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("Settings", color = LivingGold, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+            MindAndSoulEditor(app.personaStore)
 
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = androidx.compose.foundation.BorderStroke(1.dp, HairlineBorder)) {
                 Column(Modifier.padding(16.dp)) {
@@ -399,5 +405,98 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
 
             Spacer(Modifier.height(24.dp))
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MindAndSoulEditor(store: PersonaMemoryStore) {
+    val saved by store.contents.collectAsState()
+    val scope = rememberCoroutineScope()
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableStateOf(PersonaFile.SOUL) }
+    val drafts = remember { mutableStateMapOf<PersonaFile, String>() }
+    var saving by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var resetRequested by remember { mutableStateOf<PersonaFile?>(null) }
+    val draft = drafts[selected] ?: saved[selected].orEmpty()
+
+    fun persist(kind: PersonaFile, text: String, reset: Boolean = false) {
+        saving = true
+        message = null
+        scope.launch {
+            runCatching { withContext(Dispatchers.IO) { store.saveFile(kind, text) } }
+                .onSuccess {
+                    drafts.remove(kind)
+                    message = if (reset) "${kind.label} reset to default." else "${kind.fileName} saved."
+                }
+                .onFailure { message = "Could not save ${kind.fileName}: ${it.message}" }
+            saving = false
+        }
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, HairlineBorder),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
+                Text("Mind & Soul  ${if (expanded) "−" else "+"}", color = LivingGold, fontWeight = FontWeight.SemiBold)
+            }
+            if (expanded) {
+                Text(
+                    "Private on-device Markdown. Soul shapes your voice; Intent adds a goal; Memory keeps up to 30 preferences. " +
+                        "Saved slices accompany AI turns (including cloud only when you select it).",
+                    color = InkMuted, style = MaterialTheme.typography.bodySmall,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    PersonaFile.entries.forEach { kind ->
+                        FilterChip(
+                            selected = selected == kind,
+                            enabled = !saving,
+                            onClick = { selected = kind; message = null },
+                            label = { Text(kind.label, maxLines = 1, softWrap = false) },
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { drafts[selected] = it; message = null },
+                    enabled = !saving,
+                    label = { Text(selected.fileName) },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 5,
+                    maxLines = 10,
+                )
+                Text(
+                    when (selected) {
+                        PersonaFile.SOUL -> "Only Save changes the cached system prefix on the next turn; the loaded model stays in memory."
+                        PersonaFile.INTENT -> "Optional theme or mood. Active word, BPM and Flow targets are added live."
+                        PersonaFile.MEMORY -> "One preference per line (- ...). Duplicates are removed; the most recent 30 are kept."
+                    },
+                    color = InkMuted, style = MaterialTheme.typography.bodySmall,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { persist(selected, draft) }, enabled = !saving && draft != saved[selected]) { Text("Save") }
+                    OutlinedButton(onClick = { resetRequested = selected }, enabled = !saving) { Text("Reset Default") }
+                }
+                message?.let { Text(it, color = LivingGold, style = MaterialTheme.typography.bodySmall) }
+            }
+        }
+    }
+    resetRequested?.let { kind ->
+        AlertDialog(
+            onDismissRequest = { resetRequested = null },
+            title = { Text("Reset ${kind.label}?") },
+            text = { Text("Replace ${kind.fileName} and its draft with the default? Other persona files stay unchanged.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    resetRequested = null
+                    persist(kind, PersonaMemoryStore.defaultText(kind), reset = true)
+                }) { Text("Reset") }
+            },
+            dismissButton = { TextButton(onClick = { resetRequested = null }) { Text("Cancel") } },
+        )
     }
 }

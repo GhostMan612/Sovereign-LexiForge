@@ -17,6 +17,8 @@ import com.sovereign.lexiforge.ai.NavigationEvent
 import com.sovereign.lexiforge.ai.OpenAiCompatibleLlmProvider
 import com.sovereign.lexiforge.ai.StubOfflineLlmProvider
 import com.sovereign.lexiforge.ai.ToolContextBudget
+import com.sovereign.lexiforge.ai.PersonaMemoryStore
+import com.sovereign.lexiforge.ai.PersonaTelemetry
 import com.sovereign.lexiforge.data.lexicon.LexiconDownloadManager
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.studio.StudioDatabase
@@ -44,6 +46,7 @@ class LexiForgeApp : Application() {
     val settings: AiSettings by lazy { AiSettings(this) }
     val deviceSpec: DeviceSpec by lazy { DeviceSpecInspector(this).inspect() }
     val modelDownloadManager: ModelDownloadManager by lazy { ModelDownloadManager(this) }
+    val personaStore: PersonaMemoryStore by lazy { PersonaMemoryStore(this) }
 
     private lateinit var fastPath: FastPathRouter
     private lateinit var tools: LexiconToolRegistry
@@ -74,7 +77,7 @@ class LexiForgeApp : Application() {
         })
         lexiconDownloadManager = LexiconDownloadManager(this, lexiconRepo)
 
-        fastPath = FastPathRouter(lexiconRepo, voiceOutput)
+        fastPath = FastPathRouter(lexiconRepo, voiceOutput, personaStore)
         tools = LexiconToolRegistry(
             lexicon = lexiconRepo,
             studioDao = studioDb.studioDao(),
@@ -87,6 +90,7 @@ class LexiForgeApp : Application() {
             } else {
                 LexiconToolRegistry.FULL_ETYMOLOGY_BUDGET_CHARS
             },
+            personaStore = personaStore,
         )
 
         val config = settings.load()
@@ -104,6 +108,7 @@ class LexiForgeApp : Application() {
                 baseUrl = config.baseUrl.ifBlank { "https://api.openai.com/v1" },
                 model = config.model.ifBlank { "gpt-4o-mini" },
                 apiKey = config.apiKey,
+                personaStore = personaStore,
             )
             AiEngineMode.ONBOARD_GGUF -> LocalGgufLlmProvider(
                 context = this,
@@ -113,6 +118,7 @@ class LexiForgeApp : Application() {
                 selectedModel = config.selectedGgufFile,
                 recommendedTier = deviceSpec.tier,
                 onDebugLog = { msg -> if (BuildConfig.DEBUG) Log.d("LexiForgeAI", msg) },
+                personaStore = personaStore,
             )
             AiEngineMode.OFFLINE_FAST_PATH -> StubOfflineLlmProvider()
         }
@@ -130,6 +136,8 @@ class LexiForgeApp : Application() {
                 ToolContextBudget.FULL_CONTEXT_BUDGET_CHARS
             },
             onDebugLog = { msg -> if (BuildConfig.DEBUG) Log.d("LexiForgeAI", msg) },
+            personaStore = personaStore,
+            liveSession = { PersonaTelemetry(metronome.bpm.value, settings.loadFlowPattern().encoded) },
         )
     }
 

@@ -25,6 +25,7 @@ struct Engine {
     int ctx_size = 0;
     std::string cached_prefix_str;
     int cached_prefix_len = 0;
+    std::vector<llama_token> cached_suffix_tokens;
 };
 
 std::mutex g_mutex;
@@ -39,6 +40,7 @@ void clear_context() {
     llama_memory_clear(llama_get_memory(g_engine.ctx), true);
     g_engine.cached_prefix_str.clear();
     g_engine.cached_prefix_len = 0;
+    g_engine.cached_suffix_tokens.clear();
 }
 
 void release_engine() {
@@ -137,6 +139,30 @@ bool decode_tokens(llama_token * tokens, int count, int start_pos) {
 
 } // namespace
 
+// Count with the SAME loaded model/tokenizer and BOS policy as generation. This does not
+// decode, clear KV memory, or reload a warm engine. Character estimates cannot bound Unicode.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeTokenCount(
+    JNIEnv * env, jclass /* clazz */, jstring jModelPath, jstring jSystemPrefix,
+    jstring jTurnSuffix, jint nCtx, jint nThreads) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const std::string path = string_from(env, jModelPath);
+    if (env->ExceptionCheck()) return -1;
+    const std::string prefix = string_from(env, jSystemPrefix);
+    if (env->ExceptionCheck()) return -1;
+    const std::string suffix = string_from(env, jTurnSuffix);
+    if (env->ExceptionCheck()) return -1;
+    if (nCtx <= 0 || nThreads <= 0 || !ensure_engine(path, nCtx, nThreads)) return -1;
+    std::vector<llama_token> tokens;
+    int prefix_len = g_engine.cached_prefix_len;
+    if (prefix_len <= 0 || prefix != g_engine.cached_prefix_str) {
+        if (!tokenize_all(prefix, true, tokens)) return -1;
+        prefix_len = static_cast<int>(tokens.size());
+    }
+    if (!tokenize_all(suffix, false, tokens)) return -1;
+    return prefix_len + static_cast<int>(tokens.size());
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeGenerateWithPrefix(
     JNIEnv * env,
@@ -177,9 +203,24 @@ Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeGenerateWithPrefix(
     if (!tokenize_all(turn_suffix, false, suffix_tokens)) {
         return jstring_from(env, "GGUF_TOKENIZE_FAILED");
     }
-    if (cache_hit && !llama_memory_seq_rm(mem, 0, g_engine.cached_prefix_len, -1)) {
+    int reused_suffix_len = 0;
+    if (cache_hit) {
+        // Exact token equality only: unchanged leading turn context may retain its KV cells.
+        // Always decode at least the final token to obtain fresh next-token logits.
+        const int limit = static_cast<int>(suffix_tokens.size()) - 1;
+        while (reused_suffix_len < limit &&
+               reused_suffix_len < static_cast<int>(g_engine.cached_suffix_tokens.size()) &&
+               suffix_tokens[reused_suffix_len] == g_engine.cached_suffix_tokens[reused_suffix_len]) {
+            ++reused_suffix_len;
+        }
+        if (llama_memory_seq_pos_max(mem, 0) < g_engine.cached_prefix_len + reused_suffix_len - 1) {
+            reused_suffix_len = 0;
+        }
+    }
+    if (cache_hit && !llama_memory_seq_rm(mem, 0, g_engine.cached_prefix_len + reused_suffix_len, -1)) {
         LOGW("prefix trim unsupported; rebuilding full prefix");
         cache_hit = false;
+        reused_suffix_len = 0;
     }
     if (!cache_hit && !tokenize_all(system_prefix, true, prefix_tokens)) {
         clear_context();
@@ -210,13 +251,14 @@ Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeGenerateWithPrefix(
     }
 
     const auto suffix_start = Clock::now();
-    if (!decode_tokens(suffix_tokens.data(), suffix_len, prefix_len)) {
+    if (!decode_tokens(suffix_tokens.data() + reused_suffix_len, suffix_len - reused_suffix_len, prefix_len + reused_suffix_len)) {
         LOGW("turn suffix decode failed (%d tokens at pos %d)", suffix_len, prefix_len);
         clear_context();
         return jstring_from(env, "GGUF_DECODE_FAILED");
     }
-    LOGI("prefill cache_hit=%d prefix_tokens=%d suffix_tokens=%d decoded_tokens=%d prefix_ms=%lld suffix_ms=%lld total_ms=%lld",
-         cache_hit ? 1 : 0, prefix_len, suffix_len, (cache_hit ? 0 : prefix_len) + suffix_len,
+    g_engine.cached_suffix_tokens = suffix_tokens;
+    LOGI("prefill cache_hit=%d prefix_tokens=%d suffix_tokens=%d suffix_reused_tokens=%d decoded_tokens=%d prefix_ms=%lld suffix_ms=%lld total_ms=%lld",
+         cache_hit ? 1 : 0, prefix_len, suffix_len, reused_suffix_len, (cache_hit ? 0 : prefix_len) + suffix_len - reused_suffix_len,
          prefix_ms, elapsed_ms(suffix_start), elapsed_ms(prefill_start));
 
     std::string output;
