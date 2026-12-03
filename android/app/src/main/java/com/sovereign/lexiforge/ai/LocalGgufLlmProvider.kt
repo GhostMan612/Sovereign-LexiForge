@@ -25,6 +25,7 @@ class LocalGgufLlmProvider(
     private val selectedModel: String? = null,
     private val recommendedTier: GgufTier = GgufTier.LITE,
     private val onDebugLog: ((String) -> Unit)? = null,
+    private val personaStore: PersonaMemoryStore? = null,
 ) : LlmProvider {
     override val providerName: String = "On-Board GGUF (llama.cpp)"
 
@@ -65,12 +66,19 @@ class LocalGgufLlmProvider(
         _isLoading.value = true
         onBusyChange(true)
         try {
-            val systemPrefix = buildSystemPrefix(tools)
-            val turnSuffix = buildTurnSuffix(prompt, toolContextJson)
+            val modelPath = File(modelDir, selected).absolutePath
+            val prepared = buildBudgetedPrompt(
+                prompt, toolContextJson, tools, personaStore?.soulPromptSlice().orEmpty(), nCtx,
+            ) { prefix, suffix ->
+                val count = nativeTokenCount(modelPath, prefix, suffix, nCtx, nThreads)
+                if (count < 0) throw OnDeviceAiException("The on-device model could not prepare this request. Check the installed model in Settings.")
+                count
+            }
+            onDebugLog?.invoke("prompt_budget input_tokens=${prepared.inputTokens} reserved_output=$DEFAULT_MAX_TOKENS n_ctx=$nCtx shortened=${prepared.shortened}")
             val raw = nativeGenerateWithPrefix(
-                File(modelDir, selected).absolutePath,
-                systemPrefix,
-                turnSuffix,
+                modelPath,
+                prepared.systemPrefix,
+                prepared.turnSuffix,
                 nCtx,
                 nThreads,
                 DEFAULT_MAX_TOKENS,
@@ -142,10 +150,11 @@ class LocalGgufLlmProvider(
             "pin_to_mindmap" to "pin_to_mindmap(word, branch_type?)",
             "speak_word" to "speak_word(word, mode?)",
             "open_word" to "open_word(word, target?)",
+            "remember_preference" to "remember_preference(fact)",
         )
 
         /** Stable for the same allowed tools, independent of turn text or cloud schema metadata. */
-        fun buildSystemPrefix(tools: List<ToolSpec>): String {
+        fun buildSystemPrefix(tools: List<ToolSpec>, soulSlice: String = ""): String {
             val allowedNames = tools.map { it.name }.toSet()
             val signatures = TOOL_SIGNATURES.filterKeys { it in allowedNames }.values
             return buildString {
@@ -153,6 +162,10 @@ class LocalGgufLlmProvider(
                 append("You are LexiForge, an offline-first linguistic assistant. ")
                 append("Call tools for definitions, rhymes, ontology and etymology. ")
                 append("Never invent roots or rhymes. Keep replies to 1-3 vivid sentences.\n")
+                if (soulSlice.isNotBlank()) {
+                    append(PersonaMemoryStore.bounded(PersonaMemoryStore.promptText(soulSlice), 320))
+                    append('\n')
+                }
                 if (signatures.isEmpty()) {
                     append("No tools available. Answer using the provided context without tool calls.\n")
                 } else {
@@ -164,16 +177,64 @@ class LocalGgufLlmProvider(
             }
         }
 
-        /** Dynamic turn suffix: user prompt + grounded tool context. Changes every turn. */
+        /** Put context before the request so identical leading context can reuse native KV cells. */
         fun buildTurnSuffix(prompt: String, toolContextJson: String): String {
             return buildString {
                 append("<|im_start|>user\n")
-                append(prompt)
-                append("\nTool context: ")
-                append(toolContextJson.ifBlank { "{}" })
+                append("Tool context: ")
+                append(PersonaMemoryStore.promptText(toolContextJson.ifBlank { "{}" }))
+                append("\nRequest: ")
+                append(PersonaMemoryStore.promptText(prompt))
                 append("<|im_end|>\n")
                 append("<|im_start|>assistant\n")
             }
+        }
+
+        data class BudgetedPrompt(
+            val systemPrefix: String,
+            val turnSuffix: String,
+            val inputTokens: Int,
+            val shortened: Boolean,
+        )
+
+        /**
+         * Exact tokenizer budget, including ChatML/BOS and reserved generation headroom.
+         * Soul fitting depends ONLY on Soul/tools/nCtx, never on turn data, preserving the KV key.
+         * Shrink valid JSON first, then unusually long utterances; never slice token IDs or ChatML.
+         */
+        fun buildBudgetedPrompt(
+            prompt: String,
+            toolContextJson: String,
+            tools: List<ToolSpec>,
+            soulSlice: String,
+            nCtx: Int,
+            maxTokens: Int = DEFAULT_MAX_TOKENS,
+            countTokens: (String, String) -> Int,
+        ): BudgetedPrompt {
+            require(nCtx >= 512 && maxTokens in 1 until nCtx)
+            val limit = nCtx - maxTokens - 16
+            var soul = PersonaMemoryStore.bounded(soulSlice, 320)
+            var prefix = buildSystemPrefix(tools, soul)
+            val minimalSuffix = buildTurnSuffix("", "{}")
+            while (countTokens(prefix, minimalSuffix) > limit - 64 && soul.isNotEmpty()) {
+                soul = PersonaMemoryStore.bounded(soul, soul.length / 2)
+                prefix = buildSystemPrefix(tools, soul)
+            }
+            check(countTokens(prefix, minimalSuffix) <= limit) { "The static on-device prompt does not fit the configured context" }
+            var text = PersonaMemoryStore.bounded(prompt, if (nCtx <= 1024) 768 else 2048)
+            var context = ToolContextBudget.fitJson(toolContextJson, ToolContextBudget.maxCharsFor(nCtx))
+            var suffix = buildTurnSuffix(text, context)
+            var count = countTokens(prefix, suffix)
+            while (count > limit) {
+                if (context.length > 2) {
+                    context = ToolContextBudget.fitJson(context, (context.length / 2).coerceAtLeast(2))
+                } else {
+                    text = PersonaMemoryStore.bounded(text, text.length / 2)
+                }
+                suffix = buildTurnSuffix(text, context)
+                count = countTokens(prefix, suffix)
+            }
+            return BudgetedPrompt(prefix, suffix, count, text != prompt || context != toolContextJson || soul != soulSlice)
         }
 
         private val TOOL_CALL = Regex(
@@ -215,6 +276,15 @@ class LocalGgufLlmProvider(
             System.loadLibrary("lexiforge_llama")
             true
         }.getOrDefault(false)
+
+        @JvmStatic
+        private external fun nativeTokenCount(
+            modelPath: String,
+            systemPrefix: String,
+            turnSuffix: String,
+            nCtx: Int,
+            nThreads: Int,
+        ): Int
 
         @JvmStatic
         private external fun nativeGenerateWithPrefix(

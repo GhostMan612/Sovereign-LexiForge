@@ -14,11 +14,36 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class FastPathRouterTest {
+    @get:Rule val temporary = TemporaryFolder()
     private val lexicon = mockk<LexiconRepository>()
     private val voice = mockk<VoiceOutputEngine>(relaxed = true)
     private val router = FastPathRouter(lexicon, voice)
+
+    @Test fun `remember I persists a preference offline before rhyme detection without speaking twice`() {
+        val directory = File(temporary.root, "persona")
+        val store = PersonaMemoryStore(directory)
+        val learning = FastPathRouter(lexicon, voice, store)
+        val turn = learning.tryHandle("Remember I hate cliché moon rhymes")
+        assertEquals("Remembered your creative preference.", turn?.spokenReply)
+        assertEquals("- I hate cliché moon rhymes\n", PersonaMemoryStore(directory).readFile(PersonaFile.MEMORY))
+        verify(exactly = 0) { lexicon.lookupDossier(any()) }
+        verify(exactly = 0) { lexicon.findRhymes(any(), any(), any()) }
+        verify(exactly = 0) { voice.speakNormal(any()) }
+    }
+
+    @Test fun `remember that preserves casing and duplicate learning confirms without adding a line`() {
+        val store = PersonaMemoryStore(File(temporary.root, "persona"))
+        val learning = FastPathRouter(lexicon, voice, store)
+        learning.tryHandle("remember that I love Bone Thugs triplet flows")
+        val repeat = learning.tryHandle("Remember I LOVE Bone Thugs triplet flows")
+        assertEquals("That preference is already in memory.", repeat?.spokenReply)
+        assertEquals("- I love Bone Thugs triplet flows\n", store.readFile(PersonaFile.MEMORY))
+    }
 
     private fun melancholy() = WordDossier(
         id = 1,

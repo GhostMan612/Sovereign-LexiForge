@@ -59,8 +59,23 @@ internal fun formatEtymologyChain(nodes: List<EtymologyNode>): String =
 class FastPathRouter(
     private val lexicon: LexiconRepository,
     private val voiceOutput: VoiceOutputEngine,
+    private val personaStore: PersonaMemoryStore? = null,
 ) {
     fun tryHandle(utterance: String, activeWord: String? = null): AssistantTurn? {
+        // Must precede rhyme/root/definition detection: those words can occur inside a preference.
+        val remember = Regex("""^\s*remember\s+(?:that\s+(.+)|((?:I|I['’]m)\b.*))\s*$""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).matchEntire(utterance)
+        if (remember != null) {
+            val fact = remember.groupValues[1].ifBlank { remember.groupValues[2] }.trim()
+            val store = personaStore ?: return AssistantTurn("Creative memory is unavailable right now.")
+            return runCatching {
+                val added = store.appendMemory(fact)
+                AssistantTurn(
+                    if (added) "Remembered your creative preference." else "That preference is already in memory.",
+                    toolEvents = listOf("remember_preference: ${if (added) "saved" else "already_saved"}"),
+                )
+            }.getOrElse { AssistantTurn("I couldn't save that preference. Please try again in Mind & Soul settings.") }
+        }
         val intent = detectIntent(utterance, activeWord) ?: return null
         return when (intent) {
             is VoiceIntent.Rhyme -> handleRhymes(intent.word)

@@ -7,7 +7,7 @@ import com.sovereign.lexiforge.voice.VoiceOutputEngine
 import java.util.Locale
 
 /**
- * Implements the 10 grounded tools callable by the On-Board Specialist AI or Boost Mode LLM.
+ * Implements grounded lexicon/navigation tools and explicit creative preference learning.
  *
  * Tool results are plain compact strings the small on-device model can quote
  * verbatim. lookup_word and trace_etymology both carry the etymology summary
@@ -22,6 +22,7 @@ class LexiconToolRegistry(
     private val voiceOutput: VoiceOutputEngine,
     private val onOpenWord: (String, NavigationTarget) -> Unit = { _, _ -> Unit },
     private val etymologyBudgetChars: Int = LITE_ETYMOLOGY_BUDGET_CHARS,
+    private val personaStore: PersonaMemoryStore? = null,
 ) {
     /** Tool definitions advertised to the LLM in OpenAI function-calling format. */
     fun toolSpecs(): List<ToolSpec> = listOf(
@@ -45,10 +46,18 @@ class LexiconToolRegistry(
             """{"type":"object","properties":{"word":{"type":"string"},"mode":{"type":"string"}},"required":["word"]}"""),
         ToolSpec("open_word", "Navigate to a word's Dossier or Root Map in the UI.",
             """{"type":"object","properties":{"word":{"type":"string"},"target":{"type":"string","enum":["dossier","root_map"]}},"required":["word"]}"""),
+        ToolSpec("remember_preference", "Save an explicitly stated creative style preference, never inferred personal facts or secrets.",
+            """{"type":"object","properties":{"fact":{"type":"string"}},"required":["fact"]}"""),
     )
 
     suspend fun execute(call: ToolCall, activeMapId: Long = 1L): String {
         return when (call.name) {
+        "remember_preference" -> {
+            val fact = call.args["fact"].orEmpty()
+            if (fact.isBlank()) return "memory_error:empty_fact"
+            val store = personaStore ?: return "memory_error:unavailable"
+            if (store.appendMemory(fact)) "memory_saved" else "memory_already_saved"
+        }
         "lookup_word" -> {
             val w = call.args["lemma"].orEmpty()
             val dossier = lexicon.lookupDossier(w) ?: return "not_found"

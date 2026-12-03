@@ -14,8 +14,12 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class LexiconToolRegistryTest {
+    @get:Rule val temporary = TemporaryFolder()
     private val lexicon = mockk<LexiconRepository>()
     private val studioDao = mockk<StudioDao>(relaxed = true)
     private val voice = mockk<VoiceOutputEngine>(relaxed = true)
@@ -96,9 +100,20 @@ class LexiconToolRegistryTest {
     @Test
     fun `tool specs advertise the two new tools`() {
         val names = registry.toolSpecs().map { it.name }
-        assertEquals(10, names.size)
+        assertEquals(11, names.size)
+        assertTrue(names.contains("remember_preference"))
         assertTrue(names.contains("get_etymology"))
         assertTrue(names.contains("find_root_cousins"))
+    }
+
+    @Test fun `remember preference tool persists only nonblank new facts`() = runTest {
+        val store = PersonaMemoryStore(File(temporary.root, "persona"))
+        val tools = LexiconToolRegistry(lexicon, studioDao, voice, personaStore = store)
+        assertEquals("memory_error:empty_fact", tools.execute(ToolCall("remember_preference", emptyMap())))
+        val call = ToolCall("remember_preference", mapOf("fact" to "I favor dark Greek roots"))
+        assertEquals("memory_saved", tools.execute(call))
+        assertEquals("memory_already_saved", tools.execute(call))
+        assertEquals("- I favor dark Greek roots\n", store.readFile(PersonaFile.MEMORY))
     }
 
     @Test

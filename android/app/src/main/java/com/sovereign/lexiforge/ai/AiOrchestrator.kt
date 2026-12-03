@@ -1,6 +1,7 @@
 package com.sovereign.lexiforge.ai
 
 import java.util.Locale
+import org.json.JSONObject
 
 /**
  * Deterministic fast path first, then a bounded ReAct loop:
@@ -22,6 +23,8 @@ class AiOrchestrator(
     private val maxHops: Int = 4,
     private val contextBudgetChars: Int = ToolContextBudget.FULL_CONTEXT_BUDGET_CHARS,
     private val onDebugLog: ((String) -> Unit)? = null,
+    private val personaStore: PersonaMemoryStore? = null,
+    private val liveSession: () -> PersonaTelemetry = { PersonaTelemetry() },
 ) {
     suspend fun handleUserUtterance(utterance: String, activeWord: String? = null): AssistantTurn {
         fastPathRouter.tryHandle(utterance, activeWord)?.let { return it }
@@ -38,7 +41,7 @@ class AiOrchestrator(
                     "$utterance\n\nTool results are provided in the grounded context. " +
                         "Answer now, or call one more tool only if strictly necessary."
                 },
-                toolContextJson = buildToolContext(history),
+                toolContextJson = buildToolContext(history, creativeContext(utterance, activeWord)),
                 tools = toolRegistry.toolSpecs(),
             )
             onDebugLog?.invoke("hop=$hop content=${response.content.take(300)} calls=${response.toolCalls.map { it.name }}")
@@ -63,7 +66,7 @@ class AiOrchestrator(
         val final = llmProvider.complete(
             "$utterance\n\nYou have used the maximum number of tool hops. " +
                 "Answer now using only the tool results; do not call any more tools.",
-            buildToolContext(history),
+            buildToolContext(history, creativeContext(utterance, activeWord)),
             emptyList(),
         )
         onDebugLog?.invoke("final content=${final.content.take(300)}")
@@ -183,9 +186,12 @@ class AiOrchestrator(
 
     private data class ToolExchange(val call: ToolCall, val result: String)
 
-    // Built without org.json so this class also runs in plain JVM unit tests.
-    private fun buildToolContext(history: List<ToolExchange>): String {
-        if (history.isEmpty()) return "{}"
+    private fun creativeContext(utterance: String, activeWord: String?): String {
+        val state = liveSession()
+        return personaStore?.contextSlice(utterance, activeWord, state.bpm, state.flowPattern).orEmpty()
+    }
+
+    private fun buildToolContext(history: List<ToolExchange>, creativeContext: String): String {
         val trimmed = history.map {
             it.copy(result = ToolContextBudget.trimResult(it.result, contextBudgetChars, history.size))
         }
@@ -197,7 +203,10 @@ class AiOrchestrator(
                 "\"tool\":${jsonQuote(exchange.call.name)}," +
                 "\"args\":$args," +
                 "\"result\":${jsonQuote(exchange.result)}}"
-        }.joinToString(prefix = "{", postfix = "}")
+        }.toMutableList().let { steps ->
+            if (creativeContext.isNotBlank()) steps.add(0, "\"creative_context\":${jsonQuote(creativeContext)}")
+            ToolContextBudget.fitJson(steps.joinToString(prefix = "{", postfix = "}"), contextBudgetChars)
+        }
     }
 
     private fun jsonQuote(value: String): String = buildString {
@@ -246,10 +255,8 @@ class AiOrchestrator(
 
 /**
  * Deterministic cap on the tool-context JSON handed to the model.
- * LITE (nCtx <= 1024) leaves ~896 usable tokens after the system prompt, so
- * tool context is capped at 1000 chars; BALANCED/PRO (nCtx >= 2048) get 2600.
- * Results are truncated per step (with an ellipsis marker) so the JSON stays
- * well-formed; the orchestrator never hands the model a truncated JSON string.
+ * Shared budget for grounded results and creative context. Character caps bound transport,
+ * not token count; LocalGgufLlmProvider additionally checks the real model tokenizer.
  */
 object ToolContextBudget {
     const val LITE_CONTEXT_BUDGET_CHARS = 1000
@@ -265,6 +272,34 @@ object ToolContextBudget {
         val perStep = ((maxChars * 0.9) - JSON_OVERHEAD_PER_STEP * steps) / steps
         val cap = perStep.coerceAtLeast(MIN_RESULT_CHARS.toDouble()).toInt()
         return if (result.length <= cap) result else result.take(cap) + "…"
+    }
+
+    /** Shrink values before dropping old steps. Never cut serialized JSON mid-string. */
+    fun fitJson(json: String, maxChars: Int): String {
+        require(maxChars >= 2)
+        val root = runCatching { JSONObject(json.ifBlank { "{}" }) }
+            .getOrElse { JSONObject().put("context", json) }
+        fun shorten(node: JSONObject, stringLimit: Int) {
+            node.keys().asSequence().toList().forEach { key ->
+                when (val value = node.opt(key)) {
+                    is JSONObject -> shorten(value, stringLimit)
+                    is String -> if (key != "tool") node.put(key, PersonaMemoryStore.bounded(value, stringLimit))
+                }
+            }
+        }
+        var limit = maxChars.coerceAtLeast(8)
+        while (root.toString().length > maxChars && limit > 8) {
+            limit = (limit / 2).coerceAtLeast(8)
+            shorten(root, limit)
+        }
+        while (root.toString().length > maxChars && root.length() > 0) {
+            // Prefer keeping live context and the most recent grounded step.
+            val keys = root.keys().asSequence().toList()
+            val oldestStep = keys.filter { it.startsWith("step") }
+                .minByOrNull { it.removePrefix("step").toIntOrNull() ?: Int.MAX_VALUE }
+            root.remove(oldestStep ?: keys.firstOrNull { it != "creative_context" } ?: keys.first())
+        }
+        return root.toString()
     }
 
     private const val JSON_OVERHEAD_PER_STEP = 120

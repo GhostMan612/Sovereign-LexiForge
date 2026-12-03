@@ -9,8 +9,54 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import org.json.JSONObject
 
 class AiOrchestratorTest {
+    @get:Rule val temporary = TemporaryFolder()
+
+    @Test fun `every model hop gets fresh Intent memory and live flow inside the shared budget`() = runTest {
+        val store = PersonaMemoryStore(File(temporary.root, "persona"))
+        store.saveFile(PersonaFile.INTENT, "A dark Greek hook")
+        store.appendMemory("I like chopper flow")
+        var telemetry = PersonaTelemetry(97, "2-1-4-2")
+        val aware = AiOrchestrator(router, tools, llm, contextBudgetChars = 1000, personaStore = store, liveSession = { telemetry })
+        every { router.tryHandle(any(), any()) } returns null
+        val captured = mutableListOf<String>()
+        val call = ToolCall("remember_preference", mapOf("fact" to "I love Greek roots"))
+        coEvery { llm.complete(any(), capture(captured), any()) } returnsMany listOf(
+            LlmResponse(toolCalls = listOf(call)), LlmResponse(content = "A grounded hook."),
+        )
+        coEvery { tools.execute(call) } answers {
+            store.appendMemory(call.args.getValue("fact"))
+            telemetry = PersonaTelemetry(123, "3-3-3-3")
+            "memory_saved"
+        }
+        aware.handleUserUtterance("Compose a hook", "night")
+        val first = JSONObject(captured[0]).getString("creative_context")
+        val second = JSONObject(captured[1]).getString("creative_context")
+        assertTrue(first.contains("activeWord=night"))
+        assertTrue(first.contains("bpm=97"))
+        assertTrue(first.contains("flowPattern=2-1-4-2"))
+        assertTrue(first.contains("dark Greek hook"))
+        assertTrue(second.contains("bpm=123"))
+        assertTrue(second.contains("flowPattern=3-3-3-3"))
+        assertTrue(second.contains("I love Greek roots"))
+        assertTrue(captured.all { it.length <= 1000 })
+    }
+
+    @Test fun `escaped tool arguments results and persona always produce bounded valid JSON`() {
+        val pathological = JSONObject()
+            .put("creative_context", "\\\"\n".repeat(400))
+            .put("step1", JSONObject().put("args", JSONObject().put("word", "密".repeat(3000))).put("result", "\u0001".repeat(2000)))
+        for (limit in listOf(2, 10, 100, 480, 1000)) {
+            val fitted = ToolContextBudget.fitJson(pathological.toString(), limit)
+            assertTrue(fitted.length <= limit)
+            JSONObject(fitted)
+        }
+    }
     @Test fun `offline setup is explicitly actionable`() = runTest {
         val result = StubOfflineLlmProvider().complete("write a poem", "{}", emptyList())
         assertTrue(result.requiresModelSetup)

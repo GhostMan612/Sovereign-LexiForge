@@ -4,8 +4,72 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import org.json.JSONObject
 
 class LocalGgufLlmProviderTest {
+    @get:Rule val temporary = TemporaryFolder()
+
+    @Test fun `saved Soul is in system prefix but Intent and Memory only alter context`() {
+        val store = PersonaMemoryStore(File(temporary.root, "persona"))
+        store.saveFile(PersonaFile.SOUL, "You are a terse, curious Greek-root wordsmith.")
+        val prefix = LocalGgufLlmProvider.buildSystemPrefix(tools, store.soulPromptSlice())
+        assertTrue(prefix.contains("Soul:\nYou are a terse, curious Greek-root wordsmith."))
+        store.saveFile(PersonaFile.INTENT, "A dark chorus")
+        store.appendMemory("I favor chopper flow")
+        assertEquals(prefix, LocalGgufLlmProvider.buildSystemPrefix(tools, store.soulPromptSlice()))
+        assertFalse(prefix.contains("dark chorus"))
+        assertFalse(prefix.contains("chopper flow"))
+        store.saveFile(PersonaFile.SOUL, "A new persona")
+        assertFalse(prefix == LocalGgufLlmProvider.buildSystemPrefix(tools, store.soulPromptSlice()))
+    }
+
+    @Test fun `combined prompt reserves LITE output tokens with exact injected token counting`() {
+        val store = PersonaMemoryStore(File(temporary.root, "persona"))
+        store.saveFile(PersonaFile.INTENT, "Greek darkness " + "mood ".repeat(400))
+        repeat(30) { store.appendMemory("Dark Greek roots preference $it") }
+        val creative = store.contextSlice("dark Greek", "night", 97, "2-1-4-2")
+        val context = JSONObject().put("creative_context", creative)
+            .put("step1", JSONObject().put("result", "密🙂\\\"\n".repeat(1000))).toString()
+        var counts = 0
+        // A deliberately dense fake tokenizer; production uses the actual loaded model via JNI.
+        val counter: (String, String) -> Int = { prefix, suffix ->
+            counts++
+            prefix.toByteArray(Charsets.UTF_8).size / 3 + suffix.toByteArray(Charsets.UTF_8).size
+        }
+        val prepared = LocalGgufLlmProvider.buildBudgetedPrompt(
+            "Compose a dark Greek chorus " + "密🙂".repeat(2000), context, tools, store.soulPromptSlice(), 1024,
+            countTokens = counter,
+        )
+        assertTrue(counts > 1)
+        assertTrue(prepared.shortened)
+        assertEquals(counter(prepared.systemPrefix, prepared.turnSuffix), prepared.inputTokens)
+        assertTrue(prepared.inputTokens + LocalGgufLlmProvider.DEFAULT_MAX_TOKENS + 16 <= 1024)
+        assertTrue(prepared.systemPrefix.contains("Soul:"))
+        JSONObject(prepared.turnSuffix.substringAfter("Tool context: ").substringBefore("\nRequest: "))
+    }
+
+    @Test fun `budget pressure from turn data never changes the static Soul prefix`() {
+        val soul = "Soul:\n" + "密".repeat(310)
+        val counter: (String, String) -> Int = { p, s ->
+            p.fold(0) { total, char -> total + if (char.code > 127) 4 else 1 } / 2 + s.toByteArray().size / 2
+        }
+        val short = LocalGgufLlmProvider.buildBudgetedPrompt("A hook", "{}", tools, soul, 1024, countTokens = counter)
+        val long = LocalGgufLlmProvider.buildBudgetedPrompt(
+            "密".repeat(4000), JSONObject().put("result", "密".repeat(4000)).toString(),
+            tools, soul, 1024, countTokens = counter,
+        )
+        assertEquals(short.systemPrefix, long.systemPrefix)
+        assertTrue(long.inputTokens < 1024 - LocalGgufLlmProvider.DEFAULT_MAX_TOKENS)
+    }
+
+    @Test fun `memory tool has a compact native signature`() {
+        val prefix = LocalGgufLlmProvider.buildSystemPrefix(listOf(ToolSpec("remember_preference", "Learn", "{}")))
+        assertTrue(prefix.contains("remember_preference(fact)"))
+        assertFalse(prefix.contains("lookup_word("))
+    }
     @Test(expected = OnDeviceAiException::class)
     fun `native failures are errors not speakable content`() {
         LocalGgufLlmProvider.parseGenerated("GGUF_LOAD_FAILED")
@@ -61,7 +125,7 @@ class LocalGgufLlmProviderTest {
     }
 
     @Test
-    fun `all ten signatures fit in the compact static block`() {
+    fun `all eleven signatures fit in the compact static block`() {
         val signatures = listOf(
             "lookup_word(lemma)",
             "find_rhymes(word, syllables?)",
@@ -73,6 +137,7 @@ class LocalGgufLlmProviderTest {
             "pin_to_mindmap(word, branch_type?)",
             "speak_word(word, mode?)",
             "open_word(word, target?)",
+            "remember_preference(fact)",
         )
         val prefix = LocalGgufLlmProvider.buildSystemPrefix(signatures.map {
             ToolSpec(it.substringBefore('('), "Verbose cloud description", """{"properties":{}}""")
@@ -101,9 +166,20 @@ class LocalGgufLlmProviderTest {
         assertFalse(prefix.contains("grounded"))
         assertEquals(prefix, LocalGgufLlmProvider.buildSystemPrefix(tools))
         assertEquals(
-            "<|im_start|>user\nfirst request\nTool context: {}<|im_end|>\n<|im_start|>assistant\n",
+            "<|im_start|>user\nTool context: {}\nRequest: first request<|im_end|>\n<|im_start|>assistant\n",
             first,
         )
+    }
+
+    @Test fun `unchanged context leads the suffix for cross-request KV reuse while live changes diverge`() {
+        val context = """{"creative_context":"bpm=92 flow=2-1-4-2"}"""
+        val first = LocalGgufLlmProvider.buildTurnSuffix("Compose a hook", context)
+        val second = LocalGgufLlmProvider.buildTurnSuffix("Offer an image", context)
+        val header = "<|im_start|>user\nTool context: $context\nRequest: "
+        assertTrue(first.startsWith(header))
+        assertTrue(second.startsWith(header))
+        val changed = LocalGgufLlmProvider.buildTurnSuffix("Offer an image", context.replace("bpm=92", "bpm=97"))
+        assertFalse(changed.startsWith(header))
     }
 
     @Test
