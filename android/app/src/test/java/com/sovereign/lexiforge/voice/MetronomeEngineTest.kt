@@ -1,0 +1,78 @@
+package com.sovereign.lexiforge.voice
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MetronomeEngineTest {
+    @Test fun `tap uses rolling average of only the last four taps`() {
+        val taps = TapTempo()
+        assertNull(taps.tap(0))
+        assertEquals(120, taps.tap(500))
+        assertEquals(120, taps.tap(1_000))
+        assertEquals(120, taps.tap(1_500))
+        assertEquals(90, taps.tap(2_500)) // 2000ms across the last three intervals
+        assertNull(taps.tap(5_000))
+    }
+
+    @Test fun `tap clamps fast slow and nonmonotonic input`() {
+        val taps = TapTempo()
+        taps.tap(0)
+        assertEquals(180, taps.tap(100))
+        assertNull(taps.tap(100))
+        assertEquals(60, taps.tap(1_600))
+        assertNull(taps.tap(1_500))
+    }
+
+    @Test fun `absolute deadlines do not accumulate tick callback overhead`() = runTest {
+        var overhead = 0L
+        val ticks = mutableListOf<Pair<Long, Boolean>>()
+        val engine = MetronomeEngine(
+            onTick = { ticks += (testScheduler.currentTime + overhead) to it; overhead += 17 },
+            clock = { testScheduler.currentTime + overhead },
+            scope = backgroundScope,
+        )
+        assertEquals(92, engine.bpm.value)
+        engine.setBpm(60)
+        engine.start()
+        runCurrent()
+        advanceTimeBy(4_000)
+        runCurrent()
+        assertEquals(listOf(0L, 1_000L, 2_000L, 3_000L, 4_000L), ticks.map { it.first })
+        assertEquals(listOf(true, false, false, false, true), ticks.map { it.second })
+        engine.stop()
+        assertFalse(engine.isRunning.value)
+        assertEquals(-1, engine.currentBeat.value)
+        advanceTimeBy(3_000)
+        assertEquals(5, ticks.size)
+    }
+
+    @Test fun `stalls skip missed pulses and bpm changes restart on downbeat`() = runTest {
+        var offset = 0L
+        val beats = mutableListOf<Int>()
+        lateinit var engine: MetronomeEngine
+        engine = MetronomeEngine(
+            onTick = { beats += engine.currentBeat.value },
+            clock = { testScheduler.currentTime + offset },
+            scope = backgroundScope,
+        )
+        engine.setBpm(20)
+        assertEquals(60, engine.bpm.value)
+        engine.start()
+        runCurrent()
+        offset = 2_000
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(listOf(0, 3), beats)
+        engine.setBpm(300)
+        runCurrent()
+        assertEquals(180, engine.bpm.value)
+        assertEquals(0, beats.last())
+        engine.release()
+        assertEquals(-1, engine.currentBeat.value)
+    }
+}

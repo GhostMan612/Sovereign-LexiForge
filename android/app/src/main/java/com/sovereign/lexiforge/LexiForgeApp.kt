@@ -23,6 +23,7 @@ import com.sovereign.lexiforge.data.studio.StudioDatabase
 import com.sovereign.lexiforge.voice.AndroidVoiceInputEngine
 import com.sovereign.lexiforge.voice.AndroidVoiceOutputEngine
 import com.sovereign.lexiforge.voice.SoundscapeManager
+import com.sovereign.lexiforge.voice.MetronomeEngine
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -36,6 +37,7 @@ class LexiForgeApp : Application() {
     lateinit var voiceInput: AndroidVoiceInputEngine
     lateinit var voiceOutput: AndroidVoiceOutputEngine
     lateinit var soundscape: SoundscapeManager
+    lateinit var metronome: MetronomeEngine
     lateinit var orchestrator: AiOrchestrator
     lateinit var lexiconDownloadManager: LexiconDownloadManager
 
@@ -59,8 +61,17 @@ class LexiForgeApp : Application() {
         lexiconRepo = LexiconRepository(this)
         studioDb = StudioDatabase.getInstance(this)
         soundscape = SoundscapeManager(this)
+        metronome = MetronomeEngine(
+            onTick = soundscape::playMetronomeTick,
+            onDebugLog = { if (BuildConfig.DEBUG) Log.d("LexiForgeFlow", it) },
+        )
         voiceInput = AndroidVoiceInputEngine(this)
-        voiceOutput = AndroidVoiceOutputEngine(this, soundscape)
+        voiceOutput = AndroidVoiceOutputEngine(this, soundscape, onFlowStart = { bpm ->
+            if (metronome.isRunning.value) {
+                metronome.setBpm(bpm)
+                metronome.start()
+            }
+        })
         lexiconDownloadManager = LexiconDownloadManager(this, lexiconRepo)
 
         fastPath = FastPathRouter(lexiconRepo, voiceOutput)
@@ -126,6 +137,7 @@ class LexiForgeApp : Application() {
         activeProvider?.close()
         voiceInput.release()
         voiceOutput.release()
+        metronome.release()
         soundscape.release()
         super.onTerminate()
     }

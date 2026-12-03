@@ -104,6 +104,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        (application as LexiForgeApp).metronome.stop()
         if (::voiceVm.isInitialized) {
             voiceVm.stopAll()
         } else {

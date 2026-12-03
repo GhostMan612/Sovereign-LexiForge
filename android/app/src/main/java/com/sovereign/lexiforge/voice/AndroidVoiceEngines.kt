@@ -6,15 +6,26 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Bundle
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import com.sovereign.lexiforge.BuildConfig
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.roundToLong
 
 class AndroidVoiceInputEngine internal constructor(
     private val context: Context,
@@ -188,17 +199,21 @@ class AndroidVoiceInputEngine internal constructor(
     override fun release() = stopListening()
 }
 
-class AndroidVoiceOutputEngine(
-    context: Context,
-    private val soundscape: SoundscapeManager,
-) : VoiceOutputEngine {
+internal interface SpeechFocus {
+    val isDucked: Boolean
+    var onLoss: () -> Unit
+    fun acquire(): Boolean
+    fun release()
+}
 
+private class AndroidSpeechFocus(context: Context) : SpeechFocus {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    @Volatile private var isDucked = false
+    @Volatile override var isDucked = false
+    override var onLoss: () -> Unit = {}
     private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> stop()
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> onLoss()
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> isDucked = true
             AudioManager.AUDIOFOCUS_GAIN -> isDucked = false
         }
@@ -213,19 +228,52 @@ class AndroidVoiceOutputEngine(
         .setOnAudioFocusChangeListener(focusChangeListener)
         .build()
 
+    override fun acquire(): Boolean =
+        audioManager.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+
+    override fun release() {
+        isDucked = false
+        audioManager.abandonAudioFocusRequest(focusRequest)
+    }
+}
+
+class AndroidVoiceOutputEngine internal constructor(
+    private val soundscape: SoundscapeManager,
+    private val focus: SpeechFocus,
+    ttsFactory: ((Int) -> Unit) -> TextToSpeech,
+    private val paramsFactory: (Float) -> Bundle,
+    private val onFlowStart: (Int) -> Unit = {},
+    private val clock: () -> Long = { SystemClock.elapsedRealtime() },
+    scope: CoroutineScope? = null,
+) : VoiceOutputEngine {
+    constructor(context: Context, soundscape: SoundscapeManager, onFlowStart: (Int) -> Unit = {}) : this(
+        soundscape = soundscape,
+        focus = AndroidSpeechFocus(context),
+        ttsFactory = { listener -> TextToSpeech(context, listener) },
+        paramsFactory = { volume -> Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume) } },
+        onFlowStart = onFlowStart,
+    )
+
+    private val ownsScope = scope == null
+    private val engineScope = scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _activeSyllableIndex = MutableStateFlow(-1)
     override val activeSyllableIndex: StateFlow<Int> = _activeSyllableIndex
-
+    private val _activeBeatIndex = MutableStateFlow(-1)
+    override val activeBeatIndex: StateFlow<Int> = _activeBeatIndex
     private val _isSpeaking = MutableStateFlow(false)
     override val isSpeaking: StateFlow<Boolean> = _isSpeaking
-
     private val pending = ArrayDeque<() -> Unit>()
     private var ttsReady = false
+    private var initializationFailed = false
     private var soundItOutRate = 0.58f
+    private var session = 0L
+    private var flowJob: Job? = null
+    private var flowCompletion: CompletableDeferred<Unit>? = null
     private lateinit var tts: TextToSpeech
 
     init {
-        tts = TextToSpeech(context) { status ->
+        focus.onLoss = { engineScope.launch { stop() } }
+        tts = ttsFactory { status ->
             if (status == TextToSpeech.SUCCESS && ::tts.isInitialized) {
                 val languageResult = tts.setLanguage(Locale.US)
                 ttsReady = languageResult != TextToSpeech.LANG_MISSING_DATA &&
@@ -233,42 +281,53 @@ class AndroidVoiceOutputEngine(
             } else {
                 ttsReady = false
             }
+            initializationFailed = !ttsReady
             if (ttsReady) drainPending() else clearPending()
         }
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
-                val id = utteranceId.orEmpty()
-                if (id.startsWith("pause_") || id.startsWith("cpause_") || id == "end_seq") return
-                _isSpeaking.value = true
-                if (id.startsWith("syl_")) {
-                    val index = id.removePrefix("syl_").toIntOrNull() ?: -1
-                    _activeSyllableIndex.value = index
-                    soundscape.playSyllableTick()
+                engineScope.launch {
+                    val id = currentId(utteranceId) ?: return@launch
+                    if (id.startsWith("pause_") || id.startsWith("cpause_") || id == "end_seq") return@launch
+                    _isSpeaking.value = true
+                    if (id.startsWith("syl_")) {
+                        _activeSyllableIndex.value = id.removePrefix("syl_").toIntOrNull() ?: -1
+                        soundscape.playSyllableTick()
+                    }
+                    if (id.startsWith("flow_")) {
+                        _activeBeatIndex.value = id.removePrefix("flow_").toIntOrNull() ?: -1
+                    }
                 }
             }
 
             override fun onDone(utteranceId: String?) {
-                val id = utteranceId.orEmpty()
-                if (id == "end_seq" || id == "normal") {
-                    _isSpeaking.value = false
-                    _activeSyllableIndex.value = -1
-                    audioManager.abandonAudioFocusRequest(focusRequest)
+                engineScope.launch {
+                    val id = currentId(utteranceId) ?: return@launch
+                    if (id.startsWith("flow_")) flowCompletion?.complete(Unit)
+                    if (id == "end_seq" || id == "normal") finish()
                 }
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                _isSpeaking.value = false
-                _activeSyllableIndex.value = -1
-                audioManager.abandonAudioFocusRequest(focusRequest)
+                engineScope.launch {
+                    if (currentId(utteranceId) != null) stop()
+                }
             }
         })
     }
 
-    /** Speak requests made before TTS finishes initialising are queued and replayed in order. */
+    /** Session IDs reject late binder callbacks after stop or replacement playback. */
+    private fun currentId(id: String?): String? =
+        id?.takeIf { it.substringBefore(':').toLongOrNull() == session }?.substringAfter(':')
+
+    private fun id(value: String) = "$session:$value"
+
+    /** Only the latest request survives initialization; pause clears it before it can speak. */
     @Synchronized
     private fun enqueue(action: () -> Unit) {
-        if (ttsReady) action() else pending.addLast(action)
+        stop()
+        if (ttsReady) action() else if (!initializationFailed) pending.addLast(action)
     }
 
     @Synchronized
@@ -279,24 +338,23 @@ class AndroidVoiceOutputEngine(
     @Synchronized
     private fun clearPending() = pending.clear()
 
-    private fun requestFocus(): Boolean =
-        audioManager.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-
-    private fun speechParams(): Bundle = Bundle().apply {
-        putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, if (isDucked) 0.25f else 1.0f)
+    private fun requestFocus(): Boolean {
+        val granted = focus.acquire()
+        if (BuildConfig.DEBUG) Log.d("LexiForgeFlow", "speech audio focus granted=$granted")
+        return granted
     }
 
+    private fun speechParams(): Bundle = paramsFactory(if (focus.isDucked) 0.25f else 1.0f)
+
     override fun speakNormal(text: String) = enqueue {
+        if (text.isBlank()) return@enqueue
         if (!requestFocus()) {
             _isSpeaking.value = false
             return@enqueue
         }
         _isSpeaking.value = true
         tts.setSpeechRate(1.0f)
-        if (tts.speak(text, TextToSpeech.QUEUE_FLUSH, speechParams(), "normal") == TextToSpeech.ERROR) {
-            _isSpeaking.value = false
-            audioManager.abandonAudioFocusRequest(focusRequest)
-        }
+        if (tts.speak(text, TextToSpeech.QUEUE_FLUSH, speechParams(), id("normal")) == TextToSpeech.ERROR) finish()
     }
 
     override fun soundItOut(syllables: List<String>) {
@@ -319,18 +377,16 @@ class AndroidVoiceOutputEngine(
             var started = false
             syllables.forEachIndexed { index, syllable ->
                 val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                if (tts.speak(syllable, mode, params, "syl_$index") != TextToSpeech.ERROR) {
+                if (tts.speak(syllable, mode, params, id("syl_$index")) != TextToSpeech.ERROR) {
                     started = true
                 }
-                tts.playSilentUtterance(180L, TextToSpeech.QUEUE_ADD, "pause_$index")
+                tts.playSilentUtterance(180L, TextToSpeech.QUEUE_ADD, id("pause_$index"))
             }
             if (!started) {
-                _isSpeaking.value = false
-                _activeSyllableIndex.value = -1
-                audioManager.abandonAudioFocusRequest(focusRequest)
+                finish()
                 return@enqueue
             }
-            tts.playSilentUtterance(50L, TextToSpeech.QUEUE_ADD, "end_seq")
+            if (tts.playSilentUtterance(50L, TextToSpeech.QUEUE_ADD, id("end_seq")) == TextToSpeech.ERROR) stop()
         }
     }
 
@@ -347,37 +403,88 @@ class AndroidVoiceOutputEngine(
         var started = false
         nonBlank.forEachIndexed { index, line ->
             val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            if (tts.speak(line, mode, params, "cadence_$index") != TextToSpeech.ERROR) {
+            if (tts.speak(line, mode, params, id("cadence_$index")) != TextToSpeech.ERROR) {
                 started = true
             }
-            tts.playSilentUtterance(240L, TextToSpeech.QUEUE_ADD, "cpause_$index")
+            tts.playSilentUtterance(240L, TextToSpeech.QUEUE_ADD, id("cpause_$index"))
         }
         if (!started) {
-            _isSpeaking.value = false
-            audioManager.abandonAudioFocusRequest(focusRequest)
+            finish()
             return@enqueue
         }
-        tts.playSilentUtterance(50L, TextToSpeech.QUEUE_ADD, "end_seq")
+        if (tts.playSilentUtterance(50L, TextToSpeech.QUEUE_ADD, id("end_seq")) == TextToSpeech.ERROR) stop()
+    }
+
+    /**
+     * One four-beat bar, paced to monotonic deadlines. Wait for each utterance before changing
+     * rate: Android TTS has a global rate, not a per-queued-utterance rate. Long speech can slip
+     * past a deadline; preserve words rather than truncate them or accumulate queued bars.
+     */
+    override fun speakFlowBar(chunks: List<Pair<String, Float>>, bpm: Int) {
+        require(chunks.size == 4) { "A flow bar has exactly four beats" }
+        require(chunks.all { it.second.isFinite() }) { "Speech rates must be finite" }
+        enqueue {
+            if (chunks.all { it.first.isBlank() } || !requestFocus()) return@enqueue
+            _isSpeaking.value = true
+            val tempo = bpm.coerceIn(60, 180)
+            val token = session
+            val anchor = clock()
+            onFlowStart(tempo)
+            flowJob = engineScope.launch {
+                try {
+                    val period = 60_000.0 / tempo
+                    chunks.forEachIndexed { index, (text, rate) ->
+                        val remaining = anchor + (index * period).roundToLong() - clock()
+                        if (remaining > 0) delay(remaining)
+                        _activeBeatIndex.value = index
+                        if (text.isNotBlank()) {
+                            val completion = CompletableDeferred<Unit>()
+                            flowCompletion = completion
+                            tts.setSpeechRate(rate.coerceIn(0.70f, 2.20f))
+                            if (tts.speak(text, TextToSpeech.QUEUE_ADD, speechParams(), id("flow_$index")) == TextToSpeech.ERROR) {
+                                return@launch
+                            }
+                            completion.await()
+                            flowCompletion = null
+                        }
+                    }
+                    val remaining = anchor + (4 * period).roundToLong() - clock()
+                    if (remaining > 0) delay(remaining)
+                } finally {
+                    if (session == token) finish()
+                }
+            }
+        }
     }
 
     override fun setSoundItOutRate(rate: Float) {
         soundItOutRate = rate.coerceIn(0.45f, 0.80f)
     }
 
-    override fun stop() {
-        clearPending()
-        if (::tts.isInitialized) tts.stop()
-        isDucked = false
+    private fun finish() {
+        flowCompletion = null
         _isSpeaking.value = false
         _activeSyllableIndex.value = -1
-        audioManager.abandonAudioFocusRequest(focusRequest)
+        _activeBeatIndex.value = -1
+        focus.release()
+        if (BuildConfig.DEBUG) Log.d("LexiForgeFlow", "speech audio focus released beat=-1")
+    }
+
+    @Synchronized
+    override fun stop() {
+        session++
+        clearPending()
+        flowJob?.cancel()
+        flowJob = null
+        if (::tts.isInitialized) tts.stop()
+        finish()
     }
 
     override fun release() {
-        clearPending()
+        stop()
         ttsReady = false
-        isDucked = false
+        initializationFailed = true
         if (::tts.isInitialized) tts.shutdown()
-        audioManager.abandonAudioFocusRequest(focusRequest)
+        if (ownsScope) engineScope.cancel()
     }
 }

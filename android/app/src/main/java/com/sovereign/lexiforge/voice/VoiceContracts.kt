@@ -14,10 +14,12 @@ interface VoiceInputEngine {
 
 interface VoiceOutputEngine {
     val activeSyllableIndex: StateFlow<Int>
+    val activeBeatIndex: StateFlow<Int>
     val isSpeaking: StateFlow<Boolean>
     fun speakNormal(text: String)
     fun soundItOut(syllables: List<String>)
     fun speakCadence(lines: String)
+    fun speakFlowBar(chunks: List<Pair<String, Float>>, bpm: Int = 92)
     fun stop()
     fun setSoundItOutRate(rate: Float) = Unit
     fun release() = Unit

@@ -1,6 +1,7 @@
 package com.sovereign.lexiforge.ai
 
 import android.content.Context
+import com.sovereign.lexiforge.studio.FlowPattern
 
 data class AiConfig(
     val engineMode: AiEngineMode = AiEngineMode.OFFLINE_FAST_PATH,
@@ -99,6 +100,13 @@ class AiSettings(context: Context, private val apiKeys: ApiKeyStore = KeystoreAp
 
     fun saveAutoReadAfterSearch(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_READ_AFTER_SEARCH, enabled).apply()
+    }
+
+    fun loadFlowPattern(): FlowPattern = FlowPattern.fromEncoded(prefs.getString("flow_pattern", null))
+
+    /** Flow-only persistence never reads/writes cloud keys or reconfigures the AI provider. */
+    fun saveFlowPattern(pattern: FlowPattern) {
+        prefs.edit().putString("flow_pattern", pattern.encoded).apply()
     }
 
     companion object {

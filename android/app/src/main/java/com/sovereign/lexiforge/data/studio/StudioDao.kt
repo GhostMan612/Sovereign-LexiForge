@@ -11,6 +11,23 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface StudioDao {
+    @Transaction
+    suspend fun ensureMap(mapId: Long): MindMapEntity {
+        return getMap(mapId) ?: MindMapEntity(id = mapId, title = "LexiForge Studio").also { upsertMap(it) }
+    }
+
+    @Transaction
+    suspend fun setBpm(mapId: Long, bpm: Int) {
+        if (getMap(mapId) == null) {
+            upsertMap(MindMapEntity(id = mapId, title = "LexiForge Studio", bpm = bpm.coerceIn(60, 180)))
+        } else {
+            updateBpm(mapId, bpm.coerceIn(60, 180))
+        }
+    }
+
+    @Query("UPDATE mind_maps SET bpm = :bpm WHERE id = :mapId")
+    suspend fun updateBpm(mapId: Long, bpm: Int)
+
     /** Room serializes transactions, so concurrent tool/UI pins cannot create two seeds. */
     @Transaction
     suspend fun pinWord(mapId: Long, word: String, branchType: String = "rhyme") {
