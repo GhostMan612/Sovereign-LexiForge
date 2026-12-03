@@ -95,6 +95,12 @@ class AiSettings(context: Context, private val apiKeys: ApiKeyStore = KeystoreAp
         prefs.edit().putBoolean(KEY_SFX_ENABLED, enabled).apply()
     }
 
+    fun isAutoReadAfterSearchEnabled(): Boolean = prefs.getBoolean(KEY_AUTO_READ_AFTER_SEARCH, false)
+
+    fun saveAutoReadAfterSearch(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_READ_AFTER_SEARCH, enabled).apply()
+    }
+
     companion object {
         private const val KEY_MODE = "engine_mode"
         private const val LEGACY_KEY_BOOST = "boost_enabled"
@@ -103,6 +109,7 @@ class AiSettings(context: Context, private val apiKeys: ApiKeyStore = KeystoreAp
         private const val KEY_API_KEY = "boost_api_key"
         private const val KEY_RATE = "sound_it_out_rate"
         private const val KEY_SFX_ENABLED = "sfx_enabled"
+        private const val KEY_AUTO_READ_AFTER_SEARCH = "auto_read_after_search"
         private const val KEY_SELECTED_GGUF = "selected_gguf_file"
         private const val DEFAULT_BASE_URL = "https://api.openai.com/v1"
         private const val DEFAULT_MODEL = "gpt-4o-mini"

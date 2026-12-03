@@ -76,6 +76,7 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
     val ggufModels = remember { mutableStateListOf<Pair<String, Long>>() }
     val engineBusy by app.engineBusy.collectAsState()
     val sfxOn by app.soundscape.sfxEnabled.collectAsState()
+    var autoReadOn by remember { mutableStateOf(app.settings.isAutoReadAfterSearchEnabled()) }
     val downloadState by app.modelDownloadManager.state.collectAsState()
     val spec = remember { app.deviceSpec }
     var selectedTier by remember {
@@ -359,6 +360,24 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
                             onCheckedChange = { enabled ->
                                 app.soundscape.setSfxEnabled(enabled)
                                 app.settings.saveSfxEnabled(enabled)
+                            },
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Auto-Read After Search")
+                            Text(
+                                "Read headword, top meanings & etymology after Dossier search",
+                                color = InkMuted,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        Switch(
+                            checked = autoReadOn,
+                            onCheckedChange = { enabled ->
+                                autoReadOn = enabled
+                                app.settings.saveAutoReadAfterSearch(enabled)
                             },
                         )
                     }

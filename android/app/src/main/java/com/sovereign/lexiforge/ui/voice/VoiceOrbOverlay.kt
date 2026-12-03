@@ -3,6 +3,8 @@ package com.sovereign.lexiforge.ui.voice
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +19,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sovereign.lexiforge.ai.VoiceUiState
 import com.sovereign.lexiforge.ui.theme.DoubletCoral
@@ -27,6 +30,7 @@ import com.sovereign.lexiforge.ui.theme.SlantViolet
 import com.sovereign.lexiforge.ui.theme.SlateSurface
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VoiceOrbOverlay(
     state: VoiceUiState,
@@ -83,18 +87,32 @@ fun VoiceOrbOverlay(
             val uniqueChips = state.suggestedWords.distinctBy { it.lowercase(Locale.ROOT) }
             if (uniqueChips.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     uniqueChips.take(8).forEach { chip ->
-                        AssistChip(onClick = { onWordPicked(chip) }, label = { Text(chip) })
+                        AssistChip(
+                            onClick = { onWordPicked(chip) },
+                            label = { Text(chip, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                        )
                     }
                 }
             } else if (state.transcript.isBlank() && state.reply.isBlank() && state.toolEvents.isEmpty()) {
                 Spacer(Modifier.height(10.dp))
                 Text("Try asking:", color = InkMuted)
                 Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     STARTER_HINTS.forEach { hint ->
-                        AssistChip(onClick = { onHintPicked(hint) }, label = { Text(hint) })
+                        AssistChip(
+                            onClick = { onHintPicked(hint) },
+                            label = { Text(hint, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        )
                     }
                 }
             }

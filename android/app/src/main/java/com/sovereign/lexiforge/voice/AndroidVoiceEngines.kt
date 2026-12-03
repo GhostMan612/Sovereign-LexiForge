@@ -16,7 +16,67 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
 
-class AndroidVoiceInputEngine(private val context: Context) : VoiceInputEngine {
+class AndroidVoiceInputEngine internal constructor(
+    private val context: Context,
+    private val isRecognitionAvailable: () -> Boolean,
+    private val recognizerFactory: () -> SpeechRecognizer,
+    private val intentFactory: (preferOffline: Boolean) -> Intent,
+) : VoiceInputEngine {
+    constructor(context: Context) : this(
+        context = context,
+        isRecognitionAvailable = { SpeechRecognizer.isRecognitionAvailable(context) },
+        recognizerFactory = { SpeechRecognizer.createSpeechRecognizer(context) },
+        intentFactory = { preferOffline ->
+            Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                if (preferOffline) {
+                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                }
+            }
+        },
+    )
+
+    companion object {
+        /** Errors that commonly stem from EXTRA_PREFER_OFFLINE when an offline pack/service disconnects. */
+        fun shouldRetryWithoutPreferOffline(error: Int): Boolean =
+            error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED ||
+                error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
+
+        /** Maps SpeechRecognizer error integers to clear user-facing copy. */
+        fun mapSpeechError(error: Int): String = when (error) {
+            SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                "Speech network timed out — tap Speak to retry"
+            SpeechRecognizer.ERROR_NETWORK ->
+                "Network unavailable for speech recognition — reconnect or type your search"
+            SpeechRecognizer.ERROR_AUDIO ->
+                "Microphone audio error — check microphone access and try again"
+            SpeechRecognizer.ERROR_SERVER ->
+                "Speech recognition service error — tap Speak to retry"
+            SpeechRecognizer.ERROR_CLIENT ->
+                "Speech recognition cancelled — tap Speak to try again"
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                "No speech detected — tap Speak and try again"
+            SpeechRecognizer.ERROR_NO_MATCH ->
+                "Didn't catch that — try speaking again"
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY ->
+                "Speech recognizer busy — wait a moment and tap Speak"
+            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                "Microphone permission required"
+            SpeechRecognizer.ERROR_TOO_MANY_REQUESTS ->
+                "Too many speech requests — wait a moment and try again"
+            SpeechRecognizer.ERROR_SERVER_DISCONNECTED ->
+                "Speech service disconnected — tap Speak to retry"
+            SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ->
+                "Speech language is not supported by the system recognizer"
+            SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
+                "Speech language pack unavailable — check system Voice Input settings"
+            else ->
+                "Speech recognition unavailable (code $error) — tap Speak to retry"
+        }
+    }
+
     private val _isListening = MutableStateFlow(false)
     override val isListening: StateFlow<Boolean> = _isListening
 
@@ -24,47 +84,105 @@ class AndroidVoiceInputEngine(private val context: Context) : VoiceInputEngine {
     override val partialTranscript: StateFlow<String> = _partialTranscript
 
     private var recognizer: SpeechRecognizer? = null
+    private var sessionToken: Int = 0
 
     override fun startListening(onFinalResult: (String) -> Unit, onError: (String) -> Unit) {
         stopListening()
-        val sr = SpeechRecognizer.createSpeechRecognizer(context)
+        _partialTranscript.value = ""
+        if (!isRecognitionAvailable()) {
+            _isListening.value = false
+            onError("Speech recognition is not available on this device.")
+            return
+        }
+        startAttempt(
+            preferOffline = true,
+            allowOfflineFallback = true,
+            onFinalResult = onFinalResult,
+            onError = onError,
+        )
+    }
+
+    private fun startAttempt(
+        preferOffline: Boolean,
+        allowOfflineFallback: Boolean,
+        onFinalResult: (String) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        val token = ++sessionToken
+        val sr = recognizerFactory()
         recognizer = sr
         sr.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) { _isListening.value = true }
+            override fun onReadyForSpeech(params: Bundle?) {
+                if (token != sessionToken) return
+                _isListening.value = true
+            }
+
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() { _isListening.value = false }
-            override fun onError(error: Int) {
+
+            override fun onEndOfSpeech() {
+                if (token != sessionToken) return
                 _isListening.value = false
-                onError("STT error code: $error")
             }
+
+            override fun onError(error: Int) {
+                if (token != sessionToken) return
+                if (allowOfflineFallback && shouldRetryWithoutPreferOffline(error)) {
+                    tearDownRecognizer()
+                    startAttempt(
+                        preferOffline = false,
+                        allowOfflineFallback = false,
+                        onFinalResult = onFinalResult,
+                        onError = onError,
+                    )
+                    return
+                }
+                _isListening.value = false
+                tearDownRecognizer()
+                onError(mapSpeechError(error))
+            }
+
             override fun onResults(results: Bundle?) {
+                if (token != sessionToken) return
                 _isListening.value = false
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
                 _partialTranscript.value = text
+                tearDownRecognizer()
                 if (text.isNotBlank()) onFinalResult(text)
             }
+
             override fun onPartialResults(partialResults: Bundle?) {
+                if (token != sessionToken) return
                 val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
                 _partialTranscript.value = text
             }
+
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
 
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+        sr.startListening(intentFactory(preferOffline))
+    }
+
+    private fun tearDownRecognizer() {
+        sessionToken++
+        val current = recognizer
+        recognizer = null
+        if (current != null) {
+            runCatching { current.cancel() }
+            runCatching { current.destroy() }
         }
-        sr.startListening(intent)
     }
 
     override fun stopListening() {
         _isListening.value = false
-        recognizer?.stopListening()
-        recognizer?.destroy()
+        val current = recognizer
+        sessionToken++
         recognizer = null
+        if (current != null) {
+            runCatching { current.stopListening() }
+            runCatching { current.destroy() }
+        }
     }
 
     override fun release() = stopListening()
@@ -173,8 +291,12 @@ class AndroidVoiceOutputEngine(
             _isSpeaking.value = false
             return@enqueue
         }
+        _isSpeaking.value = true
         tts.setSpeechRate(1.0f)
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, speechParams(), "normal")
+        if (tts.speak(text, TextToSpeech.QUEUE_FLUSH, speechParams(), "normal") == TextToSpeech.ERROR) {
+            _isSpeaking.value = false
+            audioManager.abandonAudioFocusRequest(focusRequest)
+        }
     }
 
     override fun soundItOut(syllables: List<String>) {
@@ -191,12 +313,22 @@ class AndroidVoiceOutputEngine(
                 _isSpeaking.value = false
                 return@enqueue
             }
+            _isSpeaking.value = true
             tts.setSpeechRate(soundItOutRate)
             val params = speechParams()
+            var started = false
             syllables.forEachIndexed { index, syllable ->
                 val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                tts.speak(syllable, mode, params, "syl_$index")
+                if (tts.speak(syllable, mode, params, "syl_$index") != TextToSpeech.ERROR) {
+                    started = true
+                }
                 tts.playSilentUtterance(180L, TextToSpeech.QUEUE_ADD, "pause_$index")
+            }
+            if (!started) {
+                _isSpeaking.value = false
+                _activeSyllableIndex.value = -1
+                audioManager.abandonAudioFocusRequest(focusRequest)
+                return@enqueue
             }
             tts.playSilentUtterance(50L, TextToSpeech.QUEUE_ADD, "end_seq")
         }
@@ -209,12 +341,21 @@ class AndroidVoiceOutputEngine(
             _isSpeaking.value = false
             return@enqueue
         }
+        _isSpeaking.value = true
         tts.setSpeechRate(0.92f)
         val params = speechParams()
+        var started = false
         nonBlank.forEachIndexed { index, line ->
             val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            tts.speak(line, mode, params, "cadence_$index")
+            if (tts.speak(line, mode, params, "cadence_$index") != TextToSpeech.ERROR) {
+                started = true
+            }
             tts.playSilentUtterance(240L, TextToSpeech.QUEUE_ADD, "cpause_$index")
+        }
+        if (!started) {
+            _isSpeaking.value = false
+            audioManager.abandonAudioFocusRequest(focusRequest)
+            return@enqueue
         }
         tts.playSilentUtterance(50L, TextToSpeech.QUEUE_ADD, "end_seq")
     }
