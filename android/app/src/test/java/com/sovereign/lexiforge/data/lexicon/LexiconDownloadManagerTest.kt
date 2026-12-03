@@ -323,4 +323,117 @@ class LexiconDownloadManagerTest {
         assertEquals(4L to "petrichor", hits.first())
         repo.invalidate()
     }
+
+    @Test fun `downloadLexicon routes SLIM and FULL tiers to their pinned URLs and hashes`() = runTest {
+        val filesDir = temporary.newFolder("files_tiers")
+        createLexiconDb(File(filesDir, "lexicon.db"), tag = "seed-old")
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+
+        val slimDb = temporary.newFile("tier_slim.db")
+        createLexiconDb(slimDb, tag = "mobile-slim")
+        val slimGz = gzipFileBytes(slimDb)
+        val slimSha = sha256(slimGz)
+
+        val fullDb = temporary.newFile("tier_full.db")
+        createLexiconDb(fullDb, tag = "full-933k")
+        val fullGz = gzipFileBytes(fullDb)
+        val fullSha = sha256(fullGz)
+
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(Buffer().write(slimGz)))
+            server.enqueue(MockResponse().setBody(Buffer().write(fullGz)))
+
+            val manager = LexiconDownloadManager(
+                context = mockContext(filesDir),
+                repository = repo,
+                freeStorageMb = { 2000L },
+                tierSpecs = mapOf(
+                    LexiconTier.SLIM to LexiconSourceSpec(
+                        assetUrl = server.url("/lexicon_slim.db.gz").toString(),
+                        expectedCompressedBytes = slimGz.size.toLong(),
+                        expectedSha256 = slimSha,
+                        requiredFreeMb = LexiconTier.SLIM.requiredFreeMb,
+                    ),
+                    LexiconTier.FULL to LexiconSourceSpec(
+                        assetUrl = server.url("/lexicon.db.gz").toString(),
+                        expectedCompressedBytes = fullGz.size.toLong(),
+                        expectedSha256 = fullSha,
+                        requiredFreeMb = LexiconTier.FULL.requiredFreeMb,
+                    ),
+                ),
+            )
+
+            val slimResult = manager.downloadLexicon(LexiconTier.SLIM)
+            assertTrue("Expected SLIM success, got ${slimResult.exceptionOrNull()}", slimResult.isSuccess)
+            assertEquals("mobile-slim", repo.readMeta()["profile"])
+            assertEquals("/lexicon_slim.db.gz", server.takeRequest().path)
+
+            val fullResult = manager.downloadLexicon(LexiconTier.FULL)
+            assertTrue("Expected FULL success, got ${fullResult.exceptionOrNull()}", fullResult.isSuccess)
+            assertEquals("full-933k", repo.readMeta()["profile"])
+            assertEquals("/lexicon.db.gz", server.takeRequest().path)
+        }
+        repo.invalidate()
+    }
+
+    @Test fun `downloadLexicon rejects insufficient free storage per tier before making network request`() = runTest {
+        val filesDir = temporary.newFolder("files_storage")
+        createLexiconDb(File(filesDir, "lexicon.db"), tag = "good-seed")
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+
+        val slimDb = temporary.newFile("storage_slim.db")
+        createLexiconDb(slimDb, tag = "mobile-slim")
+        val slimGz = gzipFileBytes(slimDb)
+        val slimSha = sha256(slimGz)
+
+        MockWebServer().use { server ->
+            val specs = mapOf(
+                LexiconTier.SLIM to LexiconSourceSpec(
+                    assetUrl = server.url("/lexicon_slim.db.gz").toString(),
+                    expectedCompressedBytes = slimGz.size.toLong(),
+                    expectedSha256 = slimSha,
+                    requiredFreeMb = LexiconTier.SLIM.requiredFreeMb,
+                ),
+                LexiconTier.FULL to LexiconSourceSpec(
+                    assetUrl = server.url("/lexicon.db.gz").toString(),
+                    expectedCompressedBytes = slimGz.size.toLong(),
+                    expectedSha256 = slimSha,
+                    requiredFreeMb = LexiconTier.FULL.requiredFreeMb,
+                ),
+            )
+
+            // 500 MB free is below SLIM's 600 MB floor.
+            val lowStorageManager = LexiconDownloadManager(
+                context = mockContext(filesDir),
+                repository = repo,
+                freeStorageMb = { 500L },
+                tierSpecs = specs,
+            )
+            val slimDenied = lowStorageManager.downloadLexicon(LexiconTier.SLIM)
+            assertTrue(slimDenied.isFailure)
+            assertTrue(slimDenied.exceptionOrNull()?.message.orEmpty().contains("600 MB"))
+            assertEquals(0, server.requestCount)
+            assertEquals("good-seed", repo.readMeta()["profile"])
+
+            // 1,000 MB free fails FULL's 1,200 MB floor before network I/O, yet passes SLIM's 600 MB floor.
+            val midStorageManager = LexiconDownloadManager(
+                context = mockContext(filesDir),
+                repository = repo,
+                freeStorageMb = { 1000L },
+                tierSpecs = specs,
+            )
+            val fullDenied = midStorageManager.downloadLexicon(LexiconTier.FULL)
+            assertTrue(fullDenied.isFailure)
+            assertTrue(fullDenied.exceptionOrNull()?.message.orEmpty().contains("1200 MB"))
+            assertEquals(0, server.requestCount)
+            assertEquals("good-seed", repo.readMeta()["profile"])
+
+            server.enqueue(MockResponse().setBody(Buffer().write(slimGz)))
+            val slimAllowed = midStorageManager.downloadLexicon(LexiconTier.SLIM)
+            assertTrue("Expected SLIM to succeed at 1000 MB free, got ${slimAllowed.exceptionOrNull()}", slimAllowed.isSuccess)
+            assertEquals(1, server.requestCount)
+            assertEquals("mobile-slim", repo.readMeta()["profile"])
+        }
+        repo.invalidate()
+    }
 }

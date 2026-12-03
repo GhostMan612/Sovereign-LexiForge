@@ -1,7 +1,10 @@
 package com.sovereign.lexiforge.ui.settings
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +22,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
@@ -46,6 +50,7 @@ import com.sovereign.lexiforge.ai.DeviceSpecInspector
 import com.sovereign.lexiforge.ai.DownloadState
 import com.sovereign.lexiforge.ai.GgufTier
 import com.sovereign.lexiforge.ai.LocalGgufLlmProvider
+import com.sovereign.lexiforge.data.lexicon.LexiconTier
 import com.sovereign.lexiforge.ui.theme.HairlineBorder
 import com.sovereign.lexiforge.ui.theme.InkMuted
 import com.sovereign.lexiforge.ui.theme.LivingGold
@@ -54,13 +59,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     var meta by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var progress by remember { mutableFloatStateOf(0f) }
     var downloading by remember { mutableStateOf(false) }
+    var downloadingTier by remember { mutableStateOf<LexiconTier?>(null) }
     var downloadError by remember { mutableStateOf<String?>(null) }
     var config by remember { mutableStateOf(app.settings.load()) }
     var draftBaseUrl by remember { mutableStateOf(config.baseUrl) }
@@ -143,26 +149,53 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
                     Text("schema: ${meta["schema_version"] ?: "seed"}", color = InkMuted)
                     Text("built: ${meta["built_at"] ?: "bundled seed"}", color = InkMuted)
                     Spacer(Modifier.height(12.dp))
-                    Button(
-                        onClick = {
-                            downloading = true
-                            downloadError = null
-                            progress = 0f
-                            scope.launch {
-                                val result = app.lexiconDownloadManager.downloadFullLexicon { value ->
-                                    scope.launch(Dispatchers.Main) { progress = value }
-                                }
-                                downloading = false
-                                result.onSuccess {
-                                    refreshMeta()
-                                }.onFailure { error ->
-                                    downloadError = error.message ?: "download failed"
-                                }
+                    fun startLexiconDownload(tier: LexiconTier) {
+                        downloading = true
+                        downloadingTier = tier
+                        downloadError = null
+                        progress = 0f
+                        scope.launch {
+                            val result = app.lexiconDownloadManager.downloadLexicon(tier) { value ->
+                                scope.launch(Dispatchers.Main) { progress = value }
                             }
-                        },
-                        enabled = !downloading,
-                        colors = ButtonDefaults.buttonColors(containerColor = LivingGold, contentColor = ObsidianBg),
-                    ) { Text(if (downloading) "Downloading…" else "Download / Upgrade Slim Lexicon") }
+                            downloading = false
+                            downloadingTier = null
+                            result.onSuccess {
+                                refreshMeta()
+                            }.onFailure { error ->
+                                downloadError = error.message ?: "download failed"
+                            }
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { startLexiconDownload(LexiconTier.SLIM) },
+                            enabled = !downloading,
+                            colors = ButtonDefaults.buttonColors(containerColor = LivingGold, contentColor = ObsidianBg),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                if (downloading && downloadingTier == LexiconTier.SLIM) "Downloading Slim…"
+                                else LexiconTier.SLIM.buttonLabel,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { startLexiconDownload(LexiconTier.FULL) },
+                            enabled = !downloading,
+                            border = BorderStroke(1.dp, LivingGold),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                if (downloading && downloadingTier == LexiconTier.FULL) "Downloading Full…"
+                                else LexiconTier.FULL.buttonLabel,
+                                color = LivingGold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                     if (downloading) {
                         Spacer(Modifier.height(8.dp))
                         LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
@@ -176,12 +209,16 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
                 Column(Modifier.padding(16.dp)) {
                     Text("AI Engine Mode", color = LivingGold, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         AiEngineMode.entries.forEach { mode ->
                             FilterChip(
                                 selected = config.engineMode == mode,
                                 onClick = { updateConfig(config.copy(engineMode = mode)) },
-                                label = { Text(mode.name.replace('_', ' ')) },
+                                label = { Text(mode.name.replace('_', ' '), maxLines = 1, softWrap = false) },
                             )
                         }
                     }
@@ -244,7 +281,11 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
                     }
                     Spacer(Modifier.height(8.dp))
                     Text("Recommended: ${spec.tier.label} — ${spec.tier.description}", color = LivingGold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         GgufTier.entries.forEach { tier ->
                             FilterChip(
                                 selected = selectedTier == tier,
@@ -253,7 +294,7 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
                                     app.settings.saveSelectedGgufFile(tier.fileName)
                                     config = config.copy(selectedGgufFile = tier.fileName)
                                 },
-                                label = { Text(tier.label) },
+                                label = { Text(tier.label, maxLines = 1, softWrap = false) },
                             )
                         }
                     }
