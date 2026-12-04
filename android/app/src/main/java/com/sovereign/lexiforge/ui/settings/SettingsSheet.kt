@@ -301,6 +301,11 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
                                     selectedTier = tier
                                     app.settings.saveSelectedGgufFile(tier.fileName)
                                     config = config.copy(selectedGgufFile = tier.fileName)
+                                    // Apply immediately: saving alone leaves the live
+                                    // provider on the old model, and a later Apply is
+                                    // a no-op for this field — shouldApplyAiConfig
+                                    // compares against the already-updated config.
+                                    app.configureAi(app.settings.load())
                                 },
                                 label = { Text(tier.label, maxLines = 1, softWrap = false) },
                             )
