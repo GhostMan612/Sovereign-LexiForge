@@ -4,17 +4,23 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -22,6 +28,8 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,32 +41,175 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sovereign.lexiforge.LexiForgeApp
 import com.sovereign.lexiforge.R
+import com.sovereign.lexiforge.ai.AiEngineMode
+import com.sovereign.lexiforge.ai.GgufTier
+import com.sovereign.lexiforge.ai.LocalGgufLlmProvider
+import com.sovereign.lexiforge.data.lexicon.LexiconTier
 import com.sovereign.lexiforge.ui.theme.InkMuted
 import com.sovereign.lexiforge.ui.theme.LivingGold
 import com.sovereign.lexiforge.ui.theme.ObsidianBg
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
-/** Obsidian title card shown until the offline lexicon handle is ready. */
+/** Outcome of the splash readiness gate: lexicon (strict) + model for the configured mode. */
+internal sealed interface SplashReadiness {
+    data object Ready : SplashReadiness
+    data class Failed(val kind: FailureKind, val message: String) : SplashReadiness
+}
+
+internal enum class FailureKind { LEXICON, MODEL }
+
+/**
+ * Mode-aware model readiness, pure so it can be unit-tested without Android.
+ * Returns null when the configured engine mode needs nothing more, otherwise
+ * the user-facing reason the model side is not ready.
+ *
+ * - OFFLINE_FAST_PATH needs no model by design (deterministic offline commands).
+ * - ONBOARD_GGUF needs a model the provider would actually pick: this reuses
+ *   [LocalGgufLlmProvider.selectModelFile] so the gate agrees with turn time,
+ *   including its smallest-installed fallback when nothing fits RAM.
+ * - CLOUD_AI needs a saved API key; a blank key means every turn would fail.
+ */
+internal fun checkModelReadiness(
+    mode: AiEngineMode,
+    apiKey: String,
+    apiKeyError: String?,
+    installedModels: List<Pair<String, Long>>,
+    selectedGgufFile: String?,
+    maxTier: GgufTier,
+): String? = when (mode) {
+    AiEngineMode.OFFLINE_FAST_PATH -> null
+    AiEngineMode.ONBOARD_GGUF -> {
+        val selected = LocalGgufLlmProvider.selectModelFile(installedModels, selectedGgufFile, maxTier)
+        if (selected == null) {
+            "No on-device AI model is installed. Download your recommended GGUF in Settings, or switch back to Offline Commands."
+        } else {
+            null
+        }
+    }
+    AiEngineMode.CLOUD_AI -> {
+        if (apiKey.isBlank()) {
+            apiKeyError
+                ?: "No cloud API key is saved. Add one in Settings, or switch back to Offline Commands."
+        } else {
+            null
+        }
+    }
+}
+
+/**
+ * Combined splash gate (audit M6 / m12 / m39).
+ *
+ * Lexicon: `isReady()` only proves the file opens (it copies the bundled asset
+ * on first run), so the gate then runs the strict
+ * [com.sovereign.lexiforge.data.lexicon.LexiconRepository.validateDatabaseFile]
+ * check — `PRAGMA quick_check` + required tables + schema version + word
+ * count — against the installed `lexicon.db`. A corrupt-but-openable DB no
+ * longer passes the splash. The file name is the same one
+ * `LexiconRepository.ensureOpen`/`replaceDatabase` install to; there is no
+ * public accessor for it.
+ *
+ * Model: [checkModelReadiness] for the configured engine mode.
+ *
+ * TTS is deliberately NOT gated here: `AndroidVoiceOutputEngine.ttsReady` is
+ * private and the `VoiceOutputEngine` interface exposes no readiness signal,
+ * so no TTS check is observable from this file. Exposing one needs a small
+ * accessor on the engine (follow-up, outside this PR's splash-only scope).
+ * TTS not being ready at splash time is benign downstream — speech requests
+ * queue until init and are dropped only if init failed.
+ */
+internal suspend fun checkSplashReadiness(app: LexiForgeApp): SplashReadiness {
+    val lexiconError = withContext(Dispatchers.IO) {
+        runCatching {
+            check(app.lexiconRepo.isReady()) { "The offline lexicon could not be opened." }
+            app.lexiconRepo.validateDatabaseFile(File(app.filesDir, "lexicon.db"))
+        }.exceptionOrNull()?.message
+    }
+    if (lexiconError != null) {
+        return SplashReadiness.Failed(FailureKind.LEXICON, lexiconError)
+    }
+    val config = app.settings.load()
+    val installedModels = withContext(Dispatchers.IO) { app.modelDownloadManager.installedModels() }
+    val modelError = checkModelReadiness(
+        mode = config.engineMode,
+        apiKey = config.apiKey,
+        apiKeyError = app.settings.apiKeyError,
+        installedModels = installedModels,
+        selectedGgufFile = config.selectedGgufFile,
+        maxTier = app.deviceSpec.tier,
+    )
+    if (modelError != null) {
+        return SplashReadiness.Failed(FailureKind.MODEL, modelError)
+    }
+    return SplashReadiness.Ready
+}
+
+/**
+ * Obsidian title card shown until the offline lexicon is strictly validated
+ * and the configured AI model is ready.
+ *
+ * On failure the splash is no longer a dead end (audit M6): Retry re-runs the
+ * gate, Download fetches a fresh Slim lexicon in place (lexicon failures
+ * only), Open Settings dismisses the splash into Settings, and Continue
+ * anyway dismisses it into the app — Settings stays reachable from the gear
+ * icon either way. Readiness state is [rememberSaveable] so a rotation keeps
+ * the failure on screen instead of restarting from "Preparing…".
+ */
 @Composable
-fun SplashOverlay(app: LexiForgeApp, onDone: () -> Unit) {
+fun SplashOverlay(app: LexiForgeApp, onDone: () -> Unit, onOpenSettings: () -> Unit) {
     var alpha by remember { mutableFloatStateOf(1f) }
-    var ready by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    var attempt by remember { mutableIntStateOf(0) }
+    var ready by rememberSaveable { mutableStateOf(false) }
+    var failed by rememberSaveable { mutableStateOf(false) }
+    var attempt by rememberSaveable { mutableIntStateOf(0) }
+    var failureKind by rememberSaveable { mutableStateOf<String?>(null) }
+    var failureMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var checking by remember { mutableStateOf(false) }
+    var downloading by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableFloatStateOf(0f) }
+    var downloadError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun startLexiconDownload() {
+        if (downloading || checking) return
+        downloading = true
+        downloadProgress = 0f
+        downloadError = null
+        scope.launch {
+            val result = app.lexiconDownloadManager.downloadLexicon(LexiconTier.SLIM) { value ->
+                scope.launch(Dispatchers.Main) { downloadProgress = value }
+            }
+            downloading = false
+            // A successful download is already strictly validated and swapped
+            // in by the download manager, so re-running the gate should pass.
+            result.onSuccess { attempt++ }.onFailure { downloadError = it.message ?: "Download failed." }
+        }
+    }
 
     LaunchedEffect(attempt) {
-        failed = false
-        ready = false
-        val ok = withContext(Dispatchers.IO) { app.lexiconRepo.isReady() }
-        if (ok) {
-            ready = true
-            delay(450L)
-            Animatable(1f).animateTo(0f, animationSpec = tween(420)) { alpha = value }
-            onDone()
-        } else {
-            failed = true
+        checking = true
+        // A previous failure stays visible while the re-check runs, so a
+        // rotation does not flash "Preparing…" over a known failure.
+        when (val result = checkSplashReadiness(app)) {
+            SplashReadiness.Ready -> {
+                failed = false
+                failureKind = null
+                failureMessage = null
+                ready = true
+                checking = false
+                delay(450L)
+                Animatable(1f).animateTo(0f, animationSpec = tween(420)) { alpha = value }
+                onDone()
+            }
+            is SplashReadiness.Failed -> {
+                failed = true
+                failureKind = result.kind.name
+                failureMessage = result.message
+                ready = false
+                checking = false
+            }
         }
     }
 
@@ -80,17 +231,51 @@ fun SplashOverlay(app: LexiForgeApp, onDone: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             if (failed) {
                 Text(
-                    "Could not initialize the offline lexicon. Check available storage and try again.",
+                    failureMessage ?: "Could not initialize the offline lexicon. Check available storage and try again.",
                     color = MaterialTheme.colorScheme.error,
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(16.dp))
-                Button(
-                    onClick = { attempt++ },
-                    colors = ButtonDefaults.buttonColors(containerColor = LivingGold, contentColor = ObsidianBg),
-                ) {
-                    Text("Retry")
+                if (failureKind == FailureKind.LEXICON.name) {
+                    if (downloading) {
+                        LinearProgressIndicator(progress = { downloadProgress }, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Downloading Slim lexicon… ${(downloadProgress * 100).toInt()}%",
+                            color = InkMuted,
+                            fontSize = 13.sp,
+                        )
+                    } else {
+                        Button(
+                            onClick = { startLexiconDownload() },
+                            colors = ButtonDefaults.buttonColors(containerColor = LivingGold, contentColor = ObsidianBg),
+                        ) {
+                            Text("Download lexicon")
+                        }
+                    }
+                    downloadError?.let { error ->
+                        Spacer(Modifier.height(8.dp))
+                        Text(error, color = MaterialTheme.colorScheme.error, fontSize = 13.sp, textAlign = TextAlign.Center)
+                    }
+                    Spacer(Modifier.height(16.dp))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { attempt++ },
+                        enabled = !checking && !downloading,
+                    ) {
+                        Text("Retry")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenSettings,
+                        enabled = !downloading,
+                    ) {
+                        Text("Open Settings")
+                    }
+                }
+                TextButton(onClick = onDone) {
+                    Text("Continue anyway")
                 }
             } else {
                 Text(
