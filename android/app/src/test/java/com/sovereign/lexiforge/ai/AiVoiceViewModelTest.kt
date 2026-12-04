@@ -23,6 +23,8 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -107,6 +109,45 @@ class AiVoiceViewModelTest {
         assertEquals("Second reply", vm.uiState.value.reply)
         verify(exactly = 1) { voiceOutput.speakNormal("Second reply") }
         verify(exactly = 0) { voiceOutput.speakNormal("Stale first reply") }
+    }
+
+    @Test fun `isGenerating mirrors the turn while engineBusy never fires`() = runTest(testDispatcher) {
+        // engineBusy stays false here (buildApp), as in cloud/offline mode.
+        val gate = CompletableDeferred<AssistantTurn>()
+        val orchestrator = mockk<AiOrchestrator>()
+        coEvery { orchestrator.handleUserUtterance("pending") } coAnswers { gate.await() }
+
+        val (app, _, _) = buildApp(orchestrator)
+        val vm = AiVoiceViewModel(app).apply { ioDispatcher = testDispatcher }
+
+        vm.submitText("pending")
+        testDispatcher.scheduler.runCurrent()
+        assertTrue(vm.uiState.value.isGenerating)
+        gate.complete(AssistantTurn("Done"))
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isGenerating)
+    }
+
+    @Test fun `superseded turn does not clear isGenerating for the newer turn`() = runTest(testDispatcher) {
+        val firstGate = CompletableDeferred<AssistantTurn>()
+        val secondGate = CompletableDeferred<AssistantTurn>()
+        val orchestrator = mockk<AiOrchestrator>()
+        coEvery { orchestrator.handleUserUtterance("first slow") } coAnswers { firstGate.await() }
+        coEvery { orchestrator.handleUserUtterance("second fast") } coAnswers { secondGate.await() }
+
+        val (app, _, _) = buildApp(orchestrator)
+        val vm = AiVoiceViewModel(app).apply { ioDispatcher = testDispatcher }
+
+        vm.submitText("first slow")
+        testDispatcher.scheduler.runCurrent()
+        assertTrue(vm.uiState.value.isGenerating)
+        vm.submitText("second fast")
+        testDispatcher.scheduler.runCurrent()
+        // The cancelled first turn's finally must not hide the newer turn.
+        assertTrue(vm.uiState.value.isGenerating)
+        secondGate.complete(AssistantTurn("Second reply"))
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isGenerating)
     }
 
     @Test fun `stopAll cancels active utterance and stops STT and TTS`() = runTest(testDispatcher) {

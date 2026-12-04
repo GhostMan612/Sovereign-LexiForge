@@ -134,32 +134,45 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
 
     private fun handleUtterance(text: String, activeWord: String? = this.activeWord) {
         utteranceJob?.cancel()
+        utteranceJob = null
+        // Mirror isGenerating around the turn itself: engineBusy only ever
+        // fires for the onboard GGUF provider, so without this the orb
+        // spinner never shows in cloud/offline mode.
+        _uiState.update { it.copy(isGenerating = true) }
         utteranceJob = viewModelScope.launch(ioDispatcher) {
-            val turn = try {
-                ensureActive()
-                orchestrator.handleUserUtterance(text, activeWord)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                ensureActive()
-                _uiState.update { it.copy(reply = "", isGenerating = false, error = error.orUnknown()) }
-                return@launch
-            }
-            ensureActive()
-            withContext(Dispatchers.Main) {
-                ensureActive()
-                _uiState.update { state ->
-                    state.copy(
-                        reply = turn.spokenReply,
-                        suggestedWords = turn.suggestedWords,
-                        toolEvents = turn.toolEvents,
-                        error = null,
-                        requiresModelSetup = turn.requiresModelSetup,
-                    )
+            try {
+                val turn = try {
+                    ensureActive()
+                    orchestrator.handleUserUtterance(text, activeWord)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    ensureActive()
+                    _uiState.update { it.copy(reply = "", isGenerating = false, error = error.orUnknown()) }
+                    return@launch
                 }
-                if (turn.spokenReply.isNotBlank()) {
-                    awaitingSpeechCompletion = true
-                    voiceOutput.speakNormal(turn.spokenReply)
+                ensureActive()
+                withContext(Dispatchers.Main) {
+                    ensureActive()
+                    _uiState.update { state ->
+                        state.copy(
+                            reply = turn.spokenReply,
+                            suggestedWords = turn.suggestedWords,
+                            toolEvents = turn.toolEvents,
+                            error = null,
+                            requiresModelSetup = turn.requiresModelSetup,
+                        )
+                    }
+                    if (turn.spokenReply.isNotBlank()) {
+                        awaitingSpeechCompletion = true
+                        voiceOutput.speakNormal(turn.spokenReply)
+                    }
+                }
+            } finally {
+                // Only the latest turn may clear the flag: a superseded turn
+                // finishing (or being cancelled) must not hide a newer turn.
+                if (utteranceJob === coroutineContext[Job]) {
+                    _uiState.update { it.copy(isGenerating = false) }
                 }
             }
         }
