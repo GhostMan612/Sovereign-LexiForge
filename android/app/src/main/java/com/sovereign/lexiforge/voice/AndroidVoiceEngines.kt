@@ -94,12 +94,16 @@ class AndroidVoiceInputEngine internal constructor(
     private val _partialTranscript = MutableStateFlow("")
     override val partialTranscript: StateFlow<String> = _partialTranscript
 
+    private val _isReconnecting = MutableStateFlow(false)
+    override val isReconnecting: StateFlow<Boolean> = _isReconnecting
+
     private var recognizer: SpeechRecognizer? = null
     private var sessionToken: Int = 0
 
     override fun startListening(onFinalResult: (String) -> Unit, onError: (String) -> Unit) {
         stopListening()
         _partialTranscript.value = ""
+        _isReconnecting.value = false
         if (!isRecognitionAvailable()) {
             _isListening.value = false
             onError("Speech recognition is not available on this device.")
@@ -140,6 +144,10 @@ class AndroidVoiceInputEngine internal constructor(
             override fun onError(error: Int) {
                 if (token != sessionToken) return
                 if (allowOfflineFallback && shouldRetryWithoutPreferOffline(error)) {
+                    // Single automatic retry (offline -> online). Surface it so the
+                    // orb can show a transient "reconnecting" state instead of
+                    // silently recovering — or silently failing on the 2nd attempt.
+                    _isReconnecting.value = true
                     tearDownRecognizer()
                     startAttempt(
                         preferOffline = false,
@@ -150,6 +158,7 @@ class AndroidVoiceInputEngine internal constructor(
                     return
                 }
                 _isListening.value = false
+                _isReconnecting.value = false
                 tearDownRecognizer()
                 onError(mapSpeechError(error))
             }
@@ -157,6 +166,7 @@ class AndroidVoiceInputEngine internal constructor(
             override fun onResults(results: Bundle?) {
                 if (token != sessionToken) return
                 _isListening.value = false
+                _isReconnecting.value = false
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
                 _partialTranscript.value = text
                 tearDownRecognizer()
@@ -178,6 +188,7 @@ class AndroidVoiceInputEngine internal constructor(
         runCatching { sr.startListening(intentFactory(preferOffline)) }
             .onFailure {
                 _isListening.value = false
+                _isReconnecting.value = false
                 tearDownRecognizer()
                 onError("Speech recognition failed to start — tap Speak to retry")
             }
@@ -195,6 +206,7 @@ class AndroidVoiceInputEngine internal constructor(
 
     override fun stopListening() {
         _isListening.value = false
+        _isReconnecting.value = false
         val current = recognizer
         sessionToken++
         recognizer = null

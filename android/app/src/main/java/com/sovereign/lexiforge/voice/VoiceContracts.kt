@@ -7,6 +7,8 @@ enum class SpeakMode { NORMAL, SOUND_IT_OUT, CADENCE }
 interface VoiceInputEngine {
     val isListening: StateFlow<Boolean>
     val partialTranscript: StateFlow<String>
+    /** True while the engine is automatically retrying after a recoverable error. */
+    val isReconnecting: StateFlow<Boolean>
     fun startListening(onFinalResult: (String) -> Unit, onError: (String) -> Unit)
     fun stopListening()
     fun release() = Unit

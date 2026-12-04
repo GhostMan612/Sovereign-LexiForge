@@ -58,6 +58,11 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         viewModelScope.launch {
+            voiceInput.isReconnecting.collect { reconnecting ->
+                _uiState.update { it.copy(isReconnecting = reconnecting) }
+            }
+        }
+        viewModelScope.launch {
             app.engineBusy.collect { busy ->
                 _uiState.update { it.copy(isGenerating = busy) }
             }
