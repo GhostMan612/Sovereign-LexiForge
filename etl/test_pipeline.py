@@ -128,6 +128,8 @@ def test_finalize_db_populates_pie_roots_from_ine_pro_etymology_nodes(tmp_path):
         "senses": [{"glosses": ["A muscular organ that pumps blood."]}],
         "etymology_templates": [
             {"name": "inh", "args": {"1": "en", "2": "ine-pro", "3": "ḱḗr", "4": "heart"}},
+            # Unglossed ancestor: must become an etymology node but NOT a pie_roots row.
+            {"name": "inh", "args": {"1": "en", "2": "ine-pro", "3": "bʰer-"}},
         ],
     }
     kaikki.write_text(json.dumps(entry) + "\n", encoding="utf-8")
@@ -139,6 +141,22 @@ def test_finalize_db_populates_pie_roots_from_ine_pro_etymology_nodes(tmp_path):
     rows = conn.execute("SELECT root_lemma, core_meaning, etym_node_id FROM pie_roots").fetchall()
     assert len(rows) == 1
     assert rows[0][0] == "*ḱḗr" and rows[0][1] == "heart" and rows[0][2] is not None
+    # Backfill covers exactly the glossed ine-pro nodes; the unglossed node stays out.
+    glossed = conn.execute(
+        "SELECT COUNT(*) FROM etymology_nodes "
+        "WHERE lang_code = 'ine-pro' AND gloss IS NOT NULL AND TRIM(gloss) != ''"
+    ).fetchone()[0]
+    assert conn.execute("SELECT COUNT(*) FROM pie_roots").fetchone()[0] == glossed
+    assert conn.execute(
+        "SELECT COUNT(*) FROM pie_roots WHERE root_lemma = '*bʰer-'"
+    ).fetchone()[0] == 0
+    # Every row satisfies the invariants the app validation gate relies on
+    # (M10/m26): *-prefixed lemma, non-empty core_meaning, linked node id.
+    assert conn.execute(
+        "SELECT COUNT(*) FROM pie_roots "
+        "WHERE root_lemma NOT LIKE '*%' OR core_meaning IS NULL "
+        "OR TRIM(core_meaning) = '' OR etym_node_id IS NULL"
+    ).fetchone()[0] == 0
     conn.close()
 
 
