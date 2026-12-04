@@ -28,7 +28,7 @@ class AndroidVoiceOutputEngineTest {
     @Before fun setup() {
         mockkStatic(Log::class)
         every { Log.d(any(), any()) } returns 0
-        every { Log.w(any(), any()) } returns 0
+        every { Log.w(any<String>(), any<String>()) } returns 0
         every { focus.acquire() } returns true
         every { focus.onLoss = capture(focusLoss) } just Runs
         every { tts.setLanguage(any()) } returns TextToSpeech.LANG_AVAILABLE
