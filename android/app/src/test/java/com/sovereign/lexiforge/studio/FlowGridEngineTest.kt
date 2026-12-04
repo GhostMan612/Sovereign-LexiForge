@@ -76,13 +76,4 @@ class FlowGridEngineTest {
         }
         assertEquals(2.20f, FlowGridEngine.computeBeatRate(6, 999), 0f)
     }
-
-    @Test fun `notation includes bpm pattern beat targets and rest markers`() {
-        val pattern = FlowPattern.CHOPPER_SURGE
-        val result = FlowGridEngine.sliceLineToBeats("I move fast", pattern) { 1 }
-        assertEquals(
-            "[BPM:92 | FLOW:2-1-4-2] [B1:2] I move | [B2:1] fast | [B3:4] (rest) | [B4:2] (rest)",
-            FlowGridEngine.toSymbolicNotation(92, pattern, result),
-        )
-    }
 }

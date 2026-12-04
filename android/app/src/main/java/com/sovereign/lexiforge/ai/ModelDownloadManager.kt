@@ -47,13 +47,6 @@ class ModelDownloadManager internal constructor(
             ?.forEach { it.delete() }
     }
 
-    fun installedModels(): List<Pair<String, Long>> =
-        modelDir.listFiles()
-            ?.filter { it.isFile && it.extension.equals("gguf", ignoreCase = true) }
-            ?.map { it.name to it.length() }
-            ?.sortedBy { it.first }
-            ?: emptyList()
-
     @Synchronized
     fun download(tier: GgufTier, requiredFreeMb: Long = tier.sizeMb + 250) {
         val freeMb = freeStorageMb(context.filesDir)

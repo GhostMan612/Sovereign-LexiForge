@@ -68,9 +68,6 @@ enum class LexiconTier(
 class LexiconDownloadManager(
     private val context: Context,
     private val repository: LexiconRepository,
-    private val assetUrl: String = DEFAULT_ASSET_URL,
-    private val expectedCompressedBytes: Long = DEFAULT_EXPECTED_BYTES,
-    private val expectedSha256: String? = DEFAULT_EXPECTED_SHA256,
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
@@ -95,10 +92,6 @@ class LexiconDownloadManager(
         const val DEFAULT_FULL_EXPECTED_SHA256 =
             "a8f56afd452e993c774aa375fce607c479a3293b8b458124d9755ecd88a7ec35"
         const val FULL_REQUIRED_FREE_MB = 1200L
-
-        const val DEFAULT_ASSET_URL = DEFAULT_SLIM_ASSET_URL
-        const val DEFAULT_EXPECTED_BYTES = DEFAULT_SLIM_EXPECTED_BYTES
-        const val DEFAULT_EXPECTED_SHA256 = DEFAULT_SLIM_EXPECTED_SHA256
     }
 
     private val downloadLock = Mutex()
@@ -116,19 +109,6 @@ class LexiconDownloadManager(
         val spec = tierSpecs[tier] ?: tier.toSourceSpec()
         return downloadSpec(label = tier.displayName, spec = spec, onProgress = onProgress)
     }
-
-    /** Legacy entrypoint that downloads the configured default/slim lexicon archive on IO. */
-    suspend fun downloadFullLexicon(onProgress: (Float) -> Unit = {}): Result<File> =
-        downloadSpec(
-            label = LexiconTier.SLIM.displayName,
-            spec = LexiconSourceSpec(
-                assetUrl = assetUrl,
-                expectedCompressedBytes = expectedCompressedBytes,
-                expectedSha256 = expectedSha256,
-                requiredFreeMb = SLIM_REQUIRED_FREE_MB,
-            ),
-            onProgress = onProgress,
-        )
 
     private suspend fun downloadSpec(
         label: String,

@@ -56,11 +56,6 @@ class PersonaMemoryStore internal constructor(private val directory: File) {
         return true
     }
 
-    @Synchronized
-    fun resetDefaults() {
-        PersonaFile.entries.forEach { saveFile(it, defaultText(it)) }
-    }
-
     /** Stable across Intent/Memory/telemetry changes: only Soul belongs in the native KV prefix. */
     fun soulPromptSlice(maxChars: Int = 320): String =
         bounded("Soul:\n" + promptText(readFile(PersonaFile.SOUL)).trim(), maxChars)

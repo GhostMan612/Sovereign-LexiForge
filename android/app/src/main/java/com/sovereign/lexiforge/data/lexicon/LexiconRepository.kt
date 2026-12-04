@@ -177,7 +177,10 @@ class LexiconRepository internal constructor(
     private val databaseLock = ReentrantReadWriteLock()
 
     /** Drop the cached handle so a newly downloaded DB is picked up on the next query. */
-    fun invalidate() = databaseLock.write {
+    fun invalidate() = databaseLock.write { invalidateLocked() }
+
+    /** Lock-free core of [invalidate]; callers must already hold [databaseLock]'s write lock. */
+    private fun invalidateLocked() {
         runCatching { db?.close() }
         db = null
         cachedDailyPick = null
@@ -200,9 +203,7 @@ class LexiconRepository internal constructor(
         require(candidate.exists() && candidate.length() > 0L) { "Candidate lexicon file is missing or empty" }
         val dbFile = File(context.filesDir, "lexicon.db")
         val backupFile = File(context.filesDir, "lexicon.db.bak")
-        runCatching { db?.close() }
-        db = null
-        cachedDailyPick = null
+        invalidateLocked()
         backupFile.delete()
         val hadExisting = dbFile.exists()
         if (hadExisting) {
@@ -370,34 +371,6 @@ class LexiconRepository internal constructor(
         return runCatching {
             openReadOnly(dbFile)
         }.getOrNull().also { db = it }
-    }
-
-    fun searchPrefix(prefix: String, limit: Int = 20): List<String> {
-        return databaseLock.read {
-        val database = ensureOpen() ?: return emptyList()
-        val results = mutableListOf<String>()
-        val escaped = prefix.lowercase(Locale.ROOT)
-            .replace("\\", "\\\\")
-            .replace("%", "\\%")
-            .replace("_", "\\_")
-        database.rawQuery(
-            """SELECT lemma,
-                      MIN(
-                          (CASE WHEN lemma = lemma_lower THEN 0 ELSE 1 END) * 100000000000000 +
-                          (CASE WHEN freq_rank < 0 THEN 0 WHEN freq_rank > 9999999 THEN 9999999 ELSE freq_rank END) * 10000000 +
-                          id
-                      ) AS rank_key
-               FROM words
-               WHERE lemma_lower LIKE ? ESCAPE '\'
-               GROUP BY lemma_lower
-               ORDER BY rank_key ASC, lemma_lower ASC
-               LIMIT ?""",
-            arrayOf("$escaped%", limit.toString()),
-        ).use { c ->
-            while (c.moveToNext()) results += c.getString(0)
-        }
-        return results
-        }
     }
 
     fun reverseSearch(query: String, limit: Int = 15): List<Pair<Long, String>> {

@@ -142,7 +142,7 @@ class LexiconRepositoryDedupeTest {
         repo.invalidate()
     }
 
-    @Test fun `getOntology, reverseSearch, findRootCousins, and searchPrefix dedupe by lemma_lower preferring lowercase`() {
+    @Test fun `getOntology, reverseSearch, and findRootCousins dedupe by lemma_lower preferring lowercase`() {
         val repo = buildRepo { st ->
             // Source word + ontology neighbors (Sorrow name + sorrow noun + sorrow verb)
             st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'melancholy', 'melancholy', 'noun', 46099)")
@@ -183,9 +183,6 @@ class LexiconRepositoryDedupeTest {
         val cousins = repo.findRootCousins(100L)
         assertEquals(listOf("cordial"), cousins.map { it.lemma })
         assertEquals(21L, cousins.single().wordId)
-
-        val prefixHits = repo.searchPrefix("hol", limit = 10)
-        assertEquals(listOf("holly"), prefixHits)
 
         repo.invalidate()
     }
