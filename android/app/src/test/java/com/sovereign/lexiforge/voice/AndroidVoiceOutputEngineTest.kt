@@ -22,6 +22,9 @@ class AndroidVoiceOutputEngineTest {
     private val focus = mockk<SpeechFocus>(relaxed = true)
     private val progress = slot<UtteranceProgressListener>()
     private val focusLoss = slot<() -> Unit>()
+    private val transientLoss = slot<() -> Unit>()
+    private val focusGain = slot<() -> Unit>()
+    private val duckChanged = slot<(Boolean) -> Unit>()
     private lateinit var initialize: (Int) -> Unit
     private val spoken = mutableListOf<Triple<Long, String, String>>()
     private var starts = 0
@@ -32,6 +35,9 @@ class AndroidVoiceOutputEngineTest {
         every { Log.w(any<String>(), any<String>()) } returns 0
         every { focus.acquire() } returns true
         every { focus.onLoss = capture(focusLoss) } just Runs
+        every { focus.onTransientLoss = capture(transientLoss) } just Runs
+        every { focus.onGain = capture(focusGain) } just Runs
+        every { focus.onDuckChanged = capture(duckChanged) } just Runs
         every { tts.setLanguage(any()) } returns TextToSpeech.LANG_AVAILABLE
         every { tts.setOnUtteranceProgressListener(capture(progress)) } returns TextToSpeech.SUCCESS
     }
@@ -287,5 +293,57 @@ class AndroidVoiceOutputEngineTest {
         assertFalse(engine.isSpeaking.value)
         verify(exactly = 0) { focus.acquire() }
         verify(exactly = 0) { tts.speak(any<String>(), any(), any(), any()) }
+    }
+
+    @Test fun `transient focus loss pauses normal speech and gain resumes it`() = runTest {
+        val engine = engine()
+        engine.speakNormal("vigilant")
+        progress.captured.onStart(spoken.last().third)
+        runCurrent()
+        assertTrue(engine.isSpeaking.value)
+        transientLoss.captured()
+        runCurrent()
+        assertFalse(engine.isSpeaking.value)
+        assertEquals(1, spoken.size)
+        verify { tts.stop() }
+        focusGain.captured()
+        runCurrent()
+        assertEquals(2, spoken.size)
+        assertEquals("vigilant", spoken.last().second)
+        assertTrue(engine.isSpeaking.value)
+        progress.captured.onDone(spoken.last().third)
+        runCurrent()
+        assertFalse(engine.isSpeaking.value)
+        engine.stop()
+    }
+
+    @Test fun `explicit stop after transient loss cancels the resume`() = runTest {
+        val engine = engine()
+        engine.speakNormal("vigilant")
+        progress.captured.onStart(spoken.last().third)
+        runCurrent()
+        transientLoss.captured()
+        runCurrent()
+        engine.stop()
+        focusGain.captured()
+        runCurrent()
+        assertEquals(1, spoken.size)
+        assertFalse(engine.isSpeaking.value)
+    }
+
+    @Test fun `duck change re-speaks the sound-it-out remainder at the new volume`() = runTest {
+        val engine = engine()
+        engine.soundItOut(listOf("mel", "an", "chol", "y"))
+        runCurrent()
+        assertEquals(listOf("mel", "an", "chol", "y"), spoken.map { it.second })
+        progress.captured.onStart("0:syl_1")
+        runCurrent()
+        assertEquals(1, engine.activeSyllableIndex.value)
+        every { focus.isDucked } returns true
+        duckChanged.captured(true)
+        runCurrent()
+        // Remainder from the current syllable ("an") is re-queued; "mel" is not repeated.
+        assertEquals(listOf("mel", "an", "chol", "y", "an", "chol", "y"), spoken.map { it.second })
+        engine.stop()
     }
 }
