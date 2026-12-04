@@ -36,7 +36,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -142,9 +142,9 @@ fun LexiForgeRoot(
     var voiceOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var showSplash by remember { mutableStateOf(true) }
-    val voiceState by voiceVm.uiState.collectAsState()
-    val dossierState by dossierVm.uiState.collectAsState()
-    val speaking by app.voiceOutput.isSpeaking.collectAsState()
+    val voiceState by voiceVm.uiState.collectAsStateWithLifecycle()
+    val dossierState by dossierVm.uiState.collectAsStateWithLifecycle()
+    val speaking by app.voiceOutput.isSpeaking.collectAsStateWithLifecycle()
 
     val orbTransition = rememberInfiniteTransition(label = "voice-orb")
     val halo by orbTransition.animateFloat(

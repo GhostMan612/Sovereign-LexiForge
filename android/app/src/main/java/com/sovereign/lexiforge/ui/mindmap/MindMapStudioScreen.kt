@@ -37,7 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import java.util.Locale
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -91,7 +91,7 @@ fun MindMapStudioScreen(
     soundscape: SoundscapeManager,
     onSpeakText: (String) -> Unit,
 ) {
-    val state by vm.uiState.collectAsState()
+    val state by vm.uiState.collectAsStateWithLifecycle()
     val haptic = LocalHapticFeedback.current
     var scale by remember { mutableFloatStateOf(0.55f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
@@ -278,7 +278,7 @@ fun MindMapStudioScreen(
             }
         }
         Spacer(Modifier.height(8.dp))
-        val speaking by vm.isSpeaking.collectAsState()
+        val speaking by vm.isSpeaking.collectAsStateWithLifecycle()
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = { onSpeakText(state.lyrics) },
@@ -356,11 +356,11 @@ private fun StudioNodeCard(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PocketAndFlowCard(vm: StudioViewModel) {
-    val state by vm.uiState.collectAsState()
-    val running by vm.metronomeRunning.collectAsState()
-    val metronomeBeat by vm.metronomeBeat.collectAsState()
-    val speechBeat by vm.activeBeatIndex.collectAsState()
-    val sfxEnabled by vm.sfxEnabled.collectAsState()
+    val state by vm.uiState.collectAsStateWithLifecycle()
+    val running by vm.metronomeRunning.collectAsStateWithLifecycle()
+    val metronomeBeat by vm.metronomeBeat.collectAsStateWithLifecycle()
+    val speechBeat by vm.activeBeatIndex.collectAsStateWithLifecycle()
+    val sfxEnabled by vm.sfxEnabled.collectAsStateWithLifecycle()
     val activeBeat = if (speechBeat >= 0) speechBeat else metronomeBeat
     ExpandableSectionCard(title = "Pocket & Flow") {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
