@@ -9,8 +9,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -45,9 +48,11 @@ fun VoiceOrbOverlay(
         colors = CardDefaults.cardColors(containerColor = SlateSurface),
         border = BorderStroke(1.dp, SlantViolet),
         shape = RoundedCornerShape(20.dp),
-        modifier = Modifier.fillMaxWidth().padding(16.dp),
+        // m45: cap the overlay and scroll it, so a long reply can no longer
+        // push the word chips off-screen with no way to reach them.
+        modifier = Modifier.fillMaxWidth().padding(16.dp).heightIn(max = 420.dp),
     ) {
-        Column(Modifier.padding(16.dp)) {
+        Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState())) {
             Text("LexiForge Voice Orb", color = LivingGold)
             Spacer(Modifier.height(10.dp))
 
