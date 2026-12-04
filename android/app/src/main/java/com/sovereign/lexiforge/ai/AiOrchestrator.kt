@@ -11,10 +11,16 @@ import org.json.JSONObject
  * - RAG-lite pre-retrieval: on hop 0, if the utterance names a lexicon domain
  *   and a target word, the matching tool runs first and its result is already
  *   in the context when the model answers.
- * - Domain guard: prose with no tool calls is never spoken verbatim for a
- *   tool-domain question, and a refusal is never spoken when the lexicon can
- *   answer. The matching tool auto-executes and its result becomes the spoken
- *   answer (or an honest "couldn't find" when the lexicon has nothing).
+ * - Domain guard: runs on EVERY turn with a resolvable domain+target, even
+ *   when prefetch already filled the history — prose with no tool calls is
+ *   never spoken verbatim for a tool-domain question, and a refusal is never
+ *   spoken when the lexicon can answer. The matching tool auto-executes and
+ *   its result becomes the spoken answer (or an honest "couldn't find" when
+ *   the lexicon has nothing). A refusal for a domain question with no
+ *   resolvable target word gets a generic grounded fallback instead.
+ * - Speak safety: a `speak_word` already in the history is never re-executed
+ *   by a later hop, and no prose reply may truncate syllables already
+ *   speaking — those turns return an empty spoken reply.
  */
 class AiOrchestrator(
     private val fastPathRouter: FastPathRouter,
@@ -49,13 +55,19 @@ class AiOrchestrator(
                 guard(utterance, activeWord, response.content, history, response.requiresModelSetup)
                     ?.let { return it }
                 return AssistantTurn(
-                    spokenReply = response.content.trim(),
+                    spokenReply = spokenReplyFor(response.content, history),
                     suggestedWords = suggestedWordsFrom(response.content),
                     toolEvents = history.toEvents(),
                     requiresModelSetup = response.requiresModelSetup,
                 )
             }
             response.toolCalls.take(MAX_CALLS_PER_HOP).forEach { call ->
+                // M2: prefetch may already have executed (and spoken) this exact
+                // call before hop 0. Executing it again would speak it twice.
+                if (call.name == "speak_word" && history.any { it.call == call }) {
+                    onDebugLog?.invoke("skipping duplicate speak_word ${call.args} already in history")
+                    return@forEach
+                }
                 val result = runCatching { toolRegistry.execute(call) }
                     .getOrElse { error -> "tool_error: ${error.message ?: "unknown error"}" }
                 history += ToolExchange(call, result)
@@ -73,7 +85,7 @@ class AiOrchestrator(
         guard(utterance, activeWord, final.content, history, final.requiresModelSetup)
             ?.let { return it }
         return AssistantTurn(
-            spokenReply = final.content.trim(),
+            spokenReply = spokenReplyFor(final.content, history),
             suggestedWords = suggestedWordsFrom(final.content),
             toolEvents = history.toEvents(),
             requiresModelSetup = final.requiresModelSetup,
@@ -101,26 +113,53 @@ class AiOrchestrator(
         requiresModelSetup: Boolean,
     ): AssistantTurn? {
         if (requiresModelSetup) return null
-        val call = fastPathRouter.detectPrefetch(utterance, activeWord) ?: return null
         val isRefusal = REFUSAL_PATTERNS.any { it.containsMatchIn(content) }
-        if (!isRefusal && history.isNotEmpty()) return null
+        val call = fastPathRouter.detectPrefetch(utterance, activeWord)
+        if (call == null) {
+            // m33: a domain question with no resolvable target word has nothing
+            // to ground against. A refusal there still gets an honest grounded
+            // answer instead of the model's refusal spoken verbatim.
+            return if (isRefusal && fastPathRouter.detectDomain(utterance) != null) {
+                genericFallbackTurn(history)
+            } else null
+        }
+        // M1: no history early-return. RAG-lite prefetch fills history before
+        // hop 0, so returning early when history is non-empty let ungrounded
+        // prose be spoken verbatim for exactly the questions this guard exists
+        // to ground. The guard runs on every turn with a resolvable prefetch.
         // Reuse a prefetch result when the same call already ran: re-executing
         // speak_word would speak the word twice.
         val prior = history.firstOrNull { it.call == call }
         val result = prior?.result
-            ?: runCatching { toolRegistry.execute(call) }.getOrNull() ?: return null
+            ?: runCatching { toolRegistry.execute(call) }.getOrNull()
+            ?: return if (isRefusal) genericFallbackTurn(history) else null
         val turn = deterministicTurn(call, result) ?: return null
         onDebugLog?.invoke("guard auto-executed ${call.name}(${call.args}) -> ${result.take(120)}")
-        return if (prior != null) turn.copy(toolEvents = history.toEvents())
-        else turn.copy(toolEvents = (history + ToolExchange(call, result)).toEvents())
+        // M3: a speak_word already in the history is speaking (or has spoken);
+        // a prose-length reply would be spoken via speakNormal, whose enqueue
+        // stops the in-flight syllables mid-word. Say nothing extra.
+        val spoken = spokenReplyFor(turn.spokenReply, history)
+        return if (prior != null) turn.copy(spokenReply = spoken, toolEvents = history.toEvents())
+        else turn.copy(spokenReply = spoken, toolEvents = (history + ToolExchange(call, result)).toEvents())
     }
+
+    /**
+     * M3: whenever a `speak_word` call is already in the history, the spoken
+     * reply is empty — nothing may truncate the syllables in flight.
+     */
+    private fun spokenReplyFor(content: String, history: List<ToolExchange>): String =
+        if (history.any { it.call.name == "speak_word" }) "" else content.trim()
+
+    /** m33: honest grounded answer when no target word can be resolved. */
+    private fun genericFallbackTurn(history: List<ToolExchange>): AssistantTurn =
+        AssistantTurn(spokenReply = NO_TARGET_FALLBACK, toolEvents = history.toEvents())
 
     /** Spoken answer built from a tool result; never invents, never refuses. */
     private fun deterministicTurn(call: ToolCall, result: String): AssistantTurn? {
         val word = call.args["word"] ?: call.args["lemma"] ?: return null
         val domain = when (call.name) {
             "find_rhymes" -> LexiconDomain.RHYME
-            "get_etymology", "trace_etymology" -> LexiconDomain.ETYMOLOGY
+            "get_etymology" -> LexiconDomain.ETYMOLOGY
             "lookup_word" -> LexiconDomain.DEFINE
             "get_ontology" -> if (call.args["relation"] == "ANT") LexiconDomain.ANTONYM else LexiconDomain.SYNONYM
             "speak_word" -> LexiconDomain.SOUND_OUT
@@ -232,8 +271,22 @@ class AiOrchestrator(
     private fun List<ToolExchange>.toEvents(): List<String> =
         map { "${it.call.name}(${it.call.args}) -> ${it.result.take(120)}" }
 
-    private fun suggestedWordsFrom(text: String): List<String> =
-        QUOTED_WORD.findAll(text).map { it.groupValues[1] }.distinctBy { it.lowercase(Locale.ROOT) }.take(8).toList()
+    /**
+     * Chips from LLM prose: only words the lexicon actually contains. A quoted
+     * hallucination must never become a tappable chip (m32) — tapping it would
+     * land on "not found in the local lexicon". Validated through the same
+     * read-only `lookup_word` path the tools use; fail-closed on error.
+     * Chips from tool results (deterministic turns) are already lexicon-grounded.
+     */
+    private suspend fun suggestedWordsFrom(text: String): List<String> {
+        val quoted = QUOTED_WORD.findAll(text).map { it.groupValues[1] }
+            .distinctBy { it.lowercase(Locale.ROOT) }.take(8).toList()
+        if (quoted.isEmpty()) return emptyList()
+        return quoted.filter { word ->
+            runCatching { toolRegistry.execute(ToolCall("lookup_word", mapOf("lemma" to word))) }
+                .getOrNull()?.let { it != "not_found" } ?: false
+        }
+    }
 
     private companion object {
         const val MAX_CALLS_PER_HOP = 4
@@ -246,10 +299,19 @@ class AiOrchestrator(
             Regex("""can'?t look up""", RegexOption.IGNORE_CASE),
             Regex("""cannot look up""", RegexOption.IGNORE_CASE),
             Regex("""don'?t have the capability""", RegexOption.IGNORE_CASE),
-            Regex("""can'?t (find|provide|generate|give)""", RegexOption.IGNORE_CASE),
-            Regex("""unable to (look up|find|provide|generate)""", RegexOption.IGNORE_CASE),
+            Regex("""can'?t (find|provide|generate|give|help|answer)""", RegexOption.IGNORE_CASE),
+            Regex("""cannot (find|provide|generate|give|help|answer)""", RegexOption.IGNORE_CASE),
+            Regex("""unable to (look up|find|provide|generate|help|answer)""", RegexOption.IGNORE_CASE),
+            Regex("""don'?t know""", RegexOption.IGNORE_CASE),
+            Regex("""do not know""", RegexOption.IGNORE_CASE),
+            Regex("""don'?t have access""", RegexOption.IGNORE_CASE),
+            Regex("""do not have access""", RegexOption.IGNORE_CASE),
             Regex("""i'?m sorry""", RegexOption.IGNORE_CASE),
         )
+
+        /** m33: spoken when a domain question has no resolvable target word. */
+        const val NO_TARGET_FALLBACK =
+            "I couldn't find that in your local lexicon. Try naming the word."
     }
 }
 

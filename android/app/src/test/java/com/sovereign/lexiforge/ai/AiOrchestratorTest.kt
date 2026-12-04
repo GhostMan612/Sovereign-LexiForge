@@ -130,7 +130,7 @@ class AiOrchestratorTest {
     }
 
     @Test
-    fun `rag-lite prefetch grounds hop zero before the model answers`() = runTest {
+    fun `rag-lite prefetch grounds hop zero and the guard speaks the grounded answer`() = runTest {
         every { router.tryHandle(any()) } returns null
         val call = ToolCall("lookup_word", mapOf("lemma" to "heart"))
         every { router.detectPrefetch(any(), any()) } returns call
@@ -140,9 +140,154 @@ class AiOrchestratorTest {
             LlmResponse(content = "'heart' is an organ.")
 
         val result = orchestrator.handleUserUtterance("tell me about heart")
-        assertEquals("'heart' is an organ.", result.spokenReply)
+        // M1: the guard runs even though prefetch already filled the history,
+        // so the deterministic grounded answer is spoken, not the LLM prose.
+        assertEquals("heart (noun, 1 syl): organ", result.spokenReply)
         assertTrue(capturedContext.first().contains("heart (noun"))
         assertEquals(1, result.toolEvents.size)
+    }
+
+    @Test
+    fun `guard applies with non-empty history, ungrounded prose never spoken verbatim`() = runTest {
+        every { router.tryHandle(any()) } returns null
+        val call = ToolCall("find_rhymes", mapOf("word" to "melancholy"))
+        every { router.detectPrefetch(any(), any()) } returns call
+        coEvery { tools.execute(call) } returns "holly,molly,jolly"
+        // Non-refusal prose that ignores the prefetched tool result.
+        coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(
+            content = "Melancholy rhymes with 'zebra' and 'quantum'.",
+        )
+
+        val result = orchestrator.handleUserUtterance("What rhymes would go with melancholy?")
+        assertEquals("Top rhymes for melancholy: holly, molly, jolly.", result.spokenReply)
+        assertEquals(listOf("holly", "molly", "jolly"), result.suggestedWords)
+        assertTrue(result.toolEvents.any { it.startsWith("find_rhymes") })
+        // Guard reused the prefetch result; it did not re-execute the tool.
+        coVerify(exactly = 1) { tools.execute(call) }
+        coVerify(exactly = 1) { llm.complete(any(), any(), any()) }
+    }
+
+    @Test
+    fun `duplicate speak_word from the model is skipped, not spoken twice`() = runTest {
+        every { router.tryHandle(any()) } returns null
+        val speakCall = ToolCall("speak_word", mapOf("word" to "melancholy", "mode" to "sound_it_out"))
+        every { router.detectPrefetch(any(), any()) } returns speakCall
+        coEvery { tools.execute(speakCall) } returns "spoken:melancholy"
+        coEvery { llm.complete(any(), any(), any()) } returnsMany listOf(
+            LlmResponse(toolCalls = listOf(speakCall)),
+            LlmResponse(content = "Done."),
+        )
+
+        val result = orchestrator.handleUserUtterance("sound out melancholy")
+        assertEquals("", result.spokenReply)
+        assertEquals(listOf("melancholy"), result.suggestedWords)
+        assertEquals(1, result.toolEvents.size)
+        // Prefetch spoke it once; the model's identical re-call was skipped.
+        coVerify(exactly = 1) { tools.execute(speakCall) }
+    }
+
+    @Test
+    fun `prose after a speak_word in the history is silenced, guard path`() = runTest {
+        every { router.tryHandle(any()) } returns null
+        val prefetchCall = ToolCall("lookup_word", mapOf("lemma" to "melancholy"))
+        every { router.detectPrefetch(any(), any()) } returns prefetchCall
+        coEvery { tools.execute(prefetchCall) } returns "melancholy (noun, 4 syl): a gloomy mood"
+        val speakCall = ToolCall("speak_word", mapOf("word" to "melancholy", "mode" to "sound_it_out"))
+        coEvery { tools.execute(speakCall) } returns "spoken:melancholy"
+        coEvery { llm.complete(any(), any(), any()) } returnsMany listOf(
+            LlmResponse(toolCalls = listOf(speakCall)),
+            LlmResponse(content = "Melancholy is a sad word."),
+        )
+
+        val result = orchestrator.handleUserUtterance("sound out melancholy")
+        // The guard's deterministic define turn must not truncate the syllables
+        // already speaking via speakNormal.
+        assertEquals("", result.spokenReply)
+        assertEquals(2, result.toolEvents.size)
+    }
+
+    @Test
+    fun `prose with no prefetch is silenced when history holds speak_word`() = runTest {
+        every { router.tryHandle(any()) } returns null
+        val speakCall = ToolCall("speak_word", mapOf("word" to "heart", "mode" to "sound_it_out"))
+        val lookupCall = ToolCall("lookup_word", mapOf("lemma" to "heart"))
+        coEvery { tools.execute(speakCall) } returns "spoken:heart"
+        coEvery { tools.execute(lookupCall) } returns "heart (noun, 1 syl): organ"
+        coEvery { llm.complete(any(), any(), any()) } returnsMany listOf(
+            LlmResponse(toolCalls = listOf(speakCall)),
+            LlmResponse(content = "'heart' is an organ."),
+        )
+
+        val result = orchestrator.handleUserUtterance("sound out heart")
+        assertEquals("", result.spokenReply)
+        // The quoted chip survives validation: 'heart' is in the lexicon.
+        assertEquals(listOf("heart"), result.suggestedWords)
+    }
+
+    @Test
+    fun `quoted chips are validated against the lexicon`() = runTest {
+        every { router.tryHandle(any()) } returns null
+        coEvery { tools.execute(ToolCall("lookup_word", mapOf("lemma" to "zebra"))) } returns "not_found"
+        coEvery { tools.execute(ToolCall("lookup_word", mapOf("lemma" to "heart"))) } returns
+            "heart (noun, 1 syl): organ"
+        coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(
+            content = "Try 'zebra' or 'heart' for this.",
+        )
+
+        val result = orchestrator.handleUserUtterance("give me a word like heart")
+        assertEquals("Try 'zebra' or 'heart' for this.", result.spokenReply)
+        // 'zebra' is not in the lexicon, so it must never become a chip.
+        assertEquals(listOf("heart"), result.suggestedWords)
+    }
+
+    @Test
+    fun `widened refusal patterns trigger the grounded path`() = runTest {
+        every { router.tryHandle(any()) } returns null
+        val call = ToolCall("find_rhymes", mapOf("word" to "melancholy"))
+        every { router.detectPrefetch(any(), any()) } returns call
+        coEvery { tools.execute(call) } returns "holly,molly,jolly"
+        coEvery { llm.complete(any(), any(), any()) } returnsMany listOf(
+            LlmResponse(content = "I can't help with that."),
+            LlmResponse(content = "I don't know."),
+            LlmResponse(content = "I don't have access to the lexicon."),
+        )
+
+        for (utterance in listOf(
+            "What rhymes would go with melancholy?",
+            "What rhymes would go with melancholy?",
+            "What rhymes would go with melancholy?",
+        )) {
+            val result = orchestrator.handleUserUtterance(utterance)
+            assertEquals("Top rhymes for melancholy: holly, molly, jolly.", result.spokenReply)
+        }
+    }
+
+    @Test
+    fun `refusal with no resolvable target word gets the generic grounded fallback`() = runTest {
+        every { router.tryHandle(any()) } returns null
+        every { router.detectDomain(any()) } returns LexiconDomain.RHYME
+        coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(
+            content = "I don't know.",
+        )
+
+        val result = orchestrator.handleUserUtterance("what rhymes would go with this?")
+        assertEquals(
+            "I couldn't find that in your local lexicon. Try naming the word.",
+            result.spokenReply,
+        )
+        assertTrue(result.suggestedWords.isEmpty())
+    }
+
+    @Test
+    fun `refusal for a non-domain question is spoken as-is`() = runTest {
+        every { router.tryHandle(any()) } returns null
+        every { router.detectDomain(any()) } returns null
+        coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(
+            content = "I don't know.",
+        )
+
+        val result = orchestrator.handleUserUtterance("write me a poem about rain")
+        assertEquals("I don't know.", result.spokenReply)
     }
 
     @Test
