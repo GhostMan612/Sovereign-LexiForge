@@ -14,7 +14,7 @@
 
 2. **Two-Layer Offline Knowledge Loop**
    - **Deterministic Graph Layer (`lexicon.db`)**: Guarantees 100% factual definitions, exact ARPAbet syllable/stress counts, real rhymes, and grounded etymological chains.
-   - **Specialist On-Board AI Layer (`LlmProvider`)**: A compact 1.5B–3B Q4_K_M GGUF model (QLoRA fine-tuned on synthetic pairs from `lexicon.db`) running locally via `llama.cpp` / MediaPipe LLM Inference. Never invents roots or rhymes—calls the 8 local SQLite/Studio tools and synthesizes vivid 2-sentence spoken explanations and poetic bridges. Includes a 1-tap **Boost Mode** for LAN Ollama or cloud OpenAI-compatible APIs.
+   - **Specialist On-Board AI Layer (`LlmProvider`)**: A compact 1.5B–3B Q4_K_M GGUF model (QLoRA fine-tuned on synthetic pairs from `lexicon.db`) running locally via `llama.cpp` / MediaPipe LLM Inference. Never invents roots or rhymes—calls the 11 local SQLite/Studio tools and synthesizes vivid 2-sentence spoken explanations and poetic bridges. Includes a 1-tap **Boost Mode** for LAN Ollama or cloud OpenAI-compatible APIs.
 
 3. **Hands-Free Voice & Sound-It-Out Engine**
    - `VoiceInputEngine` (Tier-1 offline Android `SpeechRecognizer` → Tier-2 `Sherpa-ONNX` / `whisper.cpp`).
@@ -36,7 +36,7 @@
 | **WO-004** | Voice Fast-Path & AudioFocus | Push-to-talk Voice Orb, deterministic offline fast-path commands *(earlier latency target superseded)*, TTS ducking over background beats. |
 | **WO-005** | Etymology Root Map Canvas | Pan/zoom Compose Canvas, historical era rings, tap-to-bloom modern cousin words, long-press pin. |
 | **WO-006** | Poem/Song Mind Map & `studio.db` | Room persistence, radial quick-spawn wheel, Bezier edges, slide-up Lyric Scratchpad with rhyme highlighting. |
-| **WO-007** | AI Tool-Calling Orchestrator | Wire `LexiconToolRegistry` (8 tools) + OpenAI-compatible client (LAN Ollama / Cloud Boost test). |
+| **WO-007** | AI Tool-Calling Orchestrator | Wire `LexiconToolRegistry` (11 tools) + OpenAI-compatible client (LAN Ollama / Cloud Boost test). |
 | **WO-008** | On-Board GGUF Runtime & QLoRA | Run `generate_lora_dataset.py`, fine-tune 1.5B–3B adapter, integrate `llama.cpp` JNI `LocalGgufLlmProvider`. |
 | **WO-009** | Asset Vault & TCS Audio Polish | Drop in Godot 4 Asset Vault SVGs/icons and Toxic Creationz Studio `.ogg` SFX/BGM; tune `SoundscapeManager`. |
 | **WO-010** | Dual-Device QA & Release APK | Profile cold start, RAM ceiling, and 60fps Canvas pan/zoom on target mid-range Android devices. |

@@ -6,7 +6,7 @@
 - **Project / Shorthand Package ID:** `SovereignLexiForge`
 - **Android Namespace / Application ID:** `com.sovereign.lexiforge` (`minSdk 26`, `targetSdk 35`, `arm64-v8a`)
 - **Repository:** `https://github.com/GhostMan612/Sovereign-LexiForge` (branch `main`, local folder `Sovereign LexiForge`)
-- **Current Release:** `0.1.0-alpha` (verified on Motorola Moto G 2025, Android 16 / SDK 36)
+- **Current Release:** `0.1.0-alpha` (app; verified on Motorola Moto G 2025, Android 16 / SDK 36). The lexicon + QLoRA dataset shipped separately as data release `v0.2.0-alpha` (no APK attached) — see [docs/releases/v0.2.0-alpha.md](docs/releases/v0.2.0-alpha.md).
 - **License:** [MIT](LICENSE) — copyright 2026 Glenn Lee Clark IV / GhostMan612. External datasets and model weights retain their own licenses.
 
 ## Highlights
@@ -14,7 +14,7 @@
 - **Offline Lexicon (`lexicon.db`)**: The optional full build contains 933,629 words, 1,219,495 senses, 129,958 CMU phonetic entries, 2,768,479 ontology edges, 557,462 etymology nodes, 91,891 morphemes, and 19,033 etymological doublets. See [measured desktop query timings and row counts](docs/benchmarks/lexicon_queries.md); these are not device-wide latency guarantees.
 - **Interactive Etymology Root Map**: Pan/zoom Jetpack Compose `Canvas` tracing recorded ancestry with tap-to-bloom cousin discovery. The curated seed demonstrates `*ḱḗr` → `heart`, `cordial`; the full corpus does not yet provide a populated PIE atlas.
 - **Poem & Song Mind Map Studio (`studio.db`)**: Room-persisted spatial canvas with draggable nodes, color-coded curved Bezier edges, long-press quick-spawn (`+ Rhymes`, `+ Synonyms`, `+ Root Cousins`), and a persistent lyric scratchpad with syllable counts and cadence playback.
-- **On-Device GGUF AI + Voice Loop**: Native `arm64-v8a` `llama.cpp` JNI runtime (`liblexiforge_llama.so`) paired with an 8-tool grounded ReAct loop (`LexiconToolRegistry`), deterministic offline `FastPathRouter`, Sound-It-Out syllable-synced TTS, and an optional TLS-only cloud AI engine.
+- **On-Device GGUF AI + Voice Loop**: Native `arm64-v8a` `llama.cpp` JNI runtime (`liblexiforge_llama.so`) paired with an 11-tool grounded ReAct loop (`LexiconToolRegistry`), deterministic offline `FastPathRouter`, Sound-It-Out syllable-synced TTS, and an optional TLS-only cloud AI engine.
 
 ## Quickstart
 
@@ -43,7 +43,7 @@ pip install -r requirements.txt -r requirements-dev.txt
 # One-command corpus download, compile, gzip, and 5-word probe verification:
 python fetch_and_build_full.py
 
-# Sideload the 763 MB lexicon.db directly into app storage via ADB:
+# Sideload the 777 MB lexicon.db directly into app storage via ADB:
 python push_lexicon.py --serial <DEVICE_SERIAL> --db lexicon.db
 
 # Run ETL verification tests:
@@ -66,7 +66,7 @@ Open **Settings** in the app to confirm the detected model and switch AI Engine 
 | [SECURITY.md](SECURITY.md) | Offline-first privacy guarantees, TLS-only cloud policy, SQLite hardening |
 | [ROADMAP.md](ROADMAP.md) | Completed work orders and upcoming v1.0 milestones |
 | [docs/01_DATA_ENGINE_AND_ETL.md](docs/01_DATA_ENGINE_AND_ETL.md) | 12-relation schema (11 tables + 1 FTS5 virtual table), ETL pipeline, rhyme keys, recursive ancestry |
-| [docs/02_ONBOARD_AI_AND_VOICE.md](docs/02_ONBOARD_AI_AND_VOICE.md) | `llama.cpp` JNI runtime, 8-tool ReAct contract, voice loop, 20k QLoRA dataset |
+| [docs/02_ONBOARD_AI_AND_VOICE.md](docs/02_ONBOARD_AI_AND_VOICE.md) | `llama.cpp` JNI runtime, 11-tool ReAct contract, voice loop, 20k QLoRA dataset |
 | [docs/03_UI_UX_AND_CANVAS_SPEC.md](docs/03_UI_UX_AND_CANVAS_SPEC.md) | Design tokens, 4 surfaces, graph hit-testing, and UX polish rules |
 | [docs/04_ASSET_AND_AUDIO_PIPELINE.md](docs/04_ASSET_AND_AUDIO_PIPELINE.md) | Godot 4 Asset Vault & Toxic Creationz Studio manifests + fallback generators |
 | [docs/05_DEVICE_QA_AND_RUNBOOK.md](docs/05_DEVICE_QA_AND_RUNBOOK.md) | Moto G QA runbook, deep-link verification, logcat & troubleshooting |

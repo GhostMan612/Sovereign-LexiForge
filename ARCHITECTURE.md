@@ -9,8 +9,8 @@ flowchart TB
     UI["Jetpack Compose UI (Dossier, Root Map, Mind Map, Voice Orb, Settings)"]
     VM["Activity-Scoped ViewModels (DossierVM, EtymologyVM, StudioVM, AiVoiceVM)"]
     FP["FastPathRouter (deterministic offline commands)"]
-    ORCH["AiOrchestrator (Bounded ReAct: 2 hops local / 4 cloud)"]
-    TOOLS["LexiconToolRegistry (8 Grounded Tools)"]
+    ORCH["AiOrchestrator (Bounded ReAct: 3 hops local / 4 cloud)"]
+    TOOLS["LexiconToolRegistry (11 Grounded Tools)"]
     GGUF["LocalGgufLlmProvider (llama.cpp JNI arm64-v8a)"]
     CLOUD["OpenAiCompatibleLlmProvider (Optional TLS-only Hybrid)"]
     VOICE["Voice Engines (Offline STT + Syllable-Synced TTS + SoundscapeManager)"]
@@ -47,7 +47,7 @@ flowchart TB
 - `LocalGgufLlmProvider` sends a stable ChatML system block with one-line signatures and a separate user/tool-context suffix. Only system KV is reused; previous user text, tool results and generated tokens are removed before the next completion. A changed tool set, model/context rebuild, failed decode, or `nativeClose()` invalidates the prefix cache. Full JSON Schemas remain exclusive to the cloud provider.
 
 ### 3. Deterministic Grounding Over LLM Memory
-The intended grounding path is `FastPathRouter` or `LexiconToolRegistry` (8 tools reading `lexicon.db` and writing `studio.db`). A model can still ignore tool instructions; this is not a factual-accuracy guarantee. GGUF uses at most 2 tool hops and cloud 4, each capped at 4 calls, followed by a no-tool final completion if needed. See the [measured SQL evidence](docs/benchmarks/lexicon_queries.md); no blanket FastPathRouter latency guarantee is asserted.
+The intended grounding path is `FastPathRouter` or `LexiconToolRegistry` (11 tools reading `lexicon.db` and writing `studio.db`). A model can still ignore tool instructions; this is not a factual-accuracy guarantee. GGUF uses at most 3 tool hops and cloud 4, each capped at 4 calls, followed by a no-tool final completion if needed. See the [measured SQL evidence](docs/benchmarks/lexicon_queries.md); no blanket FastPathRouter latency guarantee is asserted.
 
 ### Settings, Downloads & Shared State
 - Cloud fields are local drafts until Apply or an engine toggle. Rate-only changes persist and update TTS without calling `configureAi()` or unloading GGUF.
