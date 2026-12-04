@@ -157,7 +157,15 @@ class LexiForgeApp : Application() {
             this,
             soundscape,
             onFlowStart = { bpm ->
-                if (metronome.isRunning.value) {
+                // Start unconditionally (m15): Spit Flow previously played
+                // paced TTS with no tick track unless the metronome was
+                // already running. Exactly one restart (m38): setBpm()
+                // restarts a running metronome when the bpm changes, so
+                // in that case it is the only start; otherwise set the
+                // bpm (a no-op when unchanged) and start once.
+                if (metronome.isRunning.value && metronome.bpm.value != bpm) {
+                    metronome.setBpm(bpm)
+                } else {
                     metronome.setBpm(bpm)
                     metronome.start()
                 }
