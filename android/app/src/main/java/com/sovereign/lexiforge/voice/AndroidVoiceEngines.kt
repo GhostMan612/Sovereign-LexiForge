@@ -342,9 +342,9 @@ class AndroidVoiceOutputEngine internal constructor(
     private var pausedUtterance: ActiveUtterance? = null
 
     init {
-        focus.onLoss = { engineScope.launch { stop() } }
-        focus.onTransientLoss = { engineScope.launch { pauseForTransientLoss() } }
-        focus.onGain = { engineScope.launch { resumeAfterGain() } }
+        focus.onLoss = { engineScope.launch { soundscape.setExternalAudioActive(true); stop() } }
+        focus.onTransientLoss = { engineScope.launch { soundscape.setExternalAudioActive(true); pauseForTransientLoss() } }
+        focus.onGain = { engineScope.launch { soundscape.setExternalAudioActive(false); resumeAfterGain() } }
         focus.onDuckChanged = { engineScope.launch { reapplyVolumeForDuck() } }
         tts = ttsFactory { status ->
             if (status == TextToSpeech.SUCCESS && ::tts.isInitialized) {
@@ -429,6 +429,9 @@ class AndroidVoiceOutputEngine internal constructor(
 
     private fun requestFocus(): Boolean {
         val granted = focus.acquire()
+        // We hold focus again: another app is no longer the focus owner,
+        // so SFX may play (also clears a loss latched before a re-acquire).
+        if (granted) soundscape.setExternalAudioActive(false)
         if (BuildConfig.DEBUG) Log.d("LexiForgeFlow", "speech audio focus granted=$granted")
         if (!granted) {
             _ttsError.value = "Audio is being used by another app right now; speech was skipped."
