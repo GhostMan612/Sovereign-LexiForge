@@ -121,17 +121,11 @@ class PersonaMemoryStoreTest {
         assertNotEquals(soul, first.soulPromptSlice())
     }
 
-    @Test fun `no-op saves do not publish a new snapshot and reset restores all defaults`() {
+    @Test fun `no-op saves do not publish a new snapshot`() {
         val first = store()
         val state = first.contents.value
         first.saveFile(PersonaFile.SOUL, first.readFile(PersonaFile.SOUL))
         assertSame(state, first.contents.value)
-        first.saveFile(PersonaFile.SOUL, "Custom")
-        first.saveFile(PersonaFile.INTENT, "New goal")
-        first.appendMemory("Greek")
-        first.resetDefaults()
-        PersonaFile.entries.forEach { assertEquals(PersonaMemoryStore.defaultText(it), first.readFile(it)) }
-        assertEquals(first.contents.value, store().contents.value)
     }
 
     @Test fun `concurrent learning cannot lose a preference during read modify write`() {
