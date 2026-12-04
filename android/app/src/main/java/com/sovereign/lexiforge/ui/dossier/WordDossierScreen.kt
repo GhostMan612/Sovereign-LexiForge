@@ -127,6 +127,12 @@ fun WordDossierScreen(
 
         if (state.dossier == null) {
             Spacer(Modifier.height(8.dp))
+            if (state.reverseMatches.isNotEmpty()) {
+                Text("No exact match — closest words:", color = LivingGold, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Spacer(Modifier.height(6.dp))
+                WordChips(state.reverseMatches, RhymeCyan, vm::selectWord)
+                Spacer(Modifier.height(12.dp))
+            }
             ExploreSection(excludeWord = null, onSelect = vm::selectWord)
             Spacer(Modifier.height(12.dp))
         }
