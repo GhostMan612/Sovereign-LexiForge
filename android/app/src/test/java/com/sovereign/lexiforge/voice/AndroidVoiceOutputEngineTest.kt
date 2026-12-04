@@ -28,6 +28,7 @@ class AndroidVoiceOutputEngineTest {
     @Before fun setup() {
         mockkStatic(Log::class)
         every { Log.d(any(), any()) } returns 0
+        every { Log.w(any<String>(), any<String>()) } returns 0
         every { focus.acquire() } returns true
         every { focus.onLoss = capture(focusLoss) } just Runs
         every { tts.setLanguage(any()) } returns TextToSpeech.LANG_AVAILABLE
@@ -183,5 +184,77 @@ class AndroidVoiceOutputEngineTest {
         assertFalse(engine.isSpeaking.value)
         assertEquals(-1, engine.activeBeatIndex.value)
         verify { tts.stop(); focus.release() }
+    }
+
+    @Test fun `soundItOut with an empty list logs a warning and speaks nothing`() = runTest {
+        val engine = engine()
+        engine.soundItOut(emptyList())
+        runCurrent()
+        verify { Log.w("LexiForgeVoice", "soundItOut called with an empty syllable list; nothing to speak") }
+        verify(exactly = 0) { tts.speak(any<String>(), any(), any(), any()) }
+        verify(exactly = 0) { focus.acquire() }
+        assertFalse(engine.isSpeaking.value)
+        assertEquals(-1, engine.activeSyllableIndex.value)
+    }
+
+    @Test fun `soundItOut speaks each syllable at the slow rate with pauses and highlights`() = runTest {
+        val engine = engine()
+        engine.soundItOut(listOf("mel", "an", "cho", "ly"))
+        runCurrent()
+        assertTrue(engine.isSpeaking.value)
+        verify { tts.setSpeechRate(0.58f) }
+        assertEquals(listOf("mel", "an", "cho", "ly"), spoken.map { it.second })
+        assertEquals(listOf("syl_0", "syl_1", "syl_2", "syl_3"), spoken.map { it.third.substringAfter(':') })
+        verify(exactly = 4) { tts.playSilentUtterance(180L, TextToSpeech.QUEUE_ADD, any()) }
+        verify(exactly = 1) { tts.playSilentUtterance(50L, TextToSpeech.QUEUE_ADD, any()) }
+        progress.captured.onStart(spoken[0].third)
+        runCurrent()
+        assertEquals(0, engine.activeSyllableIndex.value)
+        progress.captured.onStart(spoken[2].third)
+        runCurrent()
+        assertEquals(2, engine.activeSyllableIndex.value)
+        val endId = spoken.last().third.substringBefore(':') + ":end_seq"
+        progress.captured.onDone(endId)
+        runCurrent()
+        assertFalse(engine.isSpeaking.value)
+        assertEquals(-1, engine.activeSyllableIndex.value)
+        verify { focus.acquire(); focus.release() }
+    }
+
+    @Test fun `soundItOut with denied focus speaks nothing and stays silent`() = runTest {
+        val engine = engine()
+        every { focus.acquire() } returns false
+        engine.soundItOut(listOf("mel", "an"))
+        runCurrent()
+        assertTrue(spoken.isEmpty())
+        assertFalse(engine.isSpeaking.value)
+        verify(exactly = 0) { tts.speak(any<String>(), any(), any(), any()) }
+    }
+
+    @Test fun `speakCadence speaks non-blank lines at the read-aloud rate and finishes on end of sequence`() = runTest {
+        val engine = engine()
+        engine.speakCadence("vigilant\n\nmelancholy\npetrichor\n")
+        runCurrent()
+        assertTrue(engine.isSpeaking.value)
+        verify { tts.setSpeechRate(0.92f) }
+        assertEquals(listOf("vigilant", "melancholy", "petrichor"), spoken.map { it.second })
+        assertEquals(listOf("cadence_0", "cadence_1", "cadence_2"), spoken.map { it.third.substringAfter(':') })
+        verify(exactly = 3) { tts.playSilentUtterance(240L, TextToSpeech.QUEUE_ADD, any()) }
+        verify(exactly = 1) { tts.playSilentUtterance(50L, TextToSpeech.QUEUE_ADD, any()) }
+        val endId = spoken.last().third.substringBefore(':') + ":end_seq"
+        progress.captured.onDone(endId)
+        runCurrent()
+        assertFalse(engine.isSpeaking.value)
+        verify { focus.acquire(); focus.release() }
+    }
+
+    @Test fun `speakCadence with only blank lines speaks nothing and acquires no focus`() = runTest {
+        val engine = engine()
+        engine.speakCadence("\n   \n\n")
+        runCurrent()
+        assertTrue(spoken.isEmpty())
+        assertFalse(engine.isSpeaking.value)
+        verify(exactly = 0) { focus.acquire() }
+        verify(exactly = 0) { tts.speak(any<String>(), any(), any(), any()) }
     }
 }
