@@ -53,6 +53,7 @@ class AiVoiceViewModelTest {
         every { app.voiceOutput } returns voiceOutput
         every { app.soundscape } returns soundscape
         every { app.navigationEvents } returns MutableSharedFlow()
+        every { app.voiceErrorEvents } returns MutableSharedFlow()
         every { app.engineBusy } returns MutableStateFlow(false)
         every { app.orchestrator } returns orchestrator
         return Triple(app, voiceInput, voiceOutput)

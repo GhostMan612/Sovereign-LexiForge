@@ -68,6 +68,11 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         viewModelScope.launch {
+            app.voiceErrorEvents.collect { message ->
+                _uiState.update { it.copy(error = message) }
+            }
+        }
+        viewModelScope.launch {
             var wasSpeaking = false
             voiceOutput.isSpeaking.collect { speaking ->
                 if (wasSpeaking && !speaking && awaitingSpeechCompletion) {
