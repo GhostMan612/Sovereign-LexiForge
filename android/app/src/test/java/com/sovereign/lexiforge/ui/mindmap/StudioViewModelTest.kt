@@ -198,10 +198,11 @@ class StudioViewModelTest {
         advanceUntilIdle()
         vm.setBpm(30)
         assertEquals(60, vm.uiState.value.bpm)
+        advanceUntilIdle() // drain the save: the persister reads the live bpm when it runs,
+        coVerify { dao.setBpm(1, 60) } // so a second setBpm before this would collapse it to 180
         vm.setBpm(250)
         assertEquals(180, vm.uiState.value.bpm)
         advanceUntilIdle()
-        coVerify { dao.setBpm(1, 60) }
         coVerify { dao.setBpm(1, 180) }
     }
 
