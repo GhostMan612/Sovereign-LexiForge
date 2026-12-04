@@ -153,12 +153,17 @@ class LexiconDownloadManagerTest {
             val manager = LexiconDownloadManager(
                 context = mockContext(filesDir),
                 repository = repo,
-                assetUrl = server.url("/lexicon_slim.db.gz").toString(),
-                expectedCompressedBytes = gzBytes.size.toLong(),
-                expectedSha256 = digest,
+                tierSpecs = mapOf(
+                    LexiconTier.SLIM to LexiconSourceSpec(
+                        assetUrl = server.url("/lexicon_slim.db.gz").toString(),
+                        expectedCompressedBytes = gzBytes.size.toLong(),
+                        expectedSha256 = digest,
+                        requiredFreeMb = LexiconTier.SLIM.requiredFreeMb,
+                    ),
+                ),
             )
             val progress = mutableListOf<Float>()
-            val result = manager.downloadFullLexicon { progress += it }
+            val result = manager.downloadLexicon(LexiconTier.SLIM) { progress += it }
             assertTrue("Expected success, got ${result.exceptionOrNull()}", result.isSuccess)
             assertEquals(1f, progress.last(), 0.0001f)
             assertEquals("mobile-slim-new", repo.readMeta()["profile"])
@@ -183,11 +188,16 @@ class LexiconDownloadManagerTest {
             val manager = LexiconDownloadManager(
                 context = mockContext(filesDir),
                 repository = repo,
-                assetUrl = server.url("/lexicon_slim.db.gz").toString(),
-                expectedCompressedBytes = gzBytes.size.toLong(),
-                expectedSha256 = sha256(gzBytes),
+                tierSpecs = mapOf(
+                    LexiconTier.SLIM to LexiconSourceSpec(
+                        assetUrl = server.url("/lexicon_slim.db.gz").toString(),
+                        expectedCompressedBytes = gzBytes.size.toLong(),
+                        expectedSha256 = sha256(gzBytes),
+                        requiredFreeMb = LexiconTier.SLIM.requiredFreeMb,
+                    ),
+                ),
             )
-            val result = manager.downloadFullLexicon()
+            val result = manager.downloadLexicon(LexiconTier.SLIM)
             assertTrue(result.isFailure)
             assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("schema_version"))
             assertEquals("good-seed", repo.readMeta()["profile"])
@@ -215,21 +225,31 @@ class LexiconDownloadManagerTest {
             val m1 = LexiconDownloadManager(
                 context = mockContext(filesDir),
                 repository = repo,
-                assetUrl = server.url("/missing.db.gz").toString(),
-                expectedCompressedBytes = gzMissing.size.toLong(),
-                expectedSha256 = sha256(gzMissing),
+                tierSpecs = mapOf(
+                    LexiconTier.SLIM to LexiconSourceSpec(
+                        assetUrl = server.url("/missing.db.gz").toString(),
+                        expectedCompressedBytes = gzMissing.size.toLong(),
+                        expectedSha256 = sha256(gzMissing),
+                        requiredFreeMb = LexiconTier.SLIM.requiredFreeMb,
+                    ),
+                ),
             )
-            assertTrue(m1.downloadFullLexicon().isFailure)
+            assertTrue(m1.downloadLexicon(LexiconTier.SLIM).isFailure)
             assertEquals("good-seed", repo.readMeta()["profile"])
 
             val m2 = LexiconDownloadManager(
                 context = mockContext(filesDir),
                 repository = repo,
-                assetUrl = server.url("/count.db.gz").toString(),
-                expectedCompressedBytes = gzCount.size.toLong(),
-                expectedSha256 = sha256(gzCount),
+                tierSpecs = mapOf(
+                    LexiconTier.SLIM to LexiconSourceSpec(
+                        assetUrl = server.url("/count.db.gz").toString(),
+                        expectedCompressedBytes = gzCount.size.toLong(),
+                        expectedSha256 = sha256(gzCount),
+                        requiredFreeMb = LexiconTier.SLIM.requiredFreeMb,
+                    ),
+                ),
             )
-            assertTrue(m2.downloadFullLexicon().isFailure)
+            assertTrue(m2.downloadLexicon(LexiconTier.SLIM).isFailure)
             assertEquals("good-seed", repo.readMeta()["profile"])
         }
         repo.invalidate()
@@ -252,21 +272,31 @@ class LexiconDownloadManagerTest {
             val badHashManager = LexiconDownloadManager(
                 context = mockContext(filesDir),
                 repository = repo,
-                assetUrl = server.url("/badhash.db.gz").toString(),
-                expectedCompressedBytes = gzBytes.size.toLong(),
-                expectedSha256 = "f".repeat(64),
+                tierSpecs = mapOf(
+                    LexiconTier.SLIM to LexiconSourceSpec(
+                        assetUrl = server.url("/badhash.db.gz").toString(),
+                        expectedCompressedBytes = gzBytes.size.toLong(),
+                        expectedSha256 = "f".repeat(64),
+                        requiredFreeMb = LexiconTier.SLIM.requiredFreeMb,
+                    ),
+                ),
             )
-            assertTrue(badHashManager.downloadFullLexicon().isFailure)
+            assertTrue(badHashManager.downloadLexicon(LexiconTier.SLIM).isFailure)
             assertEquals("good-seed", repo.readMeta()["profile"])
 
             val truncatedManager = LexiconDownloadManager(
                 context = mockContext(filesDir),
                 repository = repo,
-                assetUrl = server.url("/trunc.db.gz").toString(),
-                expectedCompressedBytes = gzBytes.size.toLong(),
-                expectedSha256 = null,
+                tierSpecs = mapOf(
+                    LexiconTier.SLIM to LexiconSourceSpec(
+                        assetUrl = server.url("/trunc.db.gz").toString(),
+                        expectedCompressedBytes = gzBytes.size.toLong(),
+                        expectedSha256 = null,
+                        requiredFreeMb = LexiconTier.SLIM.requiredFreeMb,
+                    ),
+                ),
             )
-            assertTrue(truncatedManager.downloadFullLexicon().isFailure)
+            assertTrue(truncatedManager.downloadLexicon(LexiconTier.SLIM).isFailure)
             assertEquals("good-seed", repo.readMeta()["profile"])
         }
         repo.invalidate()
