@@ -335,6 +335,17 @@ class AndroidVoiceOutputEngineTest {
         assertFalse(engine.isSpeaking.value)
     }
 
+    @Test fun `sound-it-out gaps scale with syllable length`() = runTest {
+        val engine = engine()
+        val short = engine.pauseAfterSyllable("y")
+        val medium = engine.pauseAfterSyllable("mel")
+        val long = engine.pauseAfterSyllable("melancholy")
+        assertTrue(short < medium)
+        assertTrue(medium < long)
+        assertTrue(short >= 160L && long <= 420L)
+        engine.stop()
+    }
+
     @Test fun `denied focus surfaces an error instead of silently dropping the reply`() = runTest {
         val denials = mutableListOf<String>()
         val engine = engine(onFocusDenied = { denials += it })

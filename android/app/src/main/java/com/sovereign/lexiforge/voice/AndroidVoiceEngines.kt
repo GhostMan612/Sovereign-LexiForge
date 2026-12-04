@@ -529,7 +529,7 @@ class AndroidVoiceOutputEngine internal constructor(
                 if (tts.speak(syllable, mode, params, id("syl_$index")) != TextToSpeech.ERROR) {
                     started = true
                 }
-                tts.playSilentUtterance(180L, TextToSpeech.QUEUE_ADD, id("pause_$index"))
+                tts.playSilentUtterance(pauseAfterSyllable(syllable), TextToSpeech.QUEUE_ADD, id("pause_$index"))
             }
             if (!started) {
                 finish()
@@ -538,6 +538,16 @@ class AndroidVoiceOutputEngine internal constructor(
             if (tts.playSilentUtterance(50L, TextToSpeech.QUEUE_ADD, id("end_seq")) == TextToSpeech.ERROR) stop()
         }
     }
+
+    /**
+     * Gap after a syllable, scaled to its spoken length (m35): the old fixed
+     * 180 ms made a long syllable ("mel-") pace exactly like a short one
+     * ("y"). ~45 ms per letter over a 120 ms floor, capped so a very long
+     * syllable cannot stall the sequence. Whether the on-device engine
+     * honours playSilentUtterance at all still needs a device check.
+     */
+    internal fun pauseAfterSyllable(syllable: String): Long =
+        (120L + 45L * syllable.trim().length).coerceIn(160L, 420L)
 
     override fun speakCadence(lines: String) = enqueue {
         val nonBlank = lines.lines().filter { it.isNotBlank() }
