@@ -131,7 +131,7 @@ class DossierViewModel internal constructor(
     private fun loadWordOfTheDay() {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, isWordOfTheDay = true, error = null) }
+            _uiState.update { it.copy(isLoading = true, isWordOfTheDay = true, error = null, reverseMatches = emptyList()) }
             val daily = withContext(ioDispatcher) {
                 runCatching { lexicon.wordOfTheDay(epochDayProvider()) }.getOrNull()
             }

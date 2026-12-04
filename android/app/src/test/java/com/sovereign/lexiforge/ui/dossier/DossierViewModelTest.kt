@@ -107,6 +107,11 @@ class DossierViewModelTest {
                 st.execute("CREATE TABLE morphemes (id INTEGER PRIMARY KEY, form TEXT NOT NULL, kind TEXT NOT NULL, origin_lang TEXT, meaning TEXT)")
                 st.execute("CREATE TABLE word_morphemes (word_id INTEGER NOT NULL, morpheme_id INTEGER NOT NULL, position INTEGER NOT NULL)")
                 st.execute("CREATE TABLE doublet_pairs (word_id_a INTEGER NOT NULL, word_id_b INTEGER NOT NULL, shared_root_hint TEXT)")
+                st.execute("CREATE VIRTUAL TABLE lexicon_fts USING fts5(word_id UNINDEXED, lemma, definitions, tokenize = 'porter unicode61')")
+                st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (1, 'cordial', 'Warm and friendly.')")
+                st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (2, 'fragile', 'Easily broken or damaged.')")
+                st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (3, 'vigilant', 'Keeping careful watch.')")
+                st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (6, 'petrichor', 'The scent of rain on dry earth.')")
 
                 // Eligible Word-of-the-Day pool ordered by freq_rank:
                 // index 0: cordial (rank 100), index 1: fragile (rank 200), index 2: vigilant (rank 300)
@@ -188,6 +193,41 @@ class DossierViewModelTest {
             assertTrue(vm.uiState.value.isWordOfTheDay)
             assertEquals("cordial", vm.uiState.value.dossier?.lemma)
             assertNull(vm.uiState.value.error)
+        } finally {
+            repo.invalidate()
+        }
+    }
+
+    @Test fun `description query falls back to reverseSearch matches instead of not-found`() = runTest(testDispatcher) {
+        val repo = buildRepository()
+        try {
+            val app = mockk<Application>(relaxed = true)
+            val vm = DossierViewModel(app, repo, testDispatcher, epochDayProvider = { 20_001L })
+            advanceUntilIdle()
+            assertEquals("cordial", vm.uiState.value.dossier?.lemma)
+
+            // "scent of rain" is not a lemma, so exact lookup misses; the
+            // reverse-search fallback should surface petrichor as a chip
+            // instead of the not-found error.
+            vm.onQueryChange("scent of rain")
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.dossier)
+            assertNull(vm.uiState.value.error)
+            assertTrue(vm.uiState.value.reverseMatches.contains("petrichor"))
+
+            // Picking a reverse match loads its dossier and clears the matches.
+            vm.selectWord("petrichor")
+            advanceUntilIdle()
+            assertEquals("petrichor", vm.uiState.value.dossier?.lemma)
+            assertTrue(vm.uiState.value.reverseMatches.isEmpty())
+            assertNull(vm.uiState.value.error)
+
+            // A description with no match at all keeps the not-found error.
+            vm.onQueryChange("zzzzqqq florp")
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.dossier)
+            assertTrue(vm.uiState.value.reverseMatches.isEmpty())
+            assertNotNull(vm.uiState.value.error)
         } finally {
             repo.invalidate()
         }
