@@ -166,6 +166,11 @@ fun LexiForgeRoot(
         voiceVm.setActiveWord(dossierState.dossier?.lemma ?: dossierState.word)
     }
 
+    // Includes the asynchronously loaded Word of the Day on a cold launch.
+    LaunchedEffect(dossierState.dossier?.lemma) {
+        etymologyVm.syncActiveWord(dossierState.dossier?.lemma)
+    }
+
     val activity = LocalContext.current as? Activity
     LaunchedEffect(Unit) {
         if (BuildConfig.DEBUG) {

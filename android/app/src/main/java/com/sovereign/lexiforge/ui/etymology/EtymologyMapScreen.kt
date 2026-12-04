@@ -61,6 +61,7 @@ import com.sovereign.lexiforge.ui.theme.RhymeCyan
 import com.sovereign.lexiforge.ui.theme.SlantViolet
 import com.sovereign.lexiforge.ui.theme.SlateSurface
 import com.sovereign.lexiforge.voice.SoundscapeManager
+import com.sovereign.lexiforge.ui.components.ExpandableSectionCard
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -129,7 +130,7 @@ fun EtymologyMapScreen(
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "Etymology Root Map: ${state.seedWord}",
+            "Etymology Root Map: ${state.seedWord.ifBlank { "waiting for active word" }}",
             color = LivingGold,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.align(Alignment.CenterHorizontally).padding(12.dp),
@@ -230,22 +231,20 @@ fun EtymologyMapScreen(
 
         state.selectedNode?.let { selected ->
             Spacer(Modifier.height(8.dp))
-            Card(colors = CardDefaults.cardColors(containerColor = SlateSurface), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                Column(Modifier.padding(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Image(
-                            painter = painterResource(eraCrestRes(selected.langCode)),
-                            contentDescription = selected.eraLabel,
-                            modifier = Modifier.size(20.dp).padding(end = 6.dp),
-                        )
-                        Text("${selected.eraLabel} · ${selected.lemma}", color = LivingGold, fontWeight = FontWeight.SemiBold)
-                    }
-                    selected.gloss?.let { Text(it, color = InkPrimary, fontSize = 13.sp) }
-                    val cousins = state.bloomedCousins[selected.id].orEmpty()
-                    if (cousins.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        Text("Descendants: ${cousins.joinToString(", ") { it.lemma }}", color = OntologyEmerald, fontSize = 12.sp)
-                    }
+            ExpandableSectionCard(
+                title = "${selected.eraLabel} · ${selected.lemma}",
+                modifier = Modifier.padding(horizontal = 16.dp),
+            ) {
+                Image(
+                    painter = painterResource(eraCrestRes(selected.langCode)),
+                    contentDescription = selected.eraLabel,
+                    modifier = Modifier.size(20.dp),
+                )
+                selected.gloss?.let { Text(it, color = InkPrimary, fontSize = 13.sp) }
+                val cousins = state.bloomedCousins[selected.id].orEmpty()
+                if (cousins.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Descendants: ${cousins.joinToString(", ") { it.lemma }}", color = OntologyEmerald, fontSize = 12.sp)
                 }
             }
         }
@@ -255,9 +254,9 @@ fun EtymologyMapScreen(
             Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(ancestors) { node ->
-                Card(colors = CardDefaults.cardColors(containerColor = SlateSurface), modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            items(ancestors, key = { it.id }) { node ->
+                ExpandableSectionCard(title = node.lemma, initiallyExpanded = false) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Image(
                             painter = painterResource(eraCrestRes(node.langCode)),
                             contentDescription = node.eraLabel,
@@ -265,7 +264,6 @@ fun EtymologyMapScreen(
                         )
                         Column {
                             Text("${node.eraLabel} · ${node.langCode} · ${node.relType}", color = InkMuted, fontSize = 12.sp)
-                            Text(node.lemma, color = LivingGold, fontWeight = FontWeight.SemiBold)
                             node.gloss?.let { Text(it, color = InkPrimary, fontSize = 13.sp) }
                             val cousins = state.bloomedCousins[node.id].orEmpty()
                             if (cousins.isNotEmpty()) {

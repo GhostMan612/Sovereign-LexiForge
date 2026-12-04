@@ -60,6 +60,7 @@ import com.sovereign.lexiforge.ui.theme.HairlineBorder
 import com.sovereign.lexiforge.ui.theme.InkMuted
 import com.sovereign.lexiforge.ui.theme.LivingGold
 import com.sovereign.lexiforge.ui.theme.ObsidianBg
+import com.sovereign.lexiforge.ui.components.ExpandableSectionCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -413,7 +414,6 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
 private fun MindAndSoulEditor(store: PersonaMemoryStore) {
     val saved by store.contents.collectAsState()
     val scope = rememberCoroutineScope()
-    var expanded by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(PersonaFile.SOUL) }
     val drafts = remember { mutableStateMapOf<PersonaFile, String>() }
     var saving by remember { mutableStateOf(false) }
@@ -435,55 +435,44 @@ private fun MindAndSoulEditor(store: PersonaMemoryStore) {
         }
     }
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, HairlineBorder),
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
-                Text("Mind & Soul  ${if (expanded) "−" else "+"}", color = LivingGold, fontWeight = FontWeight.SemiBold)
-            }
-            if (expanded) {
-                Text(
-                    "Private on-device Markdown. Soul shapes your voice; Intent adds a goal; Memory keeps up to 30 preferences. " +
-                        "Saved slices accompany AI turns (including cloud only when you select it).",
-                    color = InkMuted, style = MaterialTheme.typography.bodySmall,
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    PersonaFile.entries.forEach { kind ->
-                        FilterChip(
-                            selected = selected == kind,
-                            enabled = !saving,
-                            onClick = { selected = kind; message = null },
-                            label = { Text(kind.label, maxLines = 1, softWrap = false) },
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { drafts[selected] = it; message = null },
+    ExpandableSectionCard(title = "Mind & Soul", initiallyExpanded = false) {
+        Text(
+            "Private on-device Markdown. Soul shapes your voice; Intent adds a goal; Memory keeps up to 30 preferences. " +
+                "Saved slices accompany AI turns (including cloud only when you select it).",
+            color = InkMuted, style = MaterialTheme.typography.bodySmall,
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            PersonaFile.entries.forEach { kind ->
+                FilterChip(
+                    selected = selected == kind,
                     enabled = !saving,
-                    label = { Text(selected.fileName) },
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 5,
-                    maxLines = 10,
+                    onClick = { selected = kind; message = null },
+                    label = { Text(kind.label, maxLines = 1, softWrap = false) },
                 )
-                Text(
-                    when (selected) {
-                        PersonaFile.SOUL -> "Only Save changes the cached system prefix on the next turn; the loaded model stays in memory."
-                        PersonaFile.INTENT -> "Optional theme or mood. Active word, BPM and Flow targets are added live."
-                        PersonaFile.MEMORY -> "One preference per line (- ...). Duplicates are removed; the most recent 30 are kept."
-                    },
-                    color = InkMuted, style = MaterialTheme.typography.bodySmall,
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { persist(selected, draft) }, enabled = !saving && draft != saved[selected]) { Text("Save") }
-                    OutlinedButton(onClick = { resetRequested = selected }, enabled = !saving) { Text("Reset Default") }
-                }
-                message?.let { Text(it, color = LivingGold, style = MaterialTheme.typography.bodySmall) }
             }
         }
+        OutlinedTextField(
+            value = draft,
+            onValueChange = { drafts[selected] = it; message = null },
+            enabled = !saving,
+            label = { Text(selected.fileName) },
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 5,
+            maxLines = 10,
+        )
+        Text(
+            when (selected) {
+                PersonaFile.SOUL -> "Only Save changes the cached system prefix on the next turn; the loaded model stays in memory."
+                PersonaFile.INTENT -> "Optional theme or mood. Active word, BPM and Flow targets are added live."
+                PersonaFile.MEMORY -> "One preference per line (- ...). Duplicates are removed; the most recent 30 are kept."
+            },
+            color = InkMuted, style = MaterialTheme.typography.bodySmall,
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { persist(selected, draft) }, enabled = !saving && draft != saved[selected]) { Text("Save") }
+            OutlinedButton(onClick = { resetRequested = selected }, enabled = !saving) { Text("Reset Default") }
+        }
+        message?.let { Text(it, color = LivingGold, style = MaterialTheme.typography.bodySmall) }
     }
     resetRequested?.let { kind ->
         AlertDialog(

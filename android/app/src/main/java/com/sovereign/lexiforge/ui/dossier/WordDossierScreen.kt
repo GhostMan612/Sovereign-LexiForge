@@ -59,6 +59,7 @@ import com.sovereign.lexiforge.ui.theme.RhymeCyan
 import com.sovereign.lexiforge.ui.theme.SlateSurface
 import com.sovereign.lexiforge.voice.SoundscapeManager
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
+import com.sovereign.lexiforge.ui.components.ExpandableSectionCard
 
 private val RELATIONS = listOf("SYN", "ANT", "HYPER", "HYPO", "MERO")
 private val EXPLORE_SEEDS = listOf("melancholy", "petrichor", "cordial", "fragile", "hollow", "nostalgia")
@@ -361,16 +362,9 @@ private fun Section(
     action: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(title, color = LivingGold, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-        action?.invoke()
+    ExpandableSectionCard(title = title, action = action) {
+        content()
     }
-    Spacer(Modifier.height(6.dp))
-    content()
 }
 
 @Composable
