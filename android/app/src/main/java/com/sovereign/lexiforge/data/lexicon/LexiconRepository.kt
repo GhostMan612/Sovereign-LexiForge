@@ -2,6 +2,7 @@ package com.sovereign.lexiforge.data.lexicon
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.util.Log
 import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
@@ -26,6 +27,18 @@ class LexiconRepository internal constructor(
     )
 
     companion object {
+        /**
+         * Schema version of the lexicon asset this app build understands, as recorded in
+         * `db_meta.schema_version` by `etl/build_lexicon.py`.
+         *
+         * Lockstep coupling (M11): this const is bumped in the same release as any schema
+         * change. A version *range* is deliberately not accepted, because validation only
+         * checks table presence and word count — a newer asset that renames or drops a
+         * column the app queries would pass a range check and fail at query time instead.
+         * There are no migrations: the only upgrade mechanism is full-file replacement
+         * via [LexiconRepository.replaceDatabase]. `PRAGMA user_version` is intentionally
+         * unused (it stays 0 in shipped assets); `db_meta` is the version source.
+         */
         const val EXPECTED_SCHEMA_VERSION = "2"
         val REQUIRED_TABLES: Set<String> = setOf(
             "db_meta",
@@ -45,10 +58,18 @@ class LexiconRepository internal constructor(
             "in", "into", "is", "it", "of", "on", "or", "that", "the", "to", "with",
         )
 
-        fun validateOpenDatabase(database: SQLiteDatabase) {
+        /**
+         * Runs the full validation gate over an already-open database: integrity, required
+         * tables, exact schema version, and declared-vs-actual word count. Shared by the
+         * download path ([LexiconRepository.validateDatabaseFile],
+         * [LexiconRepository.replaceDatabase]) and the bundled-asset
+         * path (`ensureOpen`) so both sources face the same checks. [source] labels the
+         * asset origin in failure messages ("Downloaded" or "Bundled").
+         */
+        fun validateOpenDatabase(database: SQLiteDatabase, source: String = "Downloaded") {
             database.rawQuery("PRAGMA quick_check", null).use { cursor ->
                 check(cursor.moveToFirst() && cursor.getString(0) == "ok" && !cursor.moveToNext()) {
-                    "Downloaded lexicon failed SQLite quick_check"
+                    "$source lexicon failed SQLite quick_check"
                 }
             }
             val presentTables = mutableSetOf<String>()
@@ -59,7 +80,7 @@ class LexiconRepository internal constructor(
             }
             val missing = REQUIRED_TABLES - presentTables
             check(missing.isEmpty()) {
-                "Downloaded lexicon is missing required tables: ${missing.sorted().joinToString(", ")}"
+                "$source lexicon is missing required tables: ${missing.sorted().joinToString(", ")}"
             }
             val schemaVersion = database.rawQuery(
                 "SELECT value FROM db_meta WHERE key = 'schema_version'",
@@ -68,7 +89,7 @@ class LexiconRepository internal constructor(
                 if (cursor.moveToFirst()) cursor.getString(0) else null
             }
             check(schemaVersion == EXPECTED_SCHEMA_VERSION) {
-                "Downloaded lexicon has unsupported schema_version: ${schemaVersion ?: "missing"}"
+                "$source lexicon has unsupported schema_version: ${schemaVersion ?: "missing"}"
             }
             val declaredWords = database.rawQuery(
                 "SELECT value FROM db_meta WHERE key = 'word_count'",
@@ -77,13 +98,13 @@ class LexiconRepository internal constructor(
                 if (cursor.moveToFirst()) cursor.getString(0)?.toLongOrNull() else null
             }
             check(declaredWords != null && declaredWords > 0L) {
-                "Downloaded lexicon has invalid db_meta.word_count: $declaredWords"
+                "$source lexicon has invalid db_meta.word_count: $declaredWords"
             }
             val actualWords = database.rawQuery("SELECT COUNT(*) FROM words", null).use { cursor ->
                 if (cursor.moveToFirst()) cursor.getLong(0) else -1L
             }
             check(actualWords == declaredWords) {
-                "Downloaded lexicon word_count mismatch: db_meta=$declaredWords, actual=$actualWords"
+                "$source lexicon word_count mismatch: db_meta=$declaredWords, actual=$actualWords"
             }
         }
     }
@@ -248,6 +269,12 @@ class LexiconRepository internal constructor(
         }
     }
 
+    /**
+     * Opens the installed lexicon, copying and validating the bundled asset on first run.
+     * An already-installed file is not re-validated here: it passed the same gate at
+     * install time ([replaceDatabase]), and re-checking it on every open would
+     * re-run `quick_check` over the whole asset per process start.
+     */
     @Synchronized
     private fun ensureOpen(): SQLiteDatabase? {
         if (db?.isOpen == true) return db
@@ -263,8 +290,16 @@ class LexiconRepository internal constructor(
                 context.assets.open("lexicon.db").use { input ->
                     tmp.outputStream().use { output -> input.copyTo(output) }
                 }
+                // Validate the bundled copy with the same gate as a downloaded asset
+                // (M11) before it is ever served: a stale or wrong-schema asset must
+                // fail startup, not silently become the lexicon. Validating the temp
+                // file keeps a rejected copy from ever landing as lexicon.db.
+                openReadOnly(tmp).use { candidate ->
+                    validateOpenDatabase(candidate, source = "Bundled")
+                }
                 if (!tmp.renameTo(dbFile)) error("Could not move lexicon.db into place")
-            }.onFailure {
+            }.onFailure { error ->
+                Log.w("LexiconRepository", "Bundled lexicon asset could not be installed", error)
                 tmp.delete()
                 return null
             }
