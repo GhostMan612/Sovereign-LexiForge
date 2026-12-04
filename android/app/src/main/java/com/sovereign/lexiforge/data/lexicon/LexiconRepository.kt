@@ -274,34 +274,6 @@ class LexiconRepository internal constructor(
         }.getOrNull().also { db = it }
     }
 
-    fun searchPrefix(prefix: String, limit: Int = 20): List<String> {
-        return databaseLock.read {
-        val database = ensureOpen() ?: return emptyList()
-        val results = mutableListOf<String>()
-        val escaped = prefix.lowercase(Locale.ROOT)
-            .replace("\\", "\\\\")
-            .replace("%", "\\%")
-            .replace("_", "\\_")
-        database.rawQuery(
-            """SELECT lemma,
-                      MIN(
-                          (CASE WHEN lemma = lemma_lower THEN 0 ELSE 1 END) * 100000000000000 +
-                          (CASE WHEN freq_rank < 0 THEN 0 WHEN freq_rank > 9999999 THEN 9999999 ELSE freq_rank END) * 10000000 +
-                          id
-                      ) AS rank_key
-               FROM words
-               WHERE lemma_lower LIKE ? ESCAPE '\'
-               GROUP BY lemma_lower
-               ORDER BY rank_key ASC, lemma_lower ASC
-               LIMIT ?""",
-            arrayOf("$escaped%", limit.toString()),
-        ).use { c ->
-            while (c.moveToNext()) results += c.getString(0)
-        }
-        return results
-        }
-    }
-
     fun reverseSearch(query: String, limit: Int = 15): List<Pair<Long, String>> {
         return databaseLock.read {
         val database = ensureOpen() ?: return emptyList()
