@@ -189,4 +189,53 @@ class LexiconRepositoryDedupeTest {
 
         repo.invalidate()
     }
+
+    @Test fun `traceEtymology returns the ancestor chain keyed by depth with glosses and no word node`() {
+        val repo = buildRepo { st ->
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'melancholy', 'melancholy', 'noun', 46099)")
+            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (100, 'en', 'Modern English', 'melancholy', NULL, 1)")
+            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (101, 'enm', 'Middle English', 'melancolie', 'black bile', NULL)")
+            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (102, 'fro', 'Old French', 'melancolie', NULL, NULL)")
+            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (103, 'grc', 'Ancient Greek', 'melankholia', 'black bile', NULL)")
+            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (104, 'ine-pro', 'Proto-Indo-European', '*mel-', 'black, dark', NULL)")
+            st.execute("INSERT INTO etymology_edges VALUES (100, 101, 'der')")
+            st.execute("INSERT INTO etymology_edges VALUES (101, 102, 'der')")
+            st.execute("INSERT INTO etymology_edges VALUES (102, 103, 'der')")
+            st.execute("INSERT INTO etymology_edges VALUES (103, 104, 'der')")
+        }
+
+        val chain = repo.traceEtymology(1L)
+        assertEquals(4, chain.size)
+        // The recursive CTE has no ORDER BY, so key on depth instead of asserting row order.
+        val byDepth = chain.associateBy { it.depth }
+        assertEquals(listOf(101L, 102L, 103L, 104L), (1..4).map { byDepth.getValue(it).id })
+        assertEquals(listOf("melancolie", "melancolie", "melankholia", "*mel-"), (1..4).map { byDepth.getValue(it).lemma })
+        assertEquals(listOf("enm", "fro", "grc", "ine-pro"), (1..4).map { byDepth.getValue(it).langCode })
+        assertEquals("der", byDepth.getValue(1).relType)
+        assertEquals("black bile", byDepth.getValue(1).gloss)
+        assertNull(byDepth.getValue(2).gloss)
+        assertEquals("black, dark", byDepth.getValue(4).gloss)
+        assertTrue(chain.all { it.wordId == null })
+        assertTrue(chain.none { it.id == 100L })
+
+        assertEquals(emptyList<EtymologyNode>(), repo.traceEtymology(999L))
+        repo.invalidate()
+    }
+
+    @Test fun `traceEtymology caps the lineage at depth 10`() {
+        val repo = buildRepo { st ->
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'deep', 'deep', 'noun', 100)")
+            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (100, 'en', 'Modern English', 'deep', NULL, 1)")
+            for (i in 1..12) {
+                st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (${100 + i}, 'x', 'Era $i', 'node$i', NULL, NULL)")
+                st.execute("INSERT INTO etymology_edges VALUES (${99 + i}, ${100 + i}, 'der')")
+            }
+        }
+
+        val chain = repo.traceEtymology(1L)
+        assertEquals(10, chain.size)
+        assertEquals((1..10).toSet(), chain.map { it.depth }.toSet())
+        assertEquals((101L..110L).toSet(), chain.map { it.id }.toSet())
+        repo.invalidate()
+    }
 }
