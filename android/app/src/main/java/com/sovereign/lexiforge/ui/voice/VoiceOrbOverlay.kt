@@ -68,6 +68,10 @@ fun VoiceOrbOverlay(
                 Spacer(Modifier.height(6.dp))
                 Text("Generating on-device…", color = LivingGold)
             }
+            if (state.isReconnecting) {
+                Spacer(Modifier.height(6.dp))
+                Text("Reconnecting…", color = LivingGold)
+            }
             if (state.transcript.isNotBlank()) {
                 Spacer(Modifier.height(10.dp))
                 Text("Heard: ${state.transcript}", color = InkMuted)

@@ -94,6 +94,7 @@ class AndroidVoiceInputEngineTest {
         assertEquals(listOf(true, false), preferOfflineFlags)
         assertEquals(2, recognizers.size)
         assertTrue("First attempt error 11 should be retried silently before surfacing", errors.isEmpty())
+        assertTrue("Retry must surface a transient reconnecting state", engine.isReconnecting.value)
         verify(exactly = 1) { recognizers[0].destroy() }
 
         // Retry succeeds with a real transcript.
@@ -105,6 +106,7 @@ class AndroidVoiceInputEngineTest {
 
         assertEquals("melancholy", finalTranscript)
         assertFalse(engine.isListening.value)
+        assertFalse("Reconnecting state must clear once the retry resolves", engine.isReconnecting.value)
         assertTrue(errors.isEmpty())
     }
 

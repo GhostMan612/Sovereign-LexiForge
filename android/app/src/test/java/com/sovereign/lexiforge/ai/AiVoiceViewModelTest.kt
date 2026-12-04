@@ -49,6 +49,7 @@ class AiVoiceViewModelTest {
     ): Triple<LexiForgeApp, AndroidVoiceInputEngine, AndroidVoiceOutputEngine> {
         every { voiceInput.isListening } returns MutableStateFlow(false)
         every { voiceInput.partialTranscript } returns MutableStateFlow("")
+        every { voiceInput.isReconnecting } returns MutableStateFlow(false)
         every { voiceOutput.isSpeaking } returns MutableStateFlow(false)
         val soundscape = mockk<SoundscapeManager>(relaxed = true)
         val app = mockk<LexiForgeApp>(relaxed = true)

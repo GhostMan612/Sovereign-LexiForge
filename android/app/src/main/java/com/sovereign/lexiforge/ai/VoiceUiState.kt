@@ -8,6 +8,8 @@ data class VoiceUiState(
     val suggestedWords: List<String> = emptyList(),
     val toolEvents: List<String> = emptyList(),
     val isGenerating: Boolean = false,
+    /** True while STT is automatically retrying after a recoverable error. */
+    val isReconnecting: Boolean = false,
     val error: String? = null,
     val requiresModelSetup: Boolean = false,
 )
