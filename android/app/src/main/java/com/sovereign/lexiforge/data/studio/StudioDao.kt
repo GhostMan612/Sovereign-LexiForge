@@ -55,9 +55,6 @@ interface StudioDao {
         lines.forEach { upsertLyricLine(it) }
     }
 
-    @Query("SELECT * FROM mind_maps ORDER BY updatedAt DESC")
-    fun observeMaps(): Flow<List<MindMapEntity>>
-
     @Query("SELECT * FROM mind_maps WHERE id = :mapId")
     suspend fun getMap(mapId: Long): MindMapEntity?
 
