@@ -422,16 +422,20 @@ class AndroidVoiceOutputEngine internal constructor(
      * it; any explicit stop() or new speak request discards the snapshot.
      */
     private fun pauseForTransientLoss() {
-        val current = activeUtterance ?: return
         if (!_isSpeaking.value) return
-        val resumeFrom = when (current) {
-            is ActiveUtterance.Normal -> current
-            is ActiveUtterance.SoundOut ->
-                ActiveUtterance.SoundOut(current.syllables.drop(_activeSyllableIndex.value.coerceAtLeast(0)))
-            is ActiveUtterance.Cadence ->
-                ActiveUtterance.Cadence(current.lines.drop(activeCadenceIndex.coerceAtLeast(0)))
+        val current = activeUtterance
+        if (current != null) {
+            val resumeFrom = when (current) {
+                is ActiveUtterance.Normal -> current
+                is ActiveUtterance.SoundOut ->
+                    ActiveUtterance.SoundOut(current.syllables.drop(_activeSyllableIndex.value.coerceAtLeast(0)))
+                is ActiveUtterance.Cadence ->
+                    ActiveUtterance.Cadence(current.lines.drop(activeCadenceIndex.coerceAtLeast(0)))
+            }
+            pausedUtterance = resumeFrom
         }
-        pausedUtterance = resumeFrom
+        // Untracked utterances (flow bars) have nothing to resume, but the
+        // transient loss still stops them, as before.
         stopPlayback()
     }
 
