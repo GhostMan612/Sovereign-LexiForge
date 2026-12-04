@@ -395,9 +395,13 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
                         valueRange = 0.45f..0.80f,
                         steps = 7,
                         onValueChange = {
+                            // Preview live; persist only on release (m43) so a
+                            // drag no longer writes SharedPreferences per tick.
                             config = config.copy(soundItOutRate = it)
                             app.voiceOutput.setSoundItOutRate(it)
-                            app.settings.saveSoundItOutRate(it)
+                        },
+                        onValueChangeFinished = {
+                            app.settings.saveSoundItOutRate(config.soundItOutRate)
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
