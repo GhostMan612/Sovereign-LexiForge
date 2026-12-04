@@ -287,15 +287,22 @@ class AndroidVoiceOutputEngine internal constructor(
     ttsFactory: ((Int) -> Unit) -> TextToSpeech,
     private val paramsFactory: (Float) -> Bundle,
     private val onFlowStart: (Int) -> Unit = {},
+    private val onFocusDenied: (String) -> Unit = {},
     private val clock: () -> Long = { SystemClock.elapsedRealtime() },
     scope: CoroutineScope? = null,
 ) : VoiceOutputEngine {
-    constructor(context: Context, soundscape: SoundscapeManager, onFlowStart: (Int) -> Unit = {}) : this(
+    constructor(
+        context: Context,
+        soundscape: SoundscapeManager,
+        onFlowStart: (Int) -> Unit = {},
+        onFocusDenied: (String) -> Unit = {},
+    ) : this(
         soundscape = soundscape,
         focus = AndroidSpeechFocus(context),
         ttsFactory = { listener -> TextToSpeech(context, listener) },
         paramsFactory = { volume -> Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume) } },
         onFlowStart = onFlowStart,
+        onFocusDenied = onFocusDenied,
     )
 
     private val ownsScope = scope == null
@@ -488,6 +495,7 @@ class AndroidVoiceOutputEngine internal constructor(
         if (text.isBlank()) return@enqueue
         if (!requestFocus()) {
             _isSpeaking.value = false
+            onFocusDenied("Couldn't play audio — another app is using audio. Reply shown as text.")
             return@enqueue
         }
         _isSpeaking.value = true
@@ -508,6 +516,7 @@ class AndroidVoiceOutputEngine internal constructor(
         enqueue {
             if (!requestFocus()) {
                 _isSpeaking.value = false
+                onFocusDenied("Couldn't play audio — another app is using audio. Reply shown as text.")
                 return@enqueue
             }
             _isSpeaking.value = true
@@ -535,6 +544,7 @@ class AndroidVoiceOutputEngine internal constructor(
         if (nonBlank.isEmpty()) return@enqueue
         if (!requestFocus()) {
             _isSpeaking.value = false
+            onFocusDenied("Couldn't play audio — another app is using audio. Reply shown as text.")
             return@enqueue
         }
         _isSpeaking.value = true
@@ -565,7 +575,11 @@ class AndroidVoiceOutputEngine internal constructor(
         require(chunks.size == 4) { "A flow bar has exactly four beats" }
         require(chunks.all { it.second.isFinite() }) { "Speech rates must be finite" }
         enqueue {
-            if (chunks.all { it.first.isBlank() } || !requestFocus()) return@enqueue
+            if (chunks.all { it.first.isBlank() }) return@enqueue
+            if (!requestFocus()) {
+                onFocusDenied("Couldn't play the flow bar — another app is using audio.")
+                return@enqueue
+            }
             _isSpeaking.value = true
             val tempo = bpm.coerceIn(60, 180)
             val token = session

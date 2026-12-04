@@ -108,6 +108,10 @@ class LexiForgeApp : Application() {
     private val _navigationEvents = MutableSharedFlow<NavigationEvent>(extraBufferCapacity = 8)
     val navigationEvents: SharedFlow<NavigationEvent> = _navigationEvents.asSharedFlow()
 
+    /** One-shot voice errors (e.g. audio-focus denial) for the orb to display. */
+    private val _voiceErrorEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val voiceErrorEvents: SharedFlow<String> = _voiceErrorEvents.asSharedFlow()
+
     private val _engineBusy = MutableStateFlow(false)
     val engineBusy: StateFlow<Boolean> = _engineBusy.asStateFlow()
 
@@ -149,12 +153,17 @@ class LexiForgeApp : Application() {
             onDebugLog = { if (BuildConfig.DEBUG) Log.d("LexiForgeFlow", it) },
         )
         voiceInput = AndroidVoiceInputEngine(this)
-        voiceOutput = AndroidVoiceOutputEngine(this, soundscape, onFlowStart = { bpm ->
-            if (metronome.isRunning.value) {
-                metronome.setBpm(bpm)
-                metronome.start()
-            }
-        })
+        voiceOutput = AndroidVoiceOutputEngine(
+            this,
+            soundscape,
+            onFlowStart = { bpm ->
+                if (metronome.isRunning.value) {
+                    metronome.setBpm(bpm)
+                    metronome.start()
+                }
+            },
+            onFocusDenied = { _voiceErrorEvents.tryEmit(it) },
+        )
         lexiconDownloadManager = LexiconDownloadManager(this, lexiconRepo)
 
         // M9: one navigation callback shared by the LLM `open_word` tool and

@@ -44,7 +44,10 @@ class AndroidVoiceOutputEngineTest {
 
     @After fun cleanup() = unmockkStatic(Log::class)
 
-    private fun TestScope.engine(ready: Boolean = true): AndroidVoiceOutputEngine {
+    private fun TestScope.engine(
+        ready: Boolean = true,
+        onFocusDenied: (String) -> Unit = {},
+    ): AndroidVoiceOutputEngine {
         every { tts.speak(any<String>(), any(), any(), any()) } answers {
             spoken += Triple(testScheduler.currentTime, firstArg(), arg(3))
             TextToSpeech.SUCCESS
@@ -55,6 +58,7 @@ class AndroidVoiceOutputEngineTest {
             ttsFactory = { initialize = it; tts },
             paramsFactory = { mockk<Bundle>(relaxed = true) },
             onFlowStart = { starts++ },
+            onFocusDenied = onFocusDenied,
             clock = { testScheduler.currentTime },
             scope = backgroundScope,
         )
@@ -329,6 +333,19 @@ class AndroidVoiceOutputEngineTest {
         runCurrent()
         assertEquals(1, spoken.size)
         assertFalse(engine.isSpeaking.value)
+    }
+
+    @Test fun `denied focus surfaces an error instead of silently dropping the reply`() = runTest {
+        val denials = mutableListOf<String>()
+        val engine = engine(onFocusDenied = { denials += it })
+        every { focus.acquire() } returns false
+        engine.speakNormal("vigilant")
+        runCurrent()
+        assertTrue(spoken.isEmpty())
+        assertFalse(engine.isSpeaking.value)
+        assertEquals(1, denials.size)
+        assertTrue(denials.single().contains("another app", ignoreCase = true))
+        engine.stop()
     }
 
     @Test fun `duck change re-speaks the sound-it-out remainder at the new volume`() = runTest {
