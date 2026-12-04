@@ -569,8 +569,11 @@ class AndroidVoiceOutputEngine internal constructor(
             _isSpeaking.value = true
             val tempo = bpm.coerceIn(60, 180)
             val token = session
-            val anchor = clock()
+            // Capture the anchor after onFlowStart (m38): the metronome
+            // restarts inside the callback, so anchoring before it left
+            // the two clocks a few ms apart.
             onFlowStart(tempo)
+            val anchor = clock()
             flowJob = engineScope.launch {
                 try {
                     val period = 60_000.0 / tempo
