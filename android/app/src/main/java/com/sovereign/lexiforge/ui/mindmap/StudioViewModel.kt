@@ -12,6 +12,7 @@ import com.sovereign.lexiforge.studio.FlowBarAnalysis
 import com.sovereign.lexiforge.studio.FlowGridEngine
 import com.sovereign.lexiforge.studio.FlowPattern
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -29,11 +30,15 @@ import java.util.Locale
 enum class QuickSpawnAction(val label: String, val branchType: String) {
     RHYMES("+ Rhymes", "rhymes"),
     SYNONYMS("+ Synonyms", "synonyms"),
-    ROOT_COUSINS("+ Root Cousins", "root cousins"),
+    ROOT_COUSINS("+ Cousins", "root cousins"),
 }
 
 /** Activity-scoped owner of the studio map, node positions and the lyric scratchpad. */
-class StudioViewModel(application: Application) : AndroidViewModel(application) {
+class StudioViewModel internal constructor(
+    application: Application,
+    private val ioDispatcher: CoroutineDispatcher,
+) : AndroidViewModel(application) {
+    constructor(application: Application) : this(application, Dispatchers.IO)
     private val app = application as LexiForgeApp
     private val dao = app.studioDb.studioDao()
     private val lexicon: LexiconRepository = app.lexiconRepo
@@ -46,7 +51,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val lyrics: String = "",
         val syllableCount: Int = 0,
         val estimatedWords: Int = 0,
-        val quickSpawnTarget: MapNodeEntity? = null,
+        val expandedNodeId: Long? = null,
         val isLoading: Boolean = true,
         val error: String? = null,
         val bpm: Int = 92,
@@ -71,7 +76,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     init {
         viewModelScope.launch {
             runCatching {
-                val map = withContext(Dispatchers.IO) { dao.ensureMap(mapId) }
+                val map = withContext(ioDispatcher) { dao.ensureMap(mapId) }
                 if (!bpmEdited) {
                     app.metronome.setBpm(map.bpm ?: 92)
                     _uiState.update { it.copy(bpm = app.metronome.bpm.value) }
@@ -80,7 +85,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             dao.observeNodes(mapId).collect { nodes ->
-                _uiState.update { it.copy(nodes = nodes, isLoading = false) }
+                _uiState.update {
+                    it.copy(
+                        nodes = nodes, isLoading = false,
+                        expandedNodeId = it.expandedNodeId?.takeIf { id -> nodes.any { node -> node.id == id } },
+                    )
+                }
             }
         }
         viewModelScope.launch {
@@ -90,7 +100,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             dao.observeLyrics(mapId).collect { lines ->
                 if (saveJob?.isActive != true) {
                     val text = lines.sortedBy { it.lineOrder }.joinToString("\n") { it.text }
-                    val count = withContext(Dispatchers.IO) { countSyllables(text) }
+                    val count = withContext(ioDispatcher) { countSyllables(text) }
                     if (saveJob?.isActive != true) _uiState.update {
                         it.copy(lyrics = text, syllableCount = count.total, estimatedWords = count.estimatedWords)
                     }
@@ -112,7 +122,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     /** Pin a word from anywhere (Dossier chip, voice tool, Etymology long-press). */
     fun pinWord(word: String, nodeType: String = "rhyme") {
         if (word.isBlank()) return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
             runCatching { pinInternal(word.trim().lowercase(Locale.ROOT), nodeType) }
                 .onFailure { _uiState.update { state -> state.copy(error = "Could not pin node: ${it.message}") } }
         }
@@ -123,29 +133,34 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun moveNode(nodeId: Long, x: Float, y: Float) {
-        viewModelScope.launch(Dispatchers.IO) {
+        _uiState.update { state -> state.copy(nodes = state.nodes.map { if (it.id == nodeId) it.copy(x = x, y = y) else it }) }
+        viewModelScope.launch(ioDispatcher) {
             runCatching { dao.updateNodePosition(nodeId, x, y) }
                 .onFailure { _uiState.update { state -> state.copy(error = "Could not move node: ${it.message}") } }
         }
     }
 
     fun deleteNode(nodeId: Long) {
-        viewModelScope.launch(Dispatchers.IO) {
+        _uiState.update { if (it.expandedNodeId == nodeId) it.copy(expandedNodeId = null) else it }
+        viewModelScope.launch(ioDispatcher) {
             runCatching {
                 dao.deleteNodeWithEdges(nodeId)
             }.onFailure { _uiState.update { state -> state.copy(error = "Could not delete node: ${it.message}") } }
         }
     }
 
-    fun requestQuickSpawn(node: MapNodeEntity) = _uiState.update { it.copy(quickSpawnTarget = node) }
-    fun dismissQuickSpawn() = _uiState.update { it.copy(quickSpawnTarget = null) }
+    fun toggleNode(nodeId: Long) = _uiState.update {
+        if (it.nodes.none { node -> node.id == nodeId }) it
+        else it.copy(expandedNodeId = if (it.expandedNodeId == nodeId) null else nodeId)
+    }
 
-    /** Grounded radial quick-spawn: all added words come from lexicon.db. */
-    fun quickSpawn(action: QuickSpawnAction) {
-        val target = _uiState.value.quickSpawnTarget
-        val source = (target?.label ?: _uiState.value.nodes.lastOrNull()?.label ?: "melancholy").lowercase(Locale.ROOT)
-        _uiState.update { it.copy(quickSpawnTarget = null) }
-        viewModelScope.launch(Dispatchers.IO) {
+    fun collapseNode() = _uiState.update { it.copy(expandedNodeId = null) }
+
+    /** Direct node action; no selected modal target or fallback seed is required. */
+    fun quickSpawn(nodeId: Long, action: QuickSpawnAction) {
+        val target = _uiState.value.nodes.firstOrNull { it.id == nodeId } ?: return
+        val source = target.label.lowercase(Locale.ROOT)
+        viewModelScope.launch(ioDispatcher) {
             runCatching {
                 val words = when (action) {
                     QuickSpawnAction.RHYMES -> lexicon.findRhymes(source, limit = 6).map { it.lemma }
@@ -170,7 +185,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(lyrics = text) }
         refreshFlowAnalysis()
         saveJob?.cancel()
-        saveJob = viewModelScope.launch(Dispatchers.IO) {
+        saveJob = viewModelScope.launch(ioDispatcher) {
             delay(300L)
             runCatching {
                 val count = countSyllables(text)
@@ -200,7 +215,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             runCatching {
                 bpmSaveMutex.withLock {
-                    withContext(Dispatchers.IO) { dao.setBpm(mapId, app.metronome.bpm.value) }
+                    withContext(ioDispatcher) { dao.setBpm(mapId, app.metronome.bpm.value) }
                 }
             }.onFailure { _uiState.update { state -> state.copy(error = "Could not save tempo: ${it.message}") } }
         }
@@ -231,7 +246,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val line = state.lyrics.lines().lastOrNull { it.isNotBlank() }.orEmpty()
         // Clear stale pads immediately when text or targets change.
         _uiState.update { it.copy(flowLine = line, flowAnalysis = null) }
-        analysisJob = viewModelScope.launch(Dispatchers.IO) {
+        analysisJob = viewModelScope.launch(ioDispatcher) {
             runCatching {
                 val analysis = FlowGridEngine.sliceLineToBeats(line, state.flowPattern) { countSyllables(it).total }
                 ensureActive()

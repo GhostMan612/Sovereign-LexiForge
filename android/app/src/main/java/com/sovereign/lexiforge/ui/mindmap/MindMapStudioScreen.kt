@@ -1,5 +1,6 @@
 package com.sovereign.lexiforge.ui.mindmap
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -19,9 +20,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -30,14 +33,17 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import java.util.Locale
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,10 +55,17 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sovereign.lexiforge.data.studio.MapNodeEntity
@@ -69,6 +82,8 @@ import com.sovereign.lexiforge.ui.theme.RhymeCyan
 import com.sovereign.lexiforge.ui.theme.SlateSurface
 import com.sovereign.lexiforge.ui.theme.SlantViolet
 import com.sovereign.lexiforge.voice.SoundscapeManager
+import com.sovereign.lexiforge.ui.components.ExpandableSectionCard
+import kotlin.math.roundToInt
 
 @Composable
 fun MindMapStudioScreen(
@@ -83,21 +98,15 @@ fun MindMapStudioScreen(
     var draggingId by remember { mutableStateOf<Long?>(null) }
     var dragDelta by remember { mutableStateOf(Offset.Zero) }
     var dragOrigin by remember { mutableStateOf(Offset.Zero) }
-    var selectedId by remember { mutableStateOf<Long?>(null) }
+    val density = LocalDensity.current
 
     fun screenPosition(node: MapNodeEntity): Offset {
-        val live = if (draggingId == node.id) Offset(node.x, node.y) + dragDelta / scale else Offset(node.x, node.y)
+        val live = if (draggingId == node.id) dragOrigin + dragDelta / scale else Offset(node.x, node.y)
         return live * scale + pan
     }
 
-    fun hitTest(screen: Offset): MapNodeEntity? {
-        val tolerance = (26f * scale).coerceAtLeast(20f)
-        return state.nodes
-            .minByOrNull { (screenPosition(it) - screen).getDistance() }
-            ?.takeIf { (screenPosition(it) - screen).getDistance() <= tolerance }
-    }
-
     fun edgeColor(type: String): Color = when (type.lowercase(Locale.ROOT)) {
+        "seed" -> LivingGold
         "rhyme", "rhymes" -> RhymeCyan
         "syn", "synonym", "synonyms" -> OntologyEmerald
         "root", "root cousins" -> LivingGold
@@ -128,53 +137,25 @@ fun MindMapStudioScreen(
             colors = CardDefaults.cardColors(containerColor = SlateSurface),
             border = BorderStroke(1.dp, HairlineBorder),
             shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth().height(300.dp).clip(RoundedCornerShape(16.dp)),
+            modifier = Modifier.fillMaxWidth().height(340.dp).clip(RoundedCornerShape(16.dp)),
         ) {
-            Box(Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp))) {
+            Box(
+                Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp))
+                    .pointerInput(Unit) {
+                        detectTransformGestures { centroid, drag, zoom, _ ->
+                            if (draggingId == null) {
+                                val nextScale = (scale * zoom).coerceIn(0.25f, 2f)
+                                pan = centroid - (centroid - pan) * (nextScale / scale) + drag
+                                scale = nextScale
+                            }
+                        }
+                    },
+            ) {
                 Canvas(
                     Modifier
                         .fillMaxSize()
                         .pointerInput(Unit) {
-                            detectTransformGestures { _, drag, zoom, _ ->
-                                if (draggingId != null) return@detectTransformGestures
-                                scale = (scale * zoom).coerceIn(0.25f, 2f)
-                                pan += drag
-                            }
-                        }
-                        .pointerInput(state.nodes, scale, pan, draggingId) {
-                            detectDragGestures(
-                                onDragStart = { start ->
-                                    val hit = hitTest(start)
-                                    draggingId = hit?.id
-                                    dragDelta = Offset.Zero
-                                    dragOrigin = hit?.let { Offset(it.x, it.y) } ?: Offset.Zero
-                                },
-                                onDrag = { _, amount -> if (draggingId != null) dragDelta += amount },
-                                onDragEnd = {
-                                    draggingId?.let { id ->
-                                        val next = dragOrigin + dragDelta / scale
-                                        vm.moveNode(id, next.x, next.y)
-                                    }
-                                    draggingId = null
-                                    dragDelta = Offset.Zero
-                                },
-                                onDragCancel = {
-                                    draggingId = null
-                                    dragDelta = Offset.Zero
-                                },
-                            )
-                        }
-                        .pointerInput(state.nodes, scale, pan) {
-                            detectTapGestures(
-                                onTap = { offset -> hitTest(offset)?.let { selectedId = it.id } },
-                                onLongPress = { offset ->
-                                    hitTest(offset)?.let { node ->
-                                        vm.requestQuickSpawn(node)
-                                        soundscape.playNodeBloom(1)
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    }
-                                },
-                            )
+                            detectTapGestures(onTap = { vm.collapseNode() })
                         },
                 ) {
                     // Subtle dot-grid backdrop.
@@ -204,15 +185,55 @@ fun MindMapStudioScreen(
                         }
                         drawPath(path, edgeColor(edge.edgeType), style = Stroke(3f))
                     }
-                    state.nodes.forEach { node ->
+                }
+
+                // Like the Root Map labels, cards stay legible while their board anchors zoom.
+                state.nodes.forEach { node ->
+                    key(node.id) {
                         val position = screenPosition(node)
-                        val color = if (node.nodeType == "seed") LivingGold else edgeColor(node.nodeType)
-                        val radius = (if (node.nodeType == "seed") 22f else 16f) * scale
-                        drawCircle(color.copy(alpha = 0.12f), radius * 2f, position)
-                        drawCircle(color, radius, position)
-                        if (selectedId == node.id || draggingId == node.id) {
-                            drawCircle(InkPrimary, radius + 8f, position, style = Stroke(2f))
-                        }
+                        var widthPx by remember { mutableFloatStateOf(with(density) { 152.dp.toPx() }) }
+                        val currentNode by rememberUpdatedState(node)
+                        val headerHalfHeight = with(density) { 24.dp.toPx() }
+                        StudioNodeCard(
+                            node = node,
+                            expanded = state.expandedNodeId == node.id,
+                            accent = edgeColor(node.nodeType),
+                            onToggle = {
+                                vm.toggleNode(node.id)
+                                soundscape.playNodeBloom(1)
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            },
+                            onQuickSpawn = { vm.quickSpawn(node.id, it) },
+                            onSpeak = { onSpeakText(node.label) },
+                            onDelete = { vm.deleteNode(node.id) },
+                            modifier = Modifier
+                                .zIndex(if (state.expandedNodeId == node.id || draggingId == node.id) 1f else 0f)
+                                .offset { IntOffset((position.x - widthPx / 2f).roundToInt(), (position.y - headerHalfHeight).roundToInt()) }
+                                .onSizeChanged { widthPx = it.width.toFloat() },
+                            dragModifier = Modifier.pointerInput(node.id) {
+                                detectDragGestures(
+                                    onDragStart = {
+                                        draggingId = node.id
+                                        dragOrigin = Offset(currentNode.x, currentNode.y)
+                                        dragDelta = Offset.Zero
+                                    },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        dragDelta += amount
+                                    },
+                                    onDragEnd = {
+                                        val next = dragOrigin + dragDelta / scale
+                                        vm.moveNode(node.id, next.x, next.y)
+                                        draggingId = null
+                                        dragDelta = Offset.Zero
+                                    },
+                                    onDragCancel = {
+                                        draggingId = null
+                                        dragDelta = Offset.Zero
+                                    },
+                                )
+                            },
+                        )
                     }
                 }
 
@@ -230,16 +251,12 @@ fun MindMapStudioScreen(
                 }
 
                 Text(
-                    "Drag nodes · long-press for quick-spawn · pinch & pan",
+                    "Tap + to expand · drag cards · pinch & pan",
                     color = InkMuted,
                     fontSize = 10.sp,
                     modifier = Modifier.align(Alignment.BottomCenter).padding(6.dp),
                 )
             }
-        }
-
-        state.nodes.firstOrNull { it.id == selectedId }?.let {
-            Text("Selected: ${it.label} (${it.nodeType})", color = InkPrimary, fontSize = 13.sp)
         }
 
         Spacer(Modifier.height(8.dp))
@@ -281,31 +298,58 @@ fun MindMapStudioScreen(
         if (speaking) TextButton(onClick = vm::stopSpeech) { Text("Stop Speech") }
     }
 
-    state.quickSpawnTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = vm::dismissQuickSpawn,
-            title = { Text("Quick-spawn from ${target.label}", color = LivingGold) },
-            text = {
-                Column {
-                    QuickSpawnAction.entries.forEach { action ->
-                        TextButton(onClick = {
-                            vm.quickSpawn(action)
-                            vm.dismissQuickSpawn()
-                        }) { Text(action.label) }
-                    }
-                    TextButton(onClick = {
-                        onSpeakText(target.label)
-                        vm.dismissQuickSpawn()
-                    }) { Text("Speak") }
-                    TextButton(onClick = {
-                        vm.deleteNode(target.id)
-                        vm.dismissQuickSpawn()
-                    }) { Text("Delete") }
+}
+
+@Composable
+private fun StudioNodeCard(
+    node: MapNodeEntity,
+    expanded: Boolean,
+    accent: Color,
+    onToggle: () -> Unit,
+    onQuickSpawn: (QuickSpawnAction) -> Unit,
+    onSpeak: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier,
+    dragModifier: Modifier,
+) {
+    val configuration = LocalViewConfiguration.current
+    val smallSlop = remember(configuration) {
+        object : ViewConfiguration by configuration {
+            override val touchSlop = configuration.touchSlop * 0.5f
+        }
+    }
+    CompositionLocalProvider(LocalViewConfiguration provides smallSlop) {
+        Surface(
+            modifier = modifier.width(152.dp).then(dragModifier),
+            shape = CutCornerShape(12.dp),
+            color = SlateSurface,
+            border = BorderStroke(1.dp, accent),
+        ) {
+            Column {
+                Row(
+                    Modifier.fillMaxWidth().height(48.dp)
+                        .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+                        .clickable(onClickLabel = if (expanded) "Collapse ${node.label}" else "Expand ${node.label}", onClick = onToggle)
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(node.label, color = accent, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 2)
+                    Text(if (expanded) "−" else "+", color = accent, fontWeight = FontWeight.Bold)
                 }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = vm::dismissQuickSpawn) { Text("Close") } },
-        )
+                AnimatedVisibility(visible = expanded) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
+                        QuickSpawnAction.entries.forEach { action ->
+                            TextButton(onClick = { onQuickSpawn(action) }, modifier = Modifier.fillMaxWidth().height(34.dp), contentPadding = PaddingValues(0.dp)) {
+                                Text(action.label, color = accent, maxLines = 1)
+                            }
+                        }
+                        TextButton(onClick = onSpeak, modifier = Modifier.fillMaxWidth().height(34.dp), contentPadding = PaddingValues(0.dp)) { Text("Speak", color = InkPrimary) }
+                        TextButton(onClick = onDelete, modifier = Modifier.fillMaxWidth().height(34.dp), contentPadding = PaddingValues(0.dp)) { Text("Delete", color = DoubletCoral) }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -318,72 +362,55 @@ private fun PocketAndFlowCard(vm: StudioViewModel) {
     val speechBeat by vm.activeBeatIndex.collectAsState()
     val sfxEnabled by vm.sfxEnabled.collectAsState()
     val activeBeat = if (speechBeat >= 0) speechBeat else metronomeBeat
-    var expanded by rememberSaveable { mutableStateOf(true) }
-
-    Card(
-        colors = CardDefaults.cardColors(containerColor = SlateSurface),
-        border = BorderStroke(1.dp, HairlineBorder),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(
-                onClick = { expanded = !expanded },
-                contentPadding = PaddingValues(0.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Pocket & Flow  ${if (expanded) "−" else "+"}", color = LivingGold, fontWeight = FontWeight.Bold)
+    ExpandableSectionCard(title = "Pocket & Flow") {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton(onClick = vm::toggleMetronome, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) {
+                Text(if (running) "Stop" else "Play", maxLines = 1, softWrap = false)
             }
-            if (expanded) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = vm::toggleMetronome, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) {
-                        Text(if (running) "Stop" else "Play", maxLines = 1, softWrap = false)
-                    }
-                    TextButton(onClick = { vm.setBpm(state.bpm - 5) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("−5") }
-                    Text("${state.bpm} BPM", color = InkPrimary, maxLines = 1, modifier = Modifier.weight(1.5f), textAlign = TextAlign.Center)
-                    TextButton(onClick = { vm.setBpm(state.bpm + 5) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("+5") }
-                    TextButton(onClick = vm::tapTempo, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Tap") }
+            TextButton(onClick = { vm.setBpm(state.bpm - 5) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("−5") }
+            Text("${state.bpm} BPM", color = InkPrimary, maxLines = 1, modifier = Modifier.weight(1.5f), textAlign = TextAlign.Center)
+            TextButton(onClick = { vm.setBpm(state.bpm + 5) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("+5") }
+            TextButton(onClick = vm::tapTempo, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Tap") }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            state.flowPattern.beats.forEachIndexed { index, target ->
+                val slot = state.flowAnalysis?.slots?.getOrNull(index)
+                val accent = when {
+                    activeBeat == index -> LivingGold
+                    slot?.status == BeatStatus.OVER -> DoubletCoral
+                    slot?.status == BeatStatus.LOCKED -> OntologyEmerald
+                    else -> InkMuted
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    state.flowPattern.beats.forEachIndexed { index, target ->
-                        val slot = state.flowAnalysis?.slots?.getOrNull(index)
-                        val accent = when {
-                            activeBeat == index -> LivingGold
-                            slot?.status == BeatStatus.OVER -> DoubletCoral
-                            slot?.status == BeatStatus.LOCKED -> OntologyEmerald
-                            else -> InkMuted
-                        }
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = accent.copy(alpha = 0.12f)),
-                            border = BorderStroke(1.dp, accent),
-                            modifier = Modifier.weight(1f)
-                                .semantics { contentDescription = "Beat ${index + 1}, target $target, actual ${slot?.actualSyllables ?: 0}, ${slot?.status ?: "loading"}" }
-                                .clickable { vm.cycleBeat(index) },
-                        ) {
-                            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("B${index + 1}", color = accent, fontSize = 11.sp)
-                                Text("$target", color = accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                                Text("${slot?.actualSyllables ?: "–"}/$target", color = accent, fontSize = 11.sp)
-                            }
-                        }
-                    }
-                }
-                // FlowRow allows whole chips to move on narrow displays, never the chip label.
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = accent.copy(alpha = 0.12f)),
+                    border = BorderStroke(1.dp, accent),
+                    modifier = Modifier.weight(1f)
+                        .semantics { contentDescription = "Beat ${index + 1}, target $target, actual ${slot?.actualSyllables ?: 0}, ${slot?.status ?: "loading"}" }
+                        .clickable { vm.cycleBeat(index) },
                 ) {
-                    FlowPattern.PRESETS.forEach { pattern ->
-                        FilterChip(
-                            selected = state.flowPattern.beats == pattern.beats,
-                            onClick = { vm.selectFlowPattern(pattern) },
-                            label = { Text(pattern.name, maxLines = 1, softWrap = false, fontSize = 11.sp) },
-                        )
+                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("B${index + 1}", color = accent, fontSize = 11.sp)
+                        Text("$target", color = accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        Text("${slot?.actualSyllables ?: "–"}/$target", color = accent, fontSize = 11.sp)
                     }
                 }
-                Text("Last lyric line · tap a pad to change its target", color = InkMuted, fontSize = 10.sp)
-                if (!sfxEnabled) Text("Metronome is muted by the SFX setting.", color = InkMuted, fontSize = 10.sp)
-                Text("TTS timing is approximate; long chunks may overrun a beat.", color = InkMuted, fontSize = 10.sp)
             }
         }
+        // FlowRow allows whole chips to move on narrow displays, never the chip label.
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            FlowPattern.PRESETS.forEach { pattern ->
+                FilterChip(
+                    selected = state.flowPattern.beats == pattern.beats,
+                    onClick = { vm.selectFlowPattern(pattern) },
+                    label = { Text(pattern.name, maxLines = 1, softWrap = false, fontSize = 11.sp) },
+                )
+            }
+        }
+        Text("Last lyric line · tap a pad to change its target", color = InkMuted, fontSize = 10.sp)
+        if (!sfxEnabled) Text("Metronome is muted by the SFX setting.", color = InkMuted, fontSize = 10.sp)
+        Text("TTS timing is approximate; long chunks may overrun a beat.", color = InkMuted, fontSize = 10.sp)
     }
 }
