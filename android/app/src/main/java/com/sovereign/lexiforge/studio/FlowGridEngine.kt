@@ -79,12 +79,4 @@ object FlowGridEngine {
         val base = floatArrayOf(0.70f, 0.85f, 1.10f, 1.45f, 1.90f, 2.05f, 2.20f)[targetSyllables]
         return (base * sqrt(bpm.coerceIn(60, 180) / 92f)).coerceIn(0.70f, 2.20f)
     }
-
-    fun toSymbolicNotation(bpm: Int, pattern: FlowPattern, analysis: FlowBarAnalysis): String {
-        require(analysis.slots.size == 4 && analysis.slots.map { it.targetSyllables } == pattern.beats)
-        return "[BPM:${bpm.coerceIn(60, 180)} | FLOW:${pattern.encoded}] " +
-            analysis.slots.joinToString(" | ") {
-                "[B${it.index + 1}:${it.targetSyllables}] ${it.textChunk.ifBlank { "(rest)" }}"
-            }
-    }
 }
