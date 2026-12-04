@@ -19,10 +19,10 @@ sdk.dir=C:\android\sdk
 Every change must pass both test suites and compile a clean `arm64-v8a` debug APK before committing:
 
 ```bash
-# 1. Python ETL & Schema Tests (21 tests)
+# 1. Python ETL & Schema Tests (33 tests)
 python -m pytest etl -q
 
-# 2. Android JVM Unit Tests (37 active tests, 1 gated cloud test) & Debug APK Build
+# 2. Android JVM Unit Tests (154 active tests, 1 gated cloud test; 155 @Test annotations total) & Debug APK Build
 cd android
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```

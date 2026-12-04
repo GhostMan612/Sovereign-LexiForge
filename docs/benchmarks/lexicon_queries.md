@@ -1,5 +1,7 @@
 # Full Lexicon Query Evidence
 
+> **Superseded build — read the table as evidence of the 2026-11-30 build only.** This capture predates the `pie_roots` backfill and the v0.2.0-alpha rebuild: the rebuilt full DB is **777,101,312 bytes** with **797 PIE roots** (SHA-256 `4ee76315e40c04def72213233299803b4bac46c6d72da6ca9cd0363c7c8caacd`, see `docs/releases/v0.2.0-alpha.md`), and the shipped slim re-queries at **797 `pie_roots`** / 175,679 words. Row counts and timings below describe the captured build, not the current release.
+
 Captured 2026-12-02T00:18:15.851264+00:00 using the local full `etl/lexicon.db` (gitignored; not committed in-repo).
 
 - Host: Windows 11, AMD64, Python 3.14.6, SQLite 3.50.4.
