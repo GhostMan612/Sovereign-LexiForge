@@ -4,6 +4,7 @@ import com.sovereign.lexiforge.LexiForgeApp
 import com.sovereign.lexiforge.ai.AiSettings
 import com.sovereign.lexiforge.data.lexicon.*
 import com.sovereign.lexiforge.data.studio.*
+import com.sovereign.lexiforge.studio.FlowGridEngine
 import com.sovereign.lexiforge.studio.FlowPattern
 import com.sovereign.lexiforge.voice.AndroidVoiceInputEngine
 import com.sovereign.lexiforge.voice.AndroidVoiceOutputEngine
@@ -18,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -37,20 +39,36 @@ class StudioViewModelTest {
     private val branch = seed.copy(id = 2, label = "fragile", nodeType = "synonym")
     private val nodes = MutableStateFlow(listOf(seed, branch))
 
+    // Fake metronome: a mockk mock of the concrete engine whose state lives in
+    // flows, mirroring the real engine's clamping (60..180 BPM) without ever
+    // starting a ticker. The real engine's tick/restart behaviour is covered
+    // by MetronomeEngineTest; these tests cover the ViewModel wiring only.
+    private val bpmFlow = MutableStateFlow(92)
+    private val runningFlow = MutableStateFlow(false)
+    private val metronome = mockk<MetronomeEngine>()
+    private val settings = mockk<AiSettings>(relaxed = true)
+    private val output = mockk<AndroidVoiceOutputEngine>(relaxed = true)
+    private val input = mockk<AndroidVoiceInputEngine>(relaxed = true)
+
     @Before fun setUp() {
         Dispatchers.setMain(dispatcher)
         val db = mockk<StudioDatabase>()
-        val settings = mockk<AiSettings>(relaxed = true)
-        val output = mockk<AndroidVoiceOutputEngine>(relaxed = true)
         val soundscape = mockk<SoundscapeManager>()
         every { app.studioDb } returns db
         every { db.studioDao() } returns dao
         every { app.lexiconRepo } returns lexicon
         every { app.settings } returns settings
         every { settings.loadFlowPattern() } returns FlowPattern.CHOPPER_SURGE
-        every { app.metronome } returns MetronomeEngine(onTick = {})
+        every { metronome.bpm } returns bpmFlow
+        every { metronome.isRunning } returns runningFlow
+        every { metronome.currentBeat } returns MutableStateFlow(-1)
+        every { metronome.setBpm(any()) } answers { bpmFlow.value = firstArg<Int>().coerceIn(60, 180) }
+        every { metronome.tapTempo() } answers { bpmFlow.value }
+        every { metronome.start() } answers { runningFlow.value = true }
+        every { metronome.stop() } answers { runningFlow.value = false }
+        every { app.metronome } returns metronome
         every { app.voiceOutput } returns output
-        every { app.voiceInput } returns mockk<AndroidVoiceInputEngine>(relaxed = true)
+        every { app.voiceInput } returns input
         every { output.activeBeatIndex } returns MutableStateFlow(-1)
         every { output.isSpeaking } returns MutableStateFlow(false)
         every { app.soundscape } returns soundscape
@@ -162,5 +180,211 @@ class StudioViewModelTest {
         nodes.value = listOf(branch)
         advanceUntilIdle()
         assertNull(vm.uiState.value.expandedNodeId)
+    }
+
+    // ---- M17: Flow / metronome surface ----
+
+    @Test fun `set bpm updates state and persists the tempo`() = runTest(dispatcher) {
+        val vm = vm()
+        advanceUntilIdle()
+        vm.setBpm(120)
+        assertEquals(120, vm.uiState.value.bpm)
+        advanceUntilIdle()
+        coVerify { dao.setBpm(1, 120) }
+    }
+
+    @Test fun `set bpm clamps to the metronome range before persisting`() = runTest(dispatcher) {
+        val vm = vm()
+        advanceUntilIdle()
+        vm.setBpm(30)
+        assertEquals(60, vm.uiState.value.bpm)
+        advanceUntilIdle() // drain the save: the persister reads the live bpm when it runs,
+        coVerify { dao.setBpm(1, 60) } // so a second setBpm before this would collapse it to 180
+        vm.setBpm(250)
+        assertEquals(180, vm.uiState.value.bpm)
+        advanceUntilIdle()
+        coVerify { dao.setBpm(1, 180) }
+    }
+
+    @Test fun `stored map tempo seeds the view model on open`() = runTest(dispatcher) {
+        coEvery { dao.ensureMap(1) } returns MindMapEntity(id = 1, title = "Test", bpm = 120)
+        val vm = vm()
+        advanceUntilIdle()
+        assertEquals(120, vm.uiState.value.bpm)
+    }
+
+    @Test fun `tap tempo averages taps through the real engine clock and persists`() = runTest(dispatcher) {
+        // The real engine with an injected fake clock: SystemClock is an Android
+        // stub on the JVM, so tapTempo is untestable without the clock seam.
+        var now = 0L
+        every { app.metronome } returns MetronomeEngine(onTick = {}, clock = { now })
+        val vm = vm()
+        advanceUntilIdle()
+        now = 500
+        vm.tapTempo()
+        assertEquals(92, vm.uiState.value.bpm) // first tap: no interval yet
+        now = 1_000
+        vm.tapTempo()
+        assertEquals(120, vm.uiState.value.bpm) // 500 ms interval -> 120 BPM
+        advanceUntilIdle()
+        coVerify { dao.setBpm(1, 120) }
+    }
+
+    @Test fun `toggling the metronome starts then stops the tick`() = runTest(dispatcher) {
+        val vm = vm()
+        advanceUntilIdle()
+        assertFalse(vm.metronomeRunning.value)
+        vm.toggleMetronome()
+        verify { metronome.start() }
+        assertTrue(vm.metronomeRunning.value)
+        vm.toggleMetronome()
+        verify { metronome.stop() }
+        assertFalse(vm.metronomeRunning.value)
+    }
+
+    @Test fun `selecting a flow pattern persists it and re-slices the current line`() = runTest(dispatcher) {
+        val vm = vm()
+        advanceUntilIdle()
+        vm.onLyricsChange("one two three four")
+        advanceUntilIdle()
+        assertEquals(
+            listOf("one two", "three", "four", ""),
+            vm.uiState.value.flowAnalysis?.slots?.map { it.textChunk },
+        )
+        vm.selectFlowPattern(FlowPattern.BOOM_BAP)
+        assertEquals(FlowPattern.BOOM_BAP, vm.uiState.value.flowPattern)
+        assertNull(vm.uiState.value.flowAnalysis) // stale pads cleared synchronously
+        advanceUntilIdle()
+        verify { settings.saveFlowPattern(FlowPattern.BOOM_BAP) }
+        assertEquals(
+            listOf("one two", "three four", "", ""),
+            vm.uiState.value.flowAnalysis?.slots?.map { it.textChunk },
+        )
+    }
+
+    @Test fun `cycling a beat retargets it and persists a custom pattern`() = runTest(dispatcher) {
+        val vm = vm()
+        advanceUntilIdle()
+        vm.cycleBeat(0) // CHOPPER_SURGE [2,1,4,2]: beat 1 target 2 -> 3
+        val custom = FlowPattern("Custom", listOf(3, 1, 4, 2))
+        assertEquals(custom, vm.uiState.value.flowPattern)
+        verify { settings.saveFlowPattern(custom) }
+        vm.cycleBeat(0) // 3 -> 4
+        assertEquals(FlowPattern("Custom", listOf(4, 1, 4, 2)), vm.uiState.value.flowPattern)
+        advanceUntilIdle()
+    }
+
+    @Test fun `cycling past six wraps the beat target back to rest`() = runTest(dispatcher) {
+        val vm = vm()
+        advanceUntilIdle()
+        vm.selectFlowPattern(FlowPattern.DOUBLE_TIME) // [1,1,4,4]
+        vm.cycleBeat(2) // 4 -> 6
+        assertEquals(listOf(1, 1, 6, 4), vm.uiState.value.flowPattern.beats)
+        vm.cycleBeat(2) // 6 -> 0 (rest)
+        assertEquals(listOf(1, 1, 0, 4), vm.uiState.value.flowPattern.beats)
+        assertEquals("Custom", vm.uiState.value.flowPattern.name)
+        advanceUntilIdle()
+    }
+
+    @Test fun `lyrics change updates state immediately and counts syllables after debounce`() = runTest(dispatcher) {
+        val vm = vm()
+        advanceUntilIdle()
+        vm.onLyricsChange("one two\nthree four")
+        assertEquals("one two\nthree four", vm.uiState.value.lyrics)
+        assertEquals("three four", vm.uiState.value.flowLine)
+        assertNull(vm.uiState.value.flowAnalysis) // cleared synchronously, recompute pending
+        advanceUntilIdle()
+        val analysis = vm.uiState.value.flowAnalysis
+        assertNotNull(analysis)
+        assertEquals(2, analysis?.totalSyllables)
+        assertEquals(listOf("three four", "", "", ""), analysis?.slots?.map { it.textChunk })
+        // Lexicon mock returns no counts, so every word falls back to the estimator.
+        assertEquals(4, vm.uiState.value.syllableCount)
+        assertEquals(4, vm.uiState.value.estimatedWords)
+        coVerify {
+            dao.replaceLyrics(
+                1,
+                listOf(
+                    LyricLineEntity(mapId = 1, lineOrder = 0, text = "one two", syllableCount = 2),
+                    LyricLineEntity(mapId = 1, lineOrder = 1, text = "three four", syllableCount = 2),
+                ),
+            )
+        }
+    }
+
+    @Test fun `lyrics save debounces 300ms and only the latest text persists`() = runTest(dispatcher) {
+        val vm = vm()
+        advanceUntilIdle()
+        vm.onLyricsChange("aaa")
+        advanceTimeBy(200)
+        vm.onLyricsChange("bbb")
+        advanceTimeBy(200)
+        coVerify(exactly = 0) { dao.replaceLyrics(any(), any()) }
+        advanceTimeBy(100)
+        advanceUntilIdle()
+        coVerify(exactly = 1) {
+            dao.replaceLyrics(
+                1,
+                listOf(LyricLineEntity(mapId = 1, lineOrder = 0, text = "bbb", syllableCount = 1)),
+            )
+        }
+    }
+
+    @Test fun `spit flow stops listening and speaks the analysed bar at the current bpm`() = runTest(dispatcher) {
+        val vm = vm()
+        advanceUntilIdle()
+        vm.onLyricsChange("one two three four")
+        advanceUntilIdle()
+        vm.spitFlow()
+        val expected = listOf(
+            "one two" to FlowGridEngine.computeBeatRate(2, 92),
+            "three" to FlowGridEngine.computeBeatRate(1, 92),
+            "four" to FlowGridEngine.computeBeatRate(4, 92),
+            "" to FlowGridEngine.computeBeatRate(2, 92),
+        )
+        verify { input.stopListening() }
+        verify { output.speakFlowBar(expected, 92) }
+    }
+
+    @Test fun `spit flow uses the current bpm for chunk rates`() = runTest(dispatcher) {
+        val vm = vm()
+        advanceUntilIdle()
+        vm.setBpm(120)
+        vm.onLyricsChange("one two three four")
+        advanceUntilIdle()
+        vm.spitFlow()
+        val expected = listOf(
+            "one two" to FlowGridEngine.computeBeatRate(2, 120),
+            "three" to FlowGridEngine.computeBeatRate(1, 120),
+            "four" to FlowGridEngine.computeBeatRate(4, 120),
+            "" to FlowGridEngine.computeBeatRate(2, 120),
+        )
+        verify { output.speakFlowBar(expected, 120) }
+    }
+
+    @Test fun `spit flow is a no-op without an analysis or with a blank line`() = runTest(dispatcher) {
+        val vm = vm()
+        vm.spitFlow() // init has not run: no analysis yet
+        verify(exactly = 0) { output.speakFlowBar(any(), any()) }
+        advanceUntilIdle()
+        vm.spitFlow() // analysis exists (empty bar) but the flow line is blank
+        verify(exactly = 0) { output.speakFlowBar(any(), any()) }
+        verify(exactly = 0) { input.stopListening() }
+    }
+
+    @Test fun `stop speech halts voice output`() = runTest(dispatcher) {
+        val vm = vm()
+        advanceUntilIdle()
+        vm.stopSpeech()
+        verify { output.stop() }
+    }
+
+    @Test fun `stop pocket silences metronome input and output together`() = runTest(dispatcher) {
+        val vm = vm()
+        advanceUntilIdle()
+        vm.stopPocket()
+        verify { metronome.stop() }
+        verify { input.stopListening() }
+        verify { output.stop() }
     }
 }
