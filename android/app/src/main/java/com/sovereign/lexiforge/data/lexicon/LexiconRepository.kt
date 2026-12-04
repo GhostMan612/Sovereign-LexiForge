@@ -93,7 +93,10 @@ class LexiconRepository internal constructor(
     private val databaseLock = ReentrantReadWriteLock()
 
     /** Drop the cached handle so a newly downloaded DB is picked up on the next query. */
-    fun invalidate() = databaseLock.write {
+    fun invalidate() = databaseLock.write { invalidateLocked() }
+
+    /** Lock-free core of [invalidate]; callers must already hold [databaseLock]'s write lock. */
+    private fun invalidateLocked() {
         runCatching { db?.close() }
         db = null
         cachedDailyPick = null
@@ -116,9 +119,7 @@ class LexiconRepository internal constructor(
         require(candidate.exists() && candidate.length() > 0L) { "Candidate lexicon file is missing or empty" }
         val dbFile = File(context.filesDir, "lexicon.db")
         val backupFile = File(context.filesDir, "lexicon.db.bak")
-        runCatching { db?.close() }
-        db = null
-        cachedDailyPick = null
+        invalidateLocked()
         backupFile.delete()
         val hadExisting = dbFile.exists()
         if (hadExisting) {
