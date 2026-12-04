@@ -27,6 +27,20 @@ class LexiconRepository internal constructor(
 
     companion object {
         const val EXPECTED_SCHEMA_VERSION = "2"
+        /**
+         * Minimum `lexicon_fts` rows as a percentage of `words`.
+         * Shipped v0.2.0-alpha slim measures 100% (175,679/175,679, re-queried
+         * read-only from release-check/lexicon.db, 2026-12-04); the 90% floor
+         * leaves headroom for sense-less words while rejecting a gutted index.
+         */
+        private const val MIN_FTS_PERCENT_OF_WORDS = 90
+        /**
+         * Minimum `syllable_text` coverage of words with phonetics, in percent.
+         * This is the ETL's own documented target (`etl/build_lexicon.py:387`,
+         * `syllable_coverage` docstring); the shipped slim measures 99.51%
+         * (106,872/107,393).
+         */
+        private const val MIN_SYLLABLE_COVERAGE_PERCENT = 85
         val REQUIRED_TABLES: Set<String> = setOf(
             "db_meta",
             "words",
@@ -38,6 +52,7 @@ class LexiconRepository internal constructor(
             "morphemes",
             "word_morphemes",
             "doublet_pairs",
+            "pie_roots",
             "lexicon_fts",
         )
         private val STOPWORDS: Set<String> = setOf(
@@ -85,7 +100,55 @@ class LexiconRepository internal constructor(
             check(actualWords == declaredWords) {
                 "Downloaded lexicon word_count mismatch: db_meta=$declaredWords, actual=$actualWords"
             }
+            // M10/m26: pie_roots, FTS population, and syllable coverage were
+            // previously unchecked, so a DB with an empty FTS index or a
+            // missing/empty pie_roots table passed validation. Thresholds are
+            // anchored to the shipped v0.2.0-alpha slim (re-queried read-only
+            // from release-check/lexicon.db, 2026-12-04): pie_roots 797 rows
+            // with 0 bad rows, lexicon_fts 175,679 rows = 100% of words,
+            // syllable coverage 106,872/107,393 = 99.51% of words with
+            // phonetics. The pie_roots integrity rule mirrors the ETL
+            // invariants (build_lexicon.py finalize_db backfill always sets
+            // a non-empty gloss and the source etymology node id).
+            val pieRoots = singleLong(database, "SELECT COUNT(*) FROM pie_roots")
+            check(pieRoots > 0L) {
+                "Downloaded lexicon has no pie_roots rows"
+            }
+            val badPieRoots = singleLong(
+                database,
+                "SELECT COUNT(*) FROM pie_roots " +
+                    "WHERE core_meaning IS NULL OR TRIM(core_meaning) = '' OR etym_node_id IS NULL",
+            )
+            check(badPieRoots == 0L) {
+                "Downloaded lexicon has $badPieRoots pie_roots rows with missing core_meaning or etym_node_id"
+            }
+            val ftsRows = singleLong(database, "SELECT COUNT(*) FROM lexicon_fts")
+            check(ftsRows * 100L >= actualWords * MIN_FTS_PERCENT_OF_WORDS) {
+                "Downloaded lexicon FTS index under-populated: $ftsRows rows for $actualWords words"
+            }
+            val wordsWithPhonetics = singleLong(
+                database,
+                "SELECT COUNT(DISTINCT word_id) FROM phonetics",
+            )
+            check(wordsWithPhonetics > 0L) {
+                "Downloaded lexicon has no phonetics rows, so syllable coverage cannot be checked"
+            }
+            val syllabified = singleLong(
+                database,
+                "SELECT COUNT(*) FROM words w " +
+                    "WHERE w.syllable_text IS NOT NULL AND TRIM(w.syllable_text) != '' " +
+                    "AND EXISTS (SELECT 1 FROM phonetics p WHERE p.word_id = w.id)",
+            )
+            check(syllabified * 100L >= wordsWithPhonetics * MIN_SYLLABLE_COVERAGE_PERCENT) {
+                "Downloaded lexicon syllable coverage too low: " +
+                    "$syllabified/$wordsWithPhonetics words with phonetics have syllable_text"
+            }
         }
+
+        private fun singleLong(database: SQLiteDatabase, sql: String): Long =
+            database.rawQuery(sql, null).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getLong(0) else -1L
+            }
     }
 
     private var db: SQLiteDatabase? = null
