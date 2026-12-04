@@ -26,11 +26,12 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,7 +82,7 @@ fun EtymologyMapScreen(
     soundscape: SoundscapeManager,
     onOpenDossier: (String) -> Unit,
 ) {
-    val state by vm.uiState.collectAsState()
+    val state by vm.uiState.collectAsStateWithLifecycle()
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     var scale by remember { mutableFloatStateOf(1f) }
@@ -100,11 +101,24 @@ fun EtymologyMapScreen(
     val width = canvasSize.width.toFloat().coerceAtLeast(1f)
     val height = canvasSize.height.toFloat().coerceAtLeast(1f)
 
-    fun layout() = layoutNodes(width, height, scale, pan, state.seedWord, ancestors, state.bloomedCousins)
+    // Layout is computed once per composition and reused by hit-testing,
+    // the canvas draw and the label overlay (previously it was rebuilt
+    // 3-4x per composition, twice per tap). Keys cover every input.
+    val points = remember(state.seedWord, ancestors, state.bloomedCousins, scale, pan, width, height) {
+        layoutNodes(width, height, scale, pan, state.seedWord, ancestors, state.bloomedCousins)
+    }
+    // The tap gesture detector is keyed on a subset of the layout inputs,
+    // so hit-testing reads the latest layout through updated state rather
+    // than a stale captured list.
+    val latestPoints by rememberUpdatedState(points)
+
+    // Ring strokes are hoisted out of the per-frame canvas draw.
+    val eraRingStroke = remember { Stroke(2f) }
+    val selectedRingStroke = remember { Stroke(3f) }
 
     fun hitTest(offset: Offset): CanvasNode? {
         val tolerance = (26f * scale).coerceAtLeast(18f)
-        return layout()
+        return latestPoints
             .minByOrNull { (it.position - offset).getDistance() }
             ?.takeIf { (it.position - offset).getDistance() <= tolerance }
     }
@@ -168,11 +182,10 @@ fun EtymologyMapScreen(
                             )
                         },
                 ) {
-                    val points = layout()
                     val center = Offset(size.width / 2f + pan.x, size.height / 2f + pan.y)
 
                     listOf(50f, 100f, 150f, 200f).forEach { radius ->
-                        drawCircle(HairlineBorder, radius * scale, center, style = Stroke(2f))
+                        drawCircle(HairlineBorder, radius * scale, center, style = eraRingStroke)
                     }
                     points.forEach { point ->
                         val target = if (point.parentId != null) {
@@ -195,14 +208,14 @@ fun EtymologyMapScreen(
                         drawCircle(color.copy(alpha = 0.16f), radius * 1.6f * pulse.value, point.position)
                         drawCircle(color, radius, point.position)
                         if (state.selectedNode?.id == point.node.id) {
-                            drawCircle(LivingGold, (radius + 6f) * scale, point.position, style = Stroke(3f))
+                            drawCircle(LivingGold, (radius + 6f) * scale, point.position, style = selectedRingStroke)
                         }
                     }
                 }
 
                 // Crisp labels and era crest badges are overlaid in composition space
                 // so they stay sharp regardless of canvas scale.
-                layout().forEach { point ->
+                points.forEach { point ->
                     val x = with(density) { point.position.x.toDp() }
                     val y = with(density) { point.position.y.toDp() }
                     if (point.isAncestor && point.node.id != SEED_NODE_ID) {

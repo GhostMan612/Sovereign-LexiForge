@@ -31,7 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -80,10 +80,10 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
     var draftApiKey by remember { mutableStateOf(config.apiKey) }
     var settingsError by remember { mutableStateOf(app.settings.apiKeyError) }
     val ggufModels = remember { mutableStateListOf<Pair<String, Long>>() }
-    val engineBusy by app.engineBusy.collectAsState()
-    val sfxOn by app.soundscape.sfxEnabled.collectAsState()
+    val engineBusy by app.engineBusy.collectAsStateWithLifecycle()
+    val sfxOn by app.soundscape.sfxEnabled.collectAsStateWithLifecycle()
     var autoReadOn by remember { mutableStateOf(app.settings.isAutoReadAfterSearchEnabled()) }
-    val downloadState by app.modelDownloadManager.state.collectAsState()
+    val downloadState by app.modelDownloadManager.state.collectAsStateWithLifecycle()
     val spec = remember { app.deviceSpec }
     var selectedTier by remember {
         mutableStateOf(
@@ -417,7 +417,7 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MindAndSoulEditor(store: PersonaMemoryStore) {
-    val saved by store.contents.collectAsState()
+    val saved by store.contents.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var selected by rememberSaveable { mutableStateOf(PersonaFile.SOUL) }
     val drafts = remember { mutableStateMapOf<PersonaFile, String>() }
