@@ -172,7 +172,15 @@ class AndroidVoiceInputEngine internal constructor(
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
 
-        sr.startListening(intentFactory(preferOffline))
+        // startListening() can throw (service busy / illegal state); a throw here
+        // would propagate to AiVoiceViewModel.startListening() on the main thread.
+        // Route it to onError like any other recognizer failure instead.
+        runCatching { sr.startListening(intentFactory(preferOffline)) }
+            .onFailure {
+                _isListening.value = false
+                tearDownRecognizer()
+                onError("Speech recognition failed to start — tap Speak to retry")
+            }
     }
 
     private fun tearDownRecognizer() {

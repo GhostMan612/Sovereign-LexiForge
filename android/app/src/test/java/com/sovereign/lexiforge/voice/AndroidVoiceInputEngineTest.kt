@@ -156,6 +156,27 @@ class AndroidVoiceInputEngineTest {
         verify(exactly = 1) { recognizers[1].destroy() }
     }
 
+    @Test fun `startListening throwing routes to onError instead of propagating`() {
+        val context = mockk<Context>(relaxed = true)
+        val engine = AndroidVoiceInputEngine(
+            context = context,
+            isRecognitionAvailable = { true },
+            recognizerFactory = {
+                val sr = mockk<SpeechRecognizer>(relaxed = true)
+                every { sr.startListening(any()) } throws RuntimeException("recognizer busy")
+                sr
+            },
+            intentFactory = { mockk<Intent>(relaxed = true) },
+        )
+
+        val errors = mutableListOf<String>()
+        engine.startListening(onFinalResult = {}, onError = { errors += it })
+
+        assertFalse(engine.isListening.value)
+        assertEquals(1, errors.size)
+        assertTrue(errors.single().contains("failed to start", ignoreCase = true))
+    }
+
     @Test fun `unavailable speech recognition reports friendly error without creating recognizer`() {
         val context = mockk<Context>(relaxed = true)
         var created = 0
