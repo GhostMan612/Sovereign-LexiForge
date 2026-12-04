@@ -15,6 +15,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -45,6 +46,13 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
     val navigationEvents: SharedFlow<NavigationEvent> = app.navigationEvents
     private var awaitingSpeechCompletion = false
     private var utteranceJob: Job? = null
+    /**
+     * True while a voice turn is in flight. OR-ed with [LexiForgeApp.engineBusy]
+     * for [VoiceUiState.isGenerating]: engineBusy only ever fires for the
+     * onboard GGUF provider, so the turn flag is what makes the orb spinner
+     * show in cloud/offline mode.
+     */
+    private val turnActive = MutableStateFlow(false)
 
     init {
         viewModelScope.launch {
@@ -58,9 +66,10 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         viewModelScope.launch {
-            app.engineBusy.collect { busy ->
-                _uiState.update { it.copy(isGenerating = busy) }
-            }
+            combine(app.engineBusy, turnActive) { busy, active -> busy || active }
+                .collect { generating ->
+                    _uiState.update { it.copy(isGenerating = generating) }
+                }
         }
         viewModelScope.launch {
             var wasSpeaking = false
@@ -77,6 +86,7 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
     fun startListening() {
         utteranceJob?.cancel()
         utteranceJob = null
+        turnActive.value = false
         awaitingSpeechCompletion = false
         voiceOutput.stop() // Barge-in: stop any in-flight TTS before listening.
         app.soundscape.playVoiceWake()
@@ -110,6 +120,7 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
     fun stopAll() {
         utteranceJob?.cancel()
         utteranceJob = null
+        turnActive.value = false
         awaitingSpeechCompletion = false
         voiceInput.stopListening()
         voiceOutput.stop()
@@ -134,32 +145,47 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
 
     private fun handleUtterance(text: String, activeWord: String? = this.activeWord) {
         utteranceJob?.cancel()
+        utteranceJob = null
+        // Mirror isGenerating around the turn itself: engineBusy only ever
+        // fires for the onboard GGUF provider, so without this the orb
+        // spinner never shows in cloud/offline mode. turnActive is OR-ed
+        // with engineBusy (see init) rather than written to isGenerating
+        // directly, so a late engineBusy replay cannot clobber the flag.
+        turnActive.value = true
         utteranceJob = viewModelScope.launch(ioDispatcher) {
-            val turn = try {
-                ensureActive()
-                orchestrator.handleUserUtterance(text, activeWord)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                ensureActive()
-                _uiState.update { it.copy(reply = "", isGenerating = false, error = error.orUnknown()) }
-                return@launch
-            }
-            ensureActive()
-            withContext(Dispatchers.Main) {
-                ensureActive()
-                _uiState.update { state ->
-                    state.copy(
-                        reply = turn.spokenReply,
-                        suggestedWords = turn.suggestedWords,
-                        toolEvents = turn.toolEvents,
-                        error = null,
-                        requiresModelSetup = turn.requiresModelSetup,
-                    )
+            try {
+                val turn = try {
+                    ensureActive()
+                    orchestrator.handleUserUtterance(text, activeWord)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    ensureActive()
+                    _uiState.update { it.copy(reply = "", error = error.orUnknown()) }
+                    return@launch
                 }
-                if (turn.spokenReply.isNotBlank()) {
-                    awaitingSpeechCompletion = true
-                    voiceOutput.speakNormal(turn.spokenReply)
+                ensureActive()
+                withContext(Dispatchers.Main) {
+                    ensureActive()
+                    _uiState.update { state ->
+                        state.copy(
+                            reply = turn.spokenReply,
+                            suggestedWords = turn.suggestedWords,
+                            toolEvents = turn.toolEvents,
+                            error = null,
+                            requiresModelSetup = turn.requiresModelSetup,
+                        )
+                    }
+                    if (turn.spokenReply.isNotBlank()) {
+                        awaitingSpeechCompletion = true
+                        voiceOutput.speakNormal(turn.spokenReply)
+                    }
+                }
+            } finally {
+                // Only the latest turn may clear the flag: a superseded turn
+                // finishing (or being cancelled) must not hide a newer turn.
+                if (utteranceJob === coroutineContext[Job]) {
+                    turnActive.value = false
                 }
             }
         }
