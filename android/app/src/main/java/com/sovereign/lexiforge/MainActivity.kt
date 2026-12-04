@@ -167,8 +167,17 @@ fun LexiForgeRoot(
     }
 
     // Includes the asynchronously loaded Word of the Day on a cold launch.
-    LaunchedEffect(dossierState.dossier?.lemma) {
-        etymologyVm.syncActiveWord(dossierState.dossier?.lemma)
+    // The word key matters (M8): re-selecting the current lemma changes
+    // `word` (selectWord) even when the lemma string does not, and that
+    // re-select must re-assert the lemma over a Root Map diverged by an
+    // explicit load(). The guard keeps mid-search states (word != lemma)
+    // from clobbering an explicit Root Map selection.
+    LaunchedEffect(dossierState.dossier?.lemma, dossierState.word) {
+        if (dossierState.word.equals(dossierState.dossier?.lemma, ignoreCase = true)) {
+            etymologyVm.syncActiveWord(dossierState.dossier?.lemma)
+        }
+        // m16: seed the Mind Map with the active word while it is empty.
+        studioVm.syncActiveWord(dossierState.dossier?.lemma)
     }
 
     val activity = LocalContext.current as? Activity
