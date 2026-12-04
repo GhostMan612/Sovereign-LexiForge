@@ -57,6 +57,16 @@ class LexiconToolRegistryTest {
     }
 
     @Test
+    fun `lookup_word never prints null syl for a word without a CMU row`() = runTest {
+        every { lexicon.lookupDossier("petrichor") } returns melancholy().copy(
+            lemma = "petrichor", syllableText = null, syllableCount = null,
+        )
+        val result = registry.execute(ToolCall("lookup_word", mapOf("lemma" to "petrichor")))
+        assertTrue(!result.contains("null syl"))
+        assertTrue(result.startsWith("petrichor (adj, syllables unknown): a gloomy mood"))
+    }
+
+    @Test
     fun `lookup_word for an unknown word is not_found`() = runTest {
         every { lexicon.lookupDossier("zqxj") } returns null
         assertEquals("not_found", registry.execute(ToolCall("lookup_word", mapOf("lemma" to "zqxj"))))

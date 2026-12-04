@@ -131,7 +131,8 @@ class LexiconToolRegistry(
 
     private fun lookupWordResult(dossier: WordDossier): String {
         val definition = dossier.senses.firstOrNull()?.definition?.take(DEFINITION_BUDGET_CHARS).orEmpty()
-        val parts = mutableListOf("${dossier.lemma} (${dossier.pos}, ${dossier.syllableCount} syl): $definition")
+        val syllables = dossier.syllableCount?.let { "$it syl" } ?: "syllables unknown"
+        val parts = mutableListOf("${dossier.lemma} (${dossier.pos}, $syllables): $definition")
         dossier.etymologySummary?.take(etymologyBudgetChars)?.trim()
             ?.takeIf { it.isNotBlank() }?.let { parts += "etym: $it" }
         morphemesText(dossier)?.let { parts += "morph: $it" }
