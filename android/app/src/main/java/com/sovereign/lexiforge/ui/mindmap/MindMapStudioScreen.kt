@@ -2,7 +2,6 @@ package com.sovereign.lexiforge.ui.mindmap
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -48,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -151,41 +151,51 @@ fun MindMapStudioScreen(
                         }
                     },
             ) {
-                Canvas(
+                // Edges are geometry, not per-frame allocation: paths and the
+                // stroke are built once in drawWithCache and rebuilt only when
+                // an input they read (nodes, edges, scale, pan, live drag)
+                // changes. The dot grid is drawn from the same cache.
+                val edgeStroke = remember { Stroke(3f) }
+                Box(
                     Modifier
                         .fillMaxSize()
                         .pointerInput(Unit) {
                             detectTapGestures(onTap = { vm.collapseNode() })
-                        },
-                ) {
-                    // Subtle dot-grid backdrop.
-                    val step = 32f * scale
-                    if (step > 6f) {
-                        val startX = pan.x % step
-                        val startY = pan.y % step
-                        var x = startX
-                        while (x < size.width) {
-                            var y = startY
-                            while (y < size.height) {
-                                drawCircle(HairlineBorder.copy(alpha = 0.35f), 1.4f, Offset(x, y))
-                                y += step
+                        }
+                        .drawWithCache {
+                            val byId = state.nodes.associateBy { it.id }
+                            val edgePaths = state.edges.mapNotNull { edge ->
+                                val from = byId[edge.srcNodeId]?.let { screenPosition(it) } ?: return@mapNotNull null
+                                val to = byId[edge.dstNodeId]?.let { screenPosition(it) } ?: return@mapNotNull null
+                                val control = Offset((from.x + to.x) / 2f, (from.y + to.y) / 2f - 60f * scale)
+                                Path().apply {
+                                    moveTo(from.x, from.y)
+                                    cubicTo(control.x, control.y, control.x, control.y, to.x, to.y)
+                                } to edgeColor(edge.edgeType)
                             }
-                            x += step
-                        }
-                    }
-
-                    val byId = state.nodes.associateBy { it.id }
-                    state.edges.forEach { edge ->
-                        val from = byId[edge.srcNodeId]?.let { screenPosition(it) } ?: return@forEach
-                        val to = byId[edge.dstNodeId]?.let { screenPosition(it) } ?: return@forEach
-                        val control = Offset((from.x + to.x) / 2f, (from.y + to.y) / 2f - 60f * scale)
-                        val path = Path().apply {
-                            moveTo(from.x, from.y)
-                            cubicTo(control.x, control.y, control.x, control.y, to.x, to.y)
-                        }
-                        drawPath(path, edgeColor(edge.edgeType), style = Stroke(3f))
-                    }
-                }
+                            val dotStep = 32f * scale
+                            val dotColor = HairlineBorder.copy(alpha = 0.35f)
+                            onDrawWithContent {
+                                // Subtle dot-grid backdrop.
+                                if (dotStep > 6f) {
+                                    val startX = pan.x % dotStep
+                                    val startY = pan.y % dotStep
+                                    var x = startX
+                                    while (x < size.width) {
+                                        var y = startY
+                                        while (y < size.height) {
+                                            drawCircle(dotColor, 1.4f, Offset(x, y))
+                                            y += dotStep
+                                        }
+                                        x += dotStep
+                                    }
+                                }
+                                edgePaths.forEach { (path, color) ->
+                                    drawPath(path, color, style = edgeStroke)
+                                }
+                            }
+                        },
+                ) {}
 
                 // Like the Root Map labels, cards stay legible while their board anchors zoom.
                 state.nodes.forEach { node ->
