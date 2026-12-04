@@ -301,7 +301,14 @@ fun LexiForgeRoot(
             }
 
             if (showSplash) {
-                SplashOverlay(app = app, onDone = { showSplash = false })
+                SplashOverlay(
+                    app = app,
+                    onDone = { showSplash = false },
+                    onOpenSettings = {
+                        showSplash = false
+                        settingsOpen = true
+                    },
+                )
             }
         }
     }
