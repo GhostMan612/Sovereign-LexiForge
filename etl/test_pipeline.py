@@ -197,6 +197,76 @@ def test_split_syllables_orthographic_aligns_to_syllable_count():
     assert split("mother-in-law", 4) == ["moth", "er", "in", "law"]
 
 
+def test_best_syllable_text_spells_initialisms_letter_by_letter():
+    # Tier 4 (m20): CMU pronounces initialisms one syllable per letter,
+    # but Kaikki hyphenation merges letters ("US·A", 2 parts vs count 3).
+    # No pyphen needed here: the spelling runs before every other tier.
+    best = builder._best_syllable_text
+    assert best("USA", 3, None) == "U·S·A"
+    assert best("CEO", 3, None) == "C·E·O"
+    assert best("TV", 2, None) == "T·V"
+    assert best("U.S.A.", 3, None) == "U.·S.·A."
+    assert best("A.M.", 2, None) == "A.·M."
+    # Guard: the count must equal the letter count. NASA is pronounced as
+    # a word (2 syllables, 4 letters), so it is NOT letter-spelled — the
+    # orthographic tier still finds its count-matching split.
+    assert best("NASA", 2, None) == "NAS·A"
+    # Guard: FYI's CMU count (6) comes from the expanded phrase "for your
+    # information", not the initialism — no letter-spelling, no repair.
+    assert best("FYI", 6, None) == "FY·I"
+    # Not all-caps: no spelling; the over-split merge in backfill owns it.
+    assert best("McNabb", 2, None) is None
+
+
+def test_backfill_repairs_syllable_count_mismatches(tmp_path):
+    # m20, against the shipped slim's mismatch shapes (queried read-only,
+    # 2026-12-04): 935 rows disagree, of which only the initialisms and
+    # the lone-consonant over-splits are real defects with a safe repair.
+    conn = sqlite3.connect(tmp_path / "mismatch_test.db")
+    conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
+    conn.executemany(
+        "INSERT INTO words (id, lemma, lemma_lower, pos, syllable_text, syllable_count) VALUES (?, ?, ?, 'noun', ?, ?)",
+        [
+            (1, "USA", "usa", "US·A", 3),
+            (2, "CEO", "ceo", "CE·O", 3),
+            (3, "U.S.A.", "u.s.a.", "U.·S.A.", 3),
+            (4, "TV", "tv", None, 2),
+            (5, "McNabb", "mcnabb", "Mc·N·abb", 2),
+            (6, "Srpska", "srpska", "Srp·s·ka", 2),
+            (7, "criticism", "criticism", "crit·i·cism", 4),
+            (8, "Edinburgh", "edinburgh", "Ed·in·burgh", 4),
+            (9, "FYI", "fyi", "FY·I", 6),
+            (10, "NASA", "nasa", "NA·SA", 2),
+            (11, "rhythm", "rhythm", None, 2),
+        ],
+    )
+    stats = builder.backfill_syllable_text(conn)
+
+    texts = {row[0]: row[1] for row in conn.execute("SELECT lemma, syllable_text FROM words")}
+    assert texts["USA"] == "U·S·A"
+    assert texts["CEO"] == "C·E·O"
+    assert texts["U.S.A."] == "U.·S.·A."
+    assert texts["TV"] == "T·V"
+    assert texts["McNabb"] == "Mc·Nabb"
+    assert texts["Srpska"] == "Srp·ska"
+    # Convention differences, NOT defects: hyphenation merges two CMU
+    # nuclei into one orthographic part ("cism" = /sɪzəm/, "burgh" =
+    # /bɜrəʊ/). No split reaches the count without inventing junk parts,
+    # so the text stands and the rows stay counted as inconsistent.
+    assert texts["criticism"] == "crit·i·cism"
+    assert texts["Edinburgh"] == "Ed·in·burgh"
+    # Count-side CMU quirk, not a text defect: FYI's count (6) is the
+    # expanded phrase "for your information".
+    assert texts["FYI"] == "FY·I"
+    assert texts["NASA"] == "NA·SA"
+    assert texts["rhythm"] is None
+    assert stats["filled"] == 1
+    assert stats["repaired"] == 5
+    assert stats["still_missing"] == 1
+    assert stats["inconsistent_remaining"] == 3
+    conn.close()
+
+
 def test_finalize_db_backfills_syllable_text(tmp_path):
     conn = sqlite3.connect(tmp_path / "syll_test.db")
     conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))

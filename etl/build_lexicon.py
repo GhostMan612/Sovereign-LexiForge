@@ -118,6 +118,9 @@ def get_or_create_morpheme(
 
 SYLLABLE_SEP = "·"
 
+# Dotted initialisms: "U.S.A.", "A.M." — each letter carries its dot.
+_INITIALISM_DOTTED_RE = re.compile(r"([A-Z]\.)+[A-Z]\.?")
+
 # The shipped slim lexicon had syllable_text NULL for 175,678 of 175,679 words
 # (only "fiber" had it), which made Sound It Out silently no-op. The old code
 # read only the top-level Kaikki "hyphenation" key, which exists for almost no
@@ -300,9 +303,33 @@ def split_syllables_orthographic(lemma: str, syllable_count: int | None) -> list
     return parts
 
 
+def _spell_initialism(lemma: str, syllable_count: int | None) -> str | None:
+    """Tier 4: spell an initialism letter by letter.
+
+    CMU pronounces initialisms one syllable per letter (USA -> Y UW EH S
+    EY, 3 nuclei), but Kaikki hyphenation merges letters ("US·A", 2 parts),
+    so the stored text undercounts. The guard is the count itself: only
+    fire when the CMU count equals the letter count, which excludes
+    word-acronyms pronounced as words (NASA, 2 != 4) and lemmas CMU
+    transcribes as an expanded phrase (FYI, 6 != 3). Dotted forms keep
+    their dots ("U.S.A." -> "U.·S.·A."). Returns None when the lemma is
+    not an initialism of this shape.
+    """
+    if syllable_count is None or len(lemma) < 2:
+        return None
+    if lemma.isalpha() and lemma.isupper() and syllable_count == len(lemma):
+        return SYLLABLE_SEP.join(lemma)
+    if _INITIALISM_DOTTED_RE.fullmatch(lemma):
+        letters = [ch for ch in lemma if ch.isalpha()]
+        if syllable_count == len(letters):
+            return SYLLABLE_SEP.join(f"{ch}." for ch in letters)
+    return None
+
+
 def _best_syllable_text(lemma: str, syllable_count: int | None, hyphenator) -> str | None:
-    """Tier 3: pyphen when its part count matches syllable_count, else the
-    orthographic splitter aligned to syllable_count, else pyphen best effort.
+    """Tier 4 initialism spelling first, then Tier 3: pyphen when its part
+    count matches syllable_count, else the orthographic splitter aligned
+    to syllable_count, else pyphen best effort.
 
     pyphen hyphenates at orthographic boundaries, not per syllable
     (melancholy -> melan·choly, 2 parts vs 4 syllables), so its output is
@@ -312,6 +339,9 @@ def _best_syllable_text(lemma: str, syllable_count: int | None, hyphenator) -> s
     """
     if not lemma:
         return None
+    spelled = _spell_initialism(lemma, syllable_count)
+    if spelled is not None:
+        return spelled
     if syllable_count == 1:
         return lemma
     pyphen_parts: list[str] = []
@@ -332,9 +362,57 @@ def _best_syllable_text(lemma: str, syllable_count: int | None, hyphenator) -> s
     return None
 
 
+def _merge_vowelless_parts(text: str, syllable_count: int | None, lemma: str) -> str | None:
+    """Repair an over-split text by folding lone-consonant parts into a neighbour.
+
+    Kaikki hyphenation sometimes splits a lone consonant letter off as its
+    own part ("Mc·N·abb", "Srp·s·ka") — a single consonant letter can never
+    be a spoken syllable. Merge each such part into the following part (the
+    detached onset: the N of "Nabb") — or the preceding part when it is
+    last — until the part count agrees with syllable_count. Only
+    single-letter parts fold: a multi-letter vowel-less part such as "Mc"
+    is a real beat ("mick", vowel unwritten) and must be left alone.
+    Returns None unless the merged text has exactly syllable_count parts
+    and still rejoins to the lemma.
+    """
+    if syllable_count is None or not text:
+        return None
+    parts = text.split(SYLLABLE_SEP)
+    if len(parts) <= syllable_count:
+        return None
+
+    def is_lone_consonant(part: str) -> bool:
+        return len(part) == 1 and part not in "aeiouyAEIOUY"
+
+    while len(parts) > syllable_count:
+        idx = next((i for i, p in enumerate(parts) if is_lone_consonant(p)), None)
+        if idx is None:
+            return None
+        if idx < len(parts) - 1:
+            parts[idx + 1] = parts[idx] + parts[idx + 1]
+        else:
+            parts[idx - 1] = parts[idx - 1] + parts[idx]
+        del parts[idx]
+    if len(parts) != syllable_count:
+        return None
+    merged = SYLLABLE_SEP.join(parts)
+    if merged == text or not _same_letters("".join(parts), lemma):
+        return None
+    return merged
+
+
 def backfill_syllable_text(conn: sqlite3.Connection) -> dict:
     """Fill missing syllable_text and repair texts whose part count disagrees
     with syllable_count (when a replacement with the exact count exists).
+
+    Repairs run two ways: the Tier 4 letter-spelling in
+    `_best_syllable_text` fixes initialisms ("US·A" -> "U·S·A"), and
+    `_merge_vowelless_parts` folds lone-consonant parts back into a
+    neighbour ("Mc·N·abb" -> "Mc·Nabb"). Anything else whose count cannot
+    be reached without inventing a split — hyphenation merging two CMU
+    nuclei into one orthographic part ("crit·i·cism", 3 vs 4) — is left
+    alone and counted in inconsistent_remaining: a wrong split would be
+    worse than a short one.
 
     Returns stats: filled, repaired, still_missing, inconsistent_remaining.
     pyphen is optional: without it only the orthographic splitter runs.
@@ -366,6 +444,11 @@ def backfill_syllable_text(conn: sqlite3.Connection) -> dict:
             candidate = _best_syllable_text(lemma, count, hyphenator)
             if candidate is not None and candidate != text and candidate.count(SYLLABLE_SEP) + 1 == count:
                 updates.append((candidate, wid))
+                stats["repaired"] += 1
+                continue
+            merged = _merge_vowelless_parts(text, count, lemma)
+            if merged is not None:
+                updates.append((merged, wid))
                 stats["repaired"] += 1
             else:
                 stats["inconsistent_remaining"] += 1
