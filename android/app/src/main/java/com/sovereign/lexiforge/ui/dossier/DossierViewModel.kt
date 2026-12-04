@@ -44,6 +44,11 @@ class DossierViewModel internal constructor(
         isAutoReadEnabled = { (application as LexiForgeApp).settings.isAutoReadAfterSearchEnabled() },
     )
 
+    companion object {
+        /** Chips shown when a typed query misses exact lookup and reverseSearch hits. */
+        private const val REVERSE_MATCH_LIMIT = 8
+    }
+
     data class UiState(
         val query: String = "",
         val word: String = "",
@@ -51,6 +56,8 @@ class DossierViewModel internal constructor(
         val dossier: WordDossier? = null,
         val rhymes: List<RhymeMatch> = emptyList(),
         val ontology: List<OntologyNeighbor> = emptyList(),
+        /** Lemmas from the reverse-search fallback when the exact lookup misses. */
+        val reverseMatches: List<String> = emptyList(),
         val relation: String = "SYN",
         val isLoading: Boolean = false,
         val error: String? = null,
@@ -94,7 +101,7 @@ class DossierViewModel internal constructor(
     fun clearQuery() {
         voiceOutput?.stop()
         _query.value = ""
-        _uiState.update { it.copy(query = "", isWordOfTheDay = true, error = null) }
+        _uiState.update { it.copy(query = "", isWordOfTheDay = true, error = null, reverseMatches = emptyList()) }
         loadWordOfTheDay()
     }
 
@@ -109,7 +116,7 @@ class DossierViewModel internal constructor(
             voiceOutput?.stop()
         }
         _query.value = trimmed
-        _uiState.update { it.copy(query = trimmed, word = trimmed, isWordOfTheDay = false, error = null) }
+        _uiState.update { it.copy(query = trimmed, word = trimmed, isWordOfTheDay = false, error = null, reverseMatches = emptyList()) }
         load(trimmed, isWordOfTheDay = false, triggerAutoRead = allowAutoRead)
     }
 
@@ -124,7 +131,7 @@ class DossierViewModel internal constructor(
     private fun loadWordOfTheDay() {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, isWordOfTheDay = true, error = null) }
+            _uiState.update { it.copy(isLoading = true, isWordOfTheDay = true, error = null, reverseMatches = emptyList()) }
             val daily = withContext(ioDispatcher) {
                 runCatching { lexicon.wordOfTheDay(epochDayProvider()) }.getOrNull()
             }
@@ -137,6 +144,7 @@ class DossierViewModel internal constructor(
                         dossier = null,
                         rhymes = emptyList(),
                         ontology = emptyList(),
+                        reverseMatches = emptyList(),
                         error = null,
                     )
                 }
@@ -149,7 +157,7 @@ class DossierViewModel internal constructor(
     private fun load(word: String, isWordOfTheDay: Boolean, triggerAutoRead: Boolean) {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, word = word, isWordOfTheDay = isWordOfTheDay, error = null) }
+            _uiState.update { it.copy(isLoading = true, word = word, isWordOfTheDay = isWordOfTheDay, error = null, reverseMatches = emptyList()) }
             loadDossierIntoState(word, isWordOfTheDay = isWordOfTheDay, triggerAutoRead = triggerAutoRead)
         }
     }
@@ -162,6 +170,21 @@ class DossierViewModel internal constructor(
         val dossier = withContext(ioDispatcher) { runCatching { lexicon.lookupDossier(word) }.getOrNull() }
         kotlin.coroutines.coroutineContext.ensureActive()
         if (dossier == null) {
+            // No exact lemma match. The search box advertises reverse-describe,
+            // so fall back to reverseSearch for typed queries (never for Word of
+            // the Day, which already comes from the lexicon itself) and offer
+            // the top hits as selectable words. reverseSearch returns
+            // (word_id, lemma) pairs, so each hit maps to a dossier via the
+            // same selectWord -> lookupDossier path as every other chip.
+            val matches = if (isWordOfTheDay) {
+                emptyList()
+            } else {
+                withContext(ioDispatcher) {
+                    runCatching { lexicon.reverseSearch(word, limit = REVERSE_MATCH_LIMIT) }
+                        .getOrDefault(emptyList())
+                }
+            }
+            kotlin.coroutines.coroutineContext.ensureActive()
             _uiState.update {
                 it.copy(
                     isLoading = false,
@@ -170,7 +193,11 @@ class DossierViewModel internal constructor(
                     dossier = null,
                     rhymes = emptyList(),
                     ontology = emptyList(),
-                    error = if (isWordOfTheDay) null else "$word was not found in the local lexicon.",
+                    reverseMatches = matches.map { it.second },
+                    // When reverse matches exist the chips carry the answer;
+                    // only a total miss keeps the "not found" error.
+                    error = if (isWordOfTheDay || matches.isNotEmpty()) null
+                        else "$word was not found in the local lexicon.",
                 )
             }
             return
@@ -192,6 +219,7 @@ class DossierViewModel internal constructor(
                 dossier = dossier,
                 rhymes = rhymes,
                 ontology = ontology,
+                reverseMatches = emptyList(),
                 error = null,
             )
         }
