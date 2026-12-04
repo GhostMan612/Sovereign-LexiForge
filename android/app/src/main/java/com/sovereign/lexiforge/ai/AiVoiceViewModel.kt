@@ -169,7 +169,13 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
                 }
                 if (turn.spokenReply.isNotBlank()) {
                     awaitingSpeechCompletion = true
-                    voiceOutput.speakNormal(turn.spokenReply)
+                    if (!voiceOutput.isSpeaking.value) {
+                        voiceOutput.speakNormal(turn.spokenReply)
+                    }
+                    // Else the fast path already spoke (Sound It Out): a
+                    // speakNormal here would stop the in-flight syllables
+                    // via enqueue, so the done cue is armed instead and
+                    // the reply text is shown without re-speaking.
                 }
             }
         }
