@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,6 +48,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,6 +77,82 @@ private data class CanvasNode(
     val isAncestor: Boolean,
     val parentId: Long? = null,
 )
+
+// Room around the outermost nodes so labels and era crests stay on-canvas too.
+// Labels sit ~18dp below a node and crests ~28dp above it; 88px covers both
+// up to ~3x density, plus the node radius itself.
+// (M14: deep chains used to render off-canvas with no auto-fit.)
+private const val CONTENT_PADDING_PX = 88f
+private const val MIN_SCALE = 0.25f
+private const val MAX_SCALE = 2.5f
+
+private data class ContentBounds(val minX: Float, val minY: Float, val maxX: Float, val maxY: Float)
+
+/** Bounding box of the laid-out graph at scale 1, pan zero, padded for labels/crests. */
+private fun contentBounds(
+    width: Float,
+    height: Float,
+    seedWord: String,
+    ancestors: List<EtymologyNode>,
+    blooms: Map<Long, List<EtymologyNode>>,
+): ContentBounds {
+    val points = layoutNodes(width, height, 1f, Offset.Zero, seedWord, ancestors, blooms)
+    var minX = Float.MAX_VALUE
+    var minY = Float.MAX_VALUE
+    var maxX = -Float.MAX_VALUE
+    var maxY = -Float.MAX_VALUE
+    points.forEach { point ->
+        minX = minX.coerceAtMost(point.position.x)
+        minY = minY.coerceAtMost(point.position.y)
+        maxX = maxX.coerceAtLeast(point.position.x)
+        maxY = maxY.coerceAtLeast(point.position.y)
+    }
+    return ContentBounds(
+        minX - CONTENT_PADDING_PX,
+        minY - CONTENT_PADDING_PX,
+        maxX + CONTENT_PADDING_PX,
+        maxY + CONTENT_PADDING_PX,
+    )
+}
+
+/**
+ * Scale + pan that fit the whole laid-out graph inside the canvas, centred.
+ * Never zooms in past 1x: a bare seed node is already legible at 1x.
+ */
+private fun fitToContent(bounds: ContentBounds, width: Float, height: Float): Pair<Float, Offset> {
+    val contentW = (bounds.maxX - bounds.minX).coerceAtLeast(1f)
+    val contentH = (bounds.maxY - bounds.minY).coerceAtLeast(1f)
+    val fitScale = (width / contentW).coerceAtMost(height / contentH).coerceAtMost(1f).coerceIn(MIN_SCALE, 1f)
+    val centerX = (bounds.minX + bounds.maxX) / 2f
+    val centerY = (bounds.minY + bounds.maxY) / 2f
+    // layoutNodes places the unit layout around (width/2, height/2) and pan shifts
+    // it, so centring the content means offsetting its centre back to the canvas centre.
+    return fitScale to Offset((width / 2f - centerX) * fitScale, (height / 2f - centerY) * fitScale)
+}
+
+/**
+ * Clamp pan so the content can never be panned off-screen: each axis keeps the
+ * padded content box inside the canvas (with an 8px margin). When the content
+ * is wider than the canvas the range flips, so the user can pan across the
+ * whole span but never push it fully past either edge.
+ */
+private fun clampPan(pan: Offset, scale: Float, bounds: ContentBounds, width: Float, height: Float): Offset {
+    return Offset(
+        clampPanAxis(pan.x, scale, bounds.minX, bounds.maxX, width),
+        clampPanAxis(pan.y, scale, bounds.minY, bounds.maxY, height),
+    )
+}
+
+private fun clampPanAxis(pan: Float, scale: Float, min: Float, max: Float, size: Float): Float {
+    val center = size / 2f
+    val margin = 8f
+    // Screen position of the min edge is center + pan + (min - center) * scale;
+    // keeping it >= margin gives the lower pan bound, and keeping the max edge
+    // <= size - margin gives the upper bound.
+    val lo = margin - center - (min - center) * scale
+    val hi = size - margin - center - (max - center) * scale
+    return pan.coerceIn(lo.coerceAtMost(hi), lo.coerceAtLeast(hi))
+}
 
 @Composable
 fun EtymologyMapScreen(
@@ -115,6 +194,35 @@ fun EtymologyMapScreen(
     // Ring strokes are hoisted out of the per-frame canvas draw.
     val eraRingStroke = remember { Stroke(2f) }
     val selectedRingStroke = remember { Stroke(3f) }
+
+    // M14 auto-fit: whenever a new lineage loads, scale/pan so the whole graph
+    // fits the canvas instead of leaving deep chains off-screen at scale 1.
+    LaunchedEffect(state.seedWord, ancestors, canvasSize) {
+        if (canvasSize.width <= 0 || canvasSize.height <= 0) return@LaunchedEffect
+        val (fitScale, fitPan) = fitToContent(
+            contentBounds(width, height, state.seedWord, ancestors, state.bloomedCousins),
+            width,
+            height,
+        )
+        scale = fitScale
+        pan = fitPan
+    }
+
+    // Blooming adds cousins that may land off-canvas: shrink to fit only if
+    // needed, so a manual zoom that still contains everything is left alone.
+    LaunchedEffect(state.bloomedCousins, canvasSize) {
+        if (canvasSize.width <= 0 || canvasSize.height <= 0) return@LaunchedEffect
+        val (fitScale, fitPan) = fitToContent(
+            contentBounds(width, height, state.seedWord, ancestors, state.bloomedCousins),
+            width,
+            height,
+        )
+        if (fitScale < scale) {
+            scale = fitScale
+            pan = fitPan
+        }
+    }
+
 
     fun hitTest(offset: Offset): CanvasNode? {
         val tolerance = (26f * scale).coerceAtLeast(18f)
@@ -169,10 +277,17 @@ fun EtymologyMapScreen(
                     Modifier
                         .fillMaxSize()
                         .onSizeChanged { canvasSize = it }
-                        .pointerInput(Unit) {
+                        .pointerInput(canvasSize, ancestors, state.bloomedCousins) {
                             detectTransformGestures { _, drag, zoom, _ ->
-                                scale = (scale * zoom).coerceIn(0.5f, 2.5f)
-                                pan += drag
+                                val newScale = (scale * zoom).coerceIn(MIN_SCALE, MAX_SCALE)
+                                pan = clampPan(
+                                    pan + drag,
+                                    newScale,
+                                    contentBounds(width, height, state.seedWord, ancestors, state.bloomedCousins),
+                                    width,
+                                    height,
+                                )
+                                scale = newScale
                             }
                         }
                         .pointerInput(ancestors, state.bloomedCousins, scale, pan) {
@@ -225,11 +340,19 @@ fun EtymologyMapScreen(
                             modifier = Modifier.offset(x = x - 10.dp, y = y - 28.dp).size(20.dp),
                         )
                     }
+                    // Labels are width-capped and centred on their node with
+                    // ellipsis, so long lemmas cannot run off-canvas or pile
+                    // onto their neighbours. (M14: previously a fixed -34dp
+                    // offset with no maxLines, ellipsis, or width constraint.)
                     Text(
                         text = point.node.lemma,
                         color = if (point.isAncestor) InkPrimary else OntologyEmerald,
                         fontSize = 10.sp,
-                        modifier = Modifier.offset(x = x - 34.dp, y = y + (if (point.isAncestor) 18.dp else 12.dp)),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.offset(x = x - 34.dp, y = y + (if (point.isAncestor) 18.dp else 12.dp)).width(68.dp),
                     )
                 }
 
