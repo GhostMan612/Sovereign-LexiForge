@@ -9,8 +9,8 @@ flowchart TB
     UI["Jetpack Compose UI (Dossier, Root Map, Mind Map, Voice Orb, Settings)"]
     VM["Activity-Scoped ViewModels (DossierVM, EtymologyVM, StudioVM, AiVoiceVM)"]
     FP["FastPathRouter (deterministic offline commands)"]
-    ORCH["AiOrchestrator (Bounded ReAct: 2 hops local / 4 cloud)"]
-    TOOLS["LexiconToolRegistry (8 Grounded Tools)"]
+    ORCH["AiOrchestrator (Bounded ReAct: 3 hops local / 4 cloud)"]
+    TOOLS["LexiconToolRegistry (11 Grounded Tools)"]
     GGUF["LocalGgufLlmProvider (llama.cpp JNI arm64-v8a)"]
     CLOUD["OpenAiCompatibleLlmProvider (Optional TLS-only Hybrid)"]
     VOICE["Voice Engines (Offline STT + Syllable-Synced TTS + SoundscapeManager)"]
@@ -42,12 +42,12 @@ flowchart TB
 ### 2. Native `llama.cpp` JNI Layer (`android/app/src/main/cpp/`)
 - Targets **`arm64-v8a` only** (NDK 27, CMake 3.22, pinned `llama.cpp` `v1.0.0-b12359-b1b770d` via CMake `FetchContent`).
 - Packages `liblexiforge_llama.so`, `libllama.so`, `libggml*.so`, and `libc++_shared.so` directly inside the APK.
-- Caches model, context, and sampler per GGUF file path; executes strictly on `Dispatchers.Default` with CPU-only inference (`n_gpu_layers = 0`). `nCtx` is device-tier driven (`1024` LITE / `2048` BALANCED & PRO) and `nThreads = (cores / 2).coerceIn(2, 4)`; `maxTokens = 128`, `temp = 0.2`, `top_p = 0.9`, `min_p = 0.05`, with a 30 s generation budget checked between decode steps. A static system-prefix KV cache keeps persona + tool-signature KV across turns: Turn 1 encodes prefix + suffix (cold prefill), Turn 2+ only re-encodes the turn suffix at `pos = cachedPrefixLen` after `llama_memory_seq_rm` trims stale suffix KV.
+- Caches model, context, and sampler per GGUF file path; executes strictly on `Dispatchers.Default` with CPU-only inference (`n_gpu_layers = 0`). `nCtx` is device-tier driven (`1024` LITE / `2048` BALANCED & PRO) and `nThreads = (cores / 2).coerceIn(2, 4)`; `maxTokens = 192`, `temp = 0.2`, `top_p = 0.9`, `min_p = 0.05`, with a 30 s generation budget checked between decode steps. A static system-prefix KV cache keeps persona + tool-signature KV across turns: Turn 1 encodes prefix + suffix (cold prefill), Turn 2+ only re-encodes the turn suffix at `pos = cachedPrefixLen` after `llama_memory_seq_rm` trims stale suffix KV.
 - Releases native handles via `nativeClose()` on engine switch or teardown.
 - `LocalGgufLlmProvider` sends a stable ChatML system block with one-line signatures and a separate user/tool-context suffix. Only system KV is reused; previous user text, tool results and generated tokens are removed before the next completion. A changed tool set, model/context rebuild, failed decode, or `nativeClose()` invalidates the prefix cache. Full JSON Schemas remain exclusive to the cloud provider.
 
 ### 3. Deterministic Grounding Over LLM Memory
-The intended grounding path is `FastPathRouter` or `LexiconToolRegistry` (8 tools reading `lexicon.db` and writing `studio.db`). A model can still ignore tool instructions; this is not a factual-accuracy guarantee. GGUF uses at most 2 tool hops and cloud 4, each capped at 4 calls, followed by a no-tool final completion if needed. See the [measured SQL evidence](docs/benchmarks/lexicon_queries.md); no blanket FastPathRouter latency guarantee is asserted.
+The intended grounding path is `FastPathRouter` or `LexiconToolRegistry` (11 tools reading `lexicon.db` and writing `studio.db`). A model can still ignore tool instructions; this is not a factual-accuracy guarantee. GGUF uses at most 3 tool hops and cloud 4, each capped at 4 calls, followed by a no-tool final completion if needed. See the [measured SQL evidence](docs/benchmarks/lexicon_queries.md); no blanket FastPathRouter latency guarantee is asserted.
 
 ### Settings, Downloads & Shared State
 - Cloud fields are local drafts until Apply or an engine toggle. Rate-only changes persist and update TTS without calling `configureAi()` or unloading GGUF.

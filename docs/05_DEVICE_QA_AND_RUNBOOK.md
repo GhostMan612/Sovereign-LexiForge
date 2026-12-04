@@ -12,17 +12,17 @@
 ## End-to-End Build & Install Checklist
 
 ```bash
-# 1. Verify Python ETL suite (21 tests)
+# 1. Verify Python ETL suite (33 tests)
 python -m pytest etl -q
 
-# 2. Run Android JVM tests (37 active, 1 gated cloud skipped) & compile arm64 APK
+# 2. Run Android JVM tests (154 active, 1 gated cloud skipped; 155 @Test annotations total) & compile arm64 APK
 cd android
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 
 # 3. Install on Moto G
 adb -s ZT4222BMWN install -r app/build/outputs/apk/debug/app-debug.apk
 
-# 4. Sideload full 763 MB lexicon.db (if not already present)
+# 4. Sideload full 777 MB lexicon.db (if not already present)
 python ../etl/push_lexicon.py --serial ZT4222BMWN --db ../etl/lexicon.db
 ```
 
