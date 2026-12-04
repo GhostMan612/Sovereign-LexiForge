@@ -34,14 +34,6 @@ class LocalGgufLlmProvider(
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
-    fun detectedModels(): List<String> =
-        modelDir.takeIf { it.isDirectory }
-            ?.listFiles()
-            ?.filter { it.isFile && it.extension.equals("gguf", ignoreCase = true) }
-            ?.map { it.name }
-            ?.sorted()
-            ?: emptyList()
-
     fun modelInfo(): List<Pair<String, Long>> =
         modelDir.takeIf { it.isDirectory }
             ?.listFiles()
