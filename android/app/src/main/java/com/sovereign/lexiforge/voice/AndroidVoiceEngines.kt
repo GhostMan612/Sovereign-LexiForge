@@ -221,7 +221,14 @@ class AndroidVoiceInputEngine internal constructor(
 
 internal interface SpeechFocus {
     val isDucked: Boolean
+    /** Permanent loss: another app took focus for good. */
     var onLoss: () -> Unit
+    /** Transient loss (notification, voice assistant): pause, resume on gain. */
+    var onTransientLoss: () -> Unit
+    /** Focus regained after a transient loss or duck. */
+    var onGain: () -> Unit
+    /** Duck state changed; the argument is the new isDucked value. */
+    var onDuckChanged: (Boolean) -> Unit
     fun acquire(): Boolean
     fun release()
 }
@@ -230,12 +237,22 @@ private class AndroidSpeechFocus(context: Context) : SpeechFocus {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     @Volatile override var isDucked = false
     override var onLoss: () -> Unit = {}
+    override var onTransientLoss: () -> Unit = {}
+    override var onGain: () -> Unit = {}
+    override var onDuckChanged: (Boolean) -> Unit = {}
     private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> onLoss()
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> isDucked = true
-            AudioManager.AUDIOFOCUS_GAIN -> isDucked = false
+            AudioManager.AUDIOFOCUS_LOSS -> onLoss()
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> onTransientLoss()
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                isDucked = true
+                onDuckChanged(true)
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                isDucked = false
+                onDuckChanged(false)
+                onGain()
+            }
         }
     }
     private val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
@@ -291,8 +308,28 @@ class AndroidVoiceOutputEngine internal constructor(
     private var flowCompletion: CompletableDeferred<Unit>? = null
     private lateinit var tts: TextToSpeech
 
+    /**
+     * The utterance currently playing, with its payload, so a transient focus
+     * loss (m29) or a duck change (m31) can resume it from the current
+     * syllable/line instead of dropping it. Flow bars are not tracked here:
+     * their absolute-deadline pacing cannot be paused and resumed mid-bar,
+     * so a transient loss just stops the bar.
+     */
+    private sealed interface ActiveUtterance {
+        data class Normal(val text: String) : ActiveUtterance
+        data class SoundOut(val syllables: List<String>) : ActiveUtterance
+        data class Cadence(val lines: List<String>) : ActiveUtterance
+    }
+
+    private var activeUtterance: ActiveUtterance? = null
+    private var activeCadenceIndex = -1
+    private var pausedUtterance: ActiveUtterance? = null
+
     init {
         focus.onLoss = { engineScope.launch { stop() } }
+        focus.onTransientLoss = { engineScope.launch { pauseForTransientLoss() } }
+        focus.onGain = { engineScope.launch { resumeAfterGain() } }
+        focus.onDuckChanged = { engineScope.launch { reapplyVolumeForDuck() } }
         tts = ttsFactory { status ->
             if (status == TextToSpeech.SUCCESS && ::tts.isInitialized) {
                 val languageResult = tts.setLanguage(Locale.US)
@@ -313,6 +350,9 @@ class AndroidVoiceOutputEngine internal constructor(
                     if (id.startsWith("syl_")) {
                         _activeSyllableIndex.value = id.removePrefix("syl_").toIntOrNull() ?: -1
                         soundscape.playSyllableTick()
+                    }
+                    if (id.startsWith("cadence_")) {
+                        activeCadenceIndex = id.removePrefix("cadence_").toIntOrNull() ?: -1
                     }
                     if (id.startsWith("flow_")) {
                         _activeBeatIndex.value = id.removePrefix("flow_").toIntOrNull() ?: -1
@@ -366,6 +406,57 @@ class AndroidVoiceOutputEngine internal constructor(
 
     private fun speechParams(): Bundle = paramsFactory(if (focus.isDucked) 0.25f else 1.0f)
 
+    /**
+     * Transient focus loss (m29): remember what was playing and where, then
+     * stop playback without clearing the snapshot. The matching gain resumes
+     * it; any explicit stop() or new speak request discards the snapshot.
+     */
+    private fun pauseForTransientLoss() {
+        val current = activeUtterance ?: return
+        if (!_isSpeaking.value) return
+        val resumeFrom = when (current) {
+            is ActiveUtterance.Normal -> current
+            is ActiveUtterance.SoundOut ->
+                ActiveUtterance.SoundOut(current.syllables.drop(_activeSyllableIndex.value.coerceAtLeast(0)))
+            is ActiveUtterance.Cadence ->
+                ActiveUtterance.Cadence(current.lines.drop(activeCadenceIndex.coerceAtLeast(0)))
+        }
+        pausedUtterance = resumeFrom
+        stopPlayback()
+    }
+
+    private fun resumeAfterGain() {
+        val paused = pausedUtterance ?: return
+        pausedUtterance = null
+        when (paused) {
+            is ActiveUtterance.Normal -> speakNormal(paused.text)
+            is ActiveUtterance.SoundOut -> soundItOut(paused.syllables)
+            is ActiveUtterance.Cadence -> speakCadence(paused.lines.joinToString("\n"))
+        }
+    }
+
+    /**
+     * Duck change (m31): the volume in speechParams() is fixed at speak time,
+     * and TTS has no mid-utterance volume control, so re-speak the remainder
+     * from the current syllable/line at the new volume. A plain reply has no
+     * mid-utterance position (no onRangeStart), so it keeps playing at its
+     * original volume and the next utterance picks up the ducked volume.
+     */
+    private fun reapplyVolumeForDuck() {
+        if (!_isSpeaking.value) return
+        when (val current = activeUtterance) {
+            is ActiveUtterance.SoundOut -> {
+                val remaining = current.syllables.drop(_activeSyllableIndex.value.coerceAtLeast(0))
+                if (remaining.isNotEmpty()) soundItOut(remaining)
+            }
+            is ActiveUtterance.Cadence -> {
+                val remaining = current.lines.drop(activeCadenceIndex.coerceAtLeast(0))
+                if (remaining.isNotEmpty()) speakCadence(remaining.joinToString("\n"))
+            }
+            is ActiveUtterance.Normal, null -> Unit
+        }
+    }
+
     override fun speakNormal(text: String) = enqueue {
         if (text.isBlank()) return@enqueue
         if (!requestFocus()) {
@@ -373,6 +464,7 @@ class AndroidVoiceOutputEngine internal constructor(
             return@enqueue
         }
         _isSpeaking.value = true
+        activeUtterance = ActiveUtterance.Normal(text)
         tts.setSpeechRate(1.0f)
         if (tts.speak(text, TextToSpeech.QUEUE_FLUSH, speechParams(), id("normal")) == TextToSpeech.ERROR) finish()
     }
@@ -392,6 +484,7 @@ class AndroidVoiceOutputEngine internal constructor(
                 return@enqueue
             }
             _isSpeaking.value = true
+            activeUtterance = ActiveUtterance.SoundOut(syllables)
             tts.setSpeechRate(soundItOutRate)
             val params = speechParams()
             var started = false
@@ -418,6 +511,7 @@ class AndroidVoiceOutputEngine internal constructor(
             return@enqueue
         }
         _isSpeaking.value = true
+        activeUtterance = ActiveUtterance.Cadence(nonBlank)
         tts.setSpeechRate(0.92f)
         val params = speechParams()
         var started = false
@@ -483,6 +577,8 @@ class AndroidVoiceOutputEngine internal constructor(
 
     private fun finish() {
         flowCompletion = null
+        activeUtterance = null
+        activeCadenceIndex = -1
         _isSpeaking.value = false
         _activeSyllableIndex.value = -1
         _activeBeatIndex.value = -1
@@ -492,6 +588,14 @@ class AndroidVoiceOutputEngine internal constructor(
 
     @Synchronized
     override fun stop() {
+        // An explicit stop cancels any pending transient-loss resume.
+        pausedUtterance = null
+        stopPlayback()
+    }
+
+    /** Stops playback without discarding a paused utterance (transient loss). */
+    @Synchronized
+    private fun stopPlayback() {
         session++
         clearPending()
         flowJob?.cancel()
