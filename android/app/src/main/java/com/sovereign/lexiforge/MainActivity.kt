@@ -15,6 +15,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -44,7 +45,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
@@ -58,6 +61,7 @@ import com.sovereign.lexiforge.ui.mindmap.MindMapStudioScreen
 import com.sovereign.lexiforge.ui.mindmap.StudioViewModel
 import com.sovereign.lexiforge.ui.settings.SettingsSheet
 import com.sovereign.lexiforge.ui.splash.SplashOverlay
+import com.sovereign.lexiforge.ui.theme.AppBackgroundTheme
 import com.sovereign.lexiforge.ui.theme.LivingGold
 import com.sovereign.lexiforge.ui.theme.ObsidianBg
 import com.sovereign.lexiforge.ui.theme.SlantViolet
@@ -140,6 +144,9 @@ fun LexiForgeRoot(
     var voiceOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var showSplash by remember { mutableStateOf(true) }
+    // Asset Pack 13 background theme, persisted in AiSettings; the picker in
+    // SettingsSheet saves it and reports back here so the paint updates.
+    var backgroundTheme by remember { mutableStateOf(app.settings.loadBackgroundTheme()) }
     val voiceState by voiceVm.uiState.collectAsStateWithLifecycle()
     val dossierState by dossierVm.uiState.collectAsStateWithLifecycle()
     val speaking by app.voiceOutput.isSpeaking.collectAsStateWithLifecycle()
@@ -249,6 +256,16 @@ fun LexiForgeRoot(
         },
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+            // Selected background theme behind the tab content; PURE_OBSIDIAN
+            // paints nothing and the Scaffold's ObsidianBg shows through.
+            backgroundTheme.drawableRes?.let { res ->
+                Image(
+                    painter = painterResource(res),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             // Screen content starts below the reserved chrome strip.
             Box(modifier = Modifier.fillMaxSize().padding(top = 40.dp)) {
             when (activeTab) {
@@ -304,7 +321,11 @@ fun LexiForgeRoot(
             }
 
             if (settingsOpen) {
-                SettingsSheet(app = app, onDismiss = { settingsOpen = false })
+                SettingsSheet(
+                    app = app,
+                    onDismiss = { settingsOpen = false },
+                    onBackgroundThemeChanged = { backgroundTheme = it },
+                )
             }
 
             if (showSplash) {

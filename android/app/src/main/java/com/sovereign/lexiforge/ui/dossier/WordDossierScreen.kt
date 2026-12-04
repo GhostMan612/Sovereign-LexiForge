@@ -1,7 +1,9 @@
 package com.sovereign.lexiforge.ui.dossier
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -43,13 +45,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sovereign.lexiforge.R
 import com.sovereign.lexiforge.ui.theme.DoubletCoral
 import com.sovereign.lexiforge.ui.theme.HairlineBorder
 import com.sovereign.lexiforge.ui.theme.InkMuted
 import com.sovereign.lexiforge.ui.theme.InkPrimary
+import com.sovereign.lexiforge.ui.theme.LexiMonoFamily
 import com.sovereign.lexiforge.ui.theme.LivingGold
 import com.sovereign.lexiforge.ui.theme.ObsidianBg
 import com.sovereign.lexiforge.ui.theme.OntologyEmerald
@@ -91,12 +97,25 @@ fun WordDossierScreen(
     } ?: emptyList()
     val syllablesAreFallback = state.dossier?.syllableText.isNullOrBlank()
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 88.dp)),
-    ) {
+    // The initial load (Word of the Day on a cold launch, no dossier yet)
+    // paints the Asset Pack 13 loading/transition art behind the content.
+    // Later searches keep the previous dossier on screen, so they do not
+    // flash this state.
+    Box(Modifier.fillMaxSize()) {
+        if (state.isLoading && state.dossier == null) {
+            Image(
+                painter = painterResource(R.drawable.bg_loading_transition),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 88.dp)),
+        ) {
         OutlinedTextField(
             value = state.query,
             onValueChange = vm::onQueryChange,
@@ -164,6 +183,7 @@ fun WordDossierScreen(
                     Text(
                         "IPA: ${dossier.ipa ?: "—"}  •  Stress: ${dossier.stressPattern ?: "—"}  •  ${dossier.pos}",
                         color = InkMuted,
+                        fontFamily = LexiMonoFamily,
                         fontSize = 13.sp,
                     )
                     dossier.firstEra?.let { Text("First attested: $it", color = InkMuted, fontSize = 13.sp) }
@@ -319,6 +339,7 @@ fun WordDossierScreen(
             }
         }
     }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -341,6 +362,7 @@ private fun SyllablePills(syllables: List<String>, voiceOutput: VoiceOutputEngin
                 Text(
                     text = syllable,
                     color = if (lit) ObsidianBg else InkPrimary,
+                    fontFamily = LexiMonoFamily,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     fontWeight = FontWeight.SemiBold,
                 )

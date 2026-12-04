@@ -217,6 +217,14 @@ fun SplashOverlay(app: LexiForgeApp, onDone: () -> Unit, onOpenSettings: () -> U
         Modifier.fillMaxSize().background(ObsidianBg).alpha(alpha),
         contentAlignment = Alignment.Center,
     ) {
+        // Asset Pack 13 title art behind the splash content; the ObsidianBg
+        // above stays as the base colour underneath it.
+        Image(
+            painter = painterResource(R.drawable.bg_splash_title),
+            contentDescription = null,
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
         Column(
             modifier = Modifier.padding(horizontal = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,

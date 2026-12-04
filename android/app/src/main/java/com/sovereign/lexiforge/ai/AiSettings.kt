@@ -2,6 +2,7 @@ package com.sovereign.lexiforge.ai
 
 import android.content.Context
 import com.sovereign.lexiforge.studio.FlowPattern
+import com.sovereign.lexiforge.ui.theme.AppBackgroundTheme
 
 data class AiConfig(
     val engineMode: AiEngineMode = AiEngineMode.OFFLINE_FAST_PATH,
@@ -102,6 +103,16 @@ class AiSettings(context: Context, private val apiKeys: ApiKeyStore = KeystoreAp
         prefs.edit().putBoolean(KEY_AUTO_READ_AFTER_SEARCH, enabled).apply()
     }
 
+    /** App background theme (Asset Pack 13). Plain UI preference, not part of AiConfig. */
+    fun loadBackgroundTheme(): AppBackgroundTheme =
+        prefs.getString(KEY_BACKGROUND_THEME, null)
+            ?.let { runCatching { AppBackgroundTheme.valueOf(it) }.getOrNull() }
+            ?: AppBackgroundTheme.PURE_OBSIDIAN
+
+    fun saveBackgroundTheme(theme: AppBackgroundTheme) {
+        prefs.edit().putString(KEY_BACKGROUND_THEME, theme.name).apply()
+    }
+
     fun loadFlowPattern(): FlowPattern = FlowPattern.fromEncoded(prefs.getString("flow_pattern", null))
 
     /** Flow-only persistence never reads/writes cloud keys or reconfigures the AI provider. */
@@ -119,6 +130,7 @@ class AiSettings(context: Context, private val apiKeys: ApiKeyStore = KeystoreAp
         private const val KEY_SFX_ENABLED = "sfx_enabled"
         private const val KEY_AUTO_READ_AFTER_SEARCH = "auto_read_after_search"
         private const val KEY_SELECTED_GGUF = "selected_gguf_file"
+        private const val KEY_BACKGROUND_THEME = "background_theme"
         private const val DEFAULT_BASE_URL = "https://api.openai.com/v1"
         private const val DEFAULT_MODEL = "gpt-4o-mini"
         private const val DEFAULT_RATE = 0.58f
