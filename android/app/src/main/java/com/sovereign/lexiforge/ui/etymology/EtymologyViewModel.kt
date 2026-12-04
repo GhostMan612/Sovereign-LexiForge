@@ -12,11 +12,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -44,24 +41,32 @@ class EtymologyViewModel internal constructor(
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
     private var loadJob: Job? = null
     private var bloomJob: Job? = null
+    /** Word the Root Map is currently showing, set by every load() (M8). */
     private var activeWord: String? = null
 
-    /** Ancestor node id -> modern English words descended from it. */
-    val bloomedCousins: StateFlow<Map<Long, List<EtymologyNode>>> = uiState
-        .map { it.bloomedCousins }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
-
-    /** Only a new Dossier lemma replaces an explicit Root Map / voice selection. */
+    /**
+     * Follows the Dossier lemma whenever it differs from the word the Root Map
+     * is showing. NOTE: this deliberately does NOT dedup on the last synced
+     * lemma. The audit's literal fix direction ("set activeWord in load()")
+     * is only half the story: with load() recording the displayed word, a
+     * dedup on the last synced lemma would still swallow the re-select that
+     * follows a voice override whose intermediate lemma was never observed
+     * (failed/cancelled dossier load), and a dedup on activeWord alone breaks
+     * the old "explicit selection survives" test. The "unchanged dossier
+     * emissions never reload" protection now lives at the call site:
+     * MainActivity only calls this when the dossier lemma or the selected
+     * word changes, so a passive re-emission never reaches it.
+     */
     fun syncActiveWord(lemma: String?) {
         val word = lemma?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return
         if (word == activeWord) return
-        activeWord = word
-        if (!_uiState.value.seedWord.equals(word, ignoreCase = true)) load(word)
+        load(word)
     }
 
     fun load(seedWord: String) {
         val word = seedWord.trim().lowercase(Locale.ROOT)
         if (word.isEmpty()) return
+        activeWord = word
         loadJob?.cancel()
         bloomJob?.cancel()
         _uiState.update {

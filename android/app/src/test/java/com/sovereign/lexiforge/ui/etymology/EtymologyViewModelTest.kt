@@ -78,7 +78,13 @@ class EtymologyViewModelTest {
         assertEquals("cordial", roots.uiState.value.seedWord)
     }
 
-    @Test fun `explicit root selection survives unchanged dossier emissions then follows a new lemma`() = runTest(dispatcher) {
+    // M8: the old contract ("an explicit selection survives unchanged dossier
+    // emissions") pinned the stale behaviour — it is incompatible with the
+    // fix. An explicit load() records the displayed word, and a later sync of
+    // the dossier lemma must follow it; the "unchanged emissions never
+    // reload" protection now lives at the call site (MainActivity only calls
+    // syncActiveWord when the lemma or the selected word changes).
+    @Test fun `explicit root selection is replaced when the dossier lemma is re-asserted`() = runTest(dispatcher) {
         val vm = vm()
         vm.syncActiveWord("cordial")
         advanceUntilIdle()
@@ -87,7 +93,7 @@ class EtymologyViewModelTest {
         vm.syncActiveWord(" CORDIAL ")
         vm.syncActiveWord(null)
         advanceUntilIdle()
-        assertEquals("vigilant", vm.uiState.value.seedWord)
+        assertEquals("cordial", vm.uiState.value.seedWord)
         vm.syncActiveWord("fragile")
         advanceUntilIdle()
         assertEquals("fragile", vm.uiState.value.seedWord)
@@ -121,6 +127,25 @@ class EtymologyViewModelTest {
         assertNull(vm.uiState.value.selectedNode)
         assertTrue(vm.uiState.value.bloomedCousins.isEmpty())
         assertFalse(vm.uiState.value.isLoading)
+    }
+
+    @Test fun `re-selecting the previous dossier word after a voice root override reloads it`() = runTest(dispatcher) {
+        val vm = vm()
+        vm.syncActiveWord("melancholy")
+        advanceUntilIdle()
+        assertEquals("melancholy", vm.uiState.value.seedWord)
+        // Voice open_word ROOT_MAP to a word whose dossier lookup fails: the
+        // Dossier lemma never leaves melancholy (it goes null, not
+        // petrichor), while the explicit load() diverges the Root Map.
+        vm.syncActiveWord(null)
+        vm.load("petrichor")
+        advanceUntilIdle()
+        assertEquals("petrichor", vm.uiState.value.seedWord)
+        // Re-selecting melancholy in the Dossier must reload it (M8) instead
+        // of early-returning on the pre-override lemma.
+        vm.syncActiveWord("melancholy")
+        advanceUntilIdle()
+        assertEquals("melancholy", vm.uiState.value.seedWord)
     }
 
     @Test fun `unknown explicit word reports its own error not previous lineage`() = runTest(dispatcher) {
