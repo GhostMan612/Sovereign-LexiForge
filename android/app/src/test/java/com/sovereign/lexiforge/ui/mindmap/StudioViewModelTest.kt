@@ -387,4 +387,40 @@ class StudioViewModelTest {
         verify { input.stopListening() }
         verify { output.stop() }
     }
+
+    @Test fun `empty map seeds with the active dossier word`() = runTest(dispatcher) {
+        nodes.value = emptyList()
+        val vm = vm()
+        advanceUntilIdle()
+        vm.syncActiveWord("melancholy")
+        advanceUntilIdle()
+        coVerify(exactly = 1) { dao.pinWord(1, "melancholy", "rhyme") }
+    }
+
+    @Test fun `non-empty map never reseeds from the dossier`() = runTest(dispatcher) {
+        val vm = vm()
+        advanceUntilIdle()
+        vm.syncActiveWord("melancholy")
+        advanceUntilIdle()
+        coVerify(exactly = 0) { dao.pinWord(any(), any(), any()) }
+    }
+
+    @Test fun `seed waits for the first nodes emission when the lemma arrives early`() = runTest(dispatcher) {
+        nodes.value = emptyList()
+        val vm = vm()
+        vm.syncActiveWord("melancholy")
+        vm.syncActiveWord("melancholy")
+        advanceUntilIdle()
+        coVerify(exactly = 1) { dao.pinWord(1, "melancholy", "rhyme") }
+    }
+
+    @Test fun `a new lemma seeds again after every node is deleted`() = runTest(dispatcher) {
+        val vm = vm()
+        advanceUntilIdle()
+        nodes.value = emptyList()
+        advanceUntilIdle()
+        vm.syncActiveWord("melancholy")
+        advanceUntilIdle()
+        coVerify(exactly = 1) { dao.pinWord(1, "melancholy", "rhyme") }
+    }
 }

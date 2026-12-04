@@ -72,6 +72,13 @@ class StudioViewModel internal constructor(
     private var analysisJob: Job? = null
     private val bpmSaveMutex = Mutex()
     private var bpmEdited = false
+    /** Last dossier lemma offered for seeding; only pins while the map is empty. */
+    private var pendingSeedWord: String? = null
+    /** Word already pinned as the seed for the current empty-map episode. */
+    private var seededWord: String? = null
+    /** True once the map has ever held nodes; the nodes-collector drain below
+     *  only fires before that, so deleting every node never auto-re-seeds. */
+    private var hasLoadedNodes = false
 
     init {
         viewModelScope.launch {
@@ -90,6 +97,14 @@ class StudioViewModel internal constructor(
                         nodes = nodes, isLoading = false,
                         expandedNodeId = it.expandedNodeId?.takeIf { id -> nodes.any { node -> node.id == id } },
                     )
+                }
+                if (nodes.isNotEmpty()) {
+                    hasLoadedNodes = true
+                    seededWord = null
+                } else if (!hasLoadedNodes) {
+                    // First emission landed on an empty map: a dossier lemma
+                    // that arrived before the nodes were observed can seed now.
+                    maybeSeedEmptyMap()
                 }
             }
         }
@@ -111,6 +126,36 @@ class StudioViewModel internal constructor(
     }
 
     fun onDraftWordChange(text: String) = _uiState.update { it.copy(draftWord = text) }
+
+    /**
+     * Seed-sync (m16): pin the active dossier word as the map seed when the
+     * map is empty. A non-empty map is the user's own work and is never
+     * overwritten; a later lemma re-seeds only if the map is empty again.
+     * pinWord already creates a "seed" node when none exists (StudioDao
+     * forces nodeType "seed" on the first pin), so no DAO change is needed.
+     * Called from MainActivity alongside the Root Map sync.
+     */
+    fun syncActiveWord(lemma: String?) {
+        val word = lemma?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return
+        pendingSeedWord = word
+        maybeSeedEmptyMap()
+    }
+
+    private fun maybeSeedEmptyMap() {
+        val word = pendingSeedWord ?: return
+        val state = _uiState.value
+        if (state.nodes.isNotEmpty()) {
+            // Map already has content: drop the pending seed; the user's map wins.
+            pendingSeedWord = null
+            return
+        }
+        // Nodes not observed yet; the collector drains this once the first
+        // emission lands.
+        if (state.isLoading) return
+        if (word == seededWord) return
+        seededWord = word
+        pinWord(word)
+    }
 
     fun addNode() {
         val word = _uiState.value.draftWord.trim()
