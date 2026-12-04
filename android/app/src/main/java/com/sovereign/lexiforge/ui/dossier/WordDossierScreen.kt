@@ -73,7 +73,6 @@ fun WordDossierScreen(
     soundscape: SoundscapeManager,
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
-    val activeSyl by voiceOutput.activeSyllableIndex.collectAsStateWithLifecycle()
     val isSpeaking by voiceOutput.isSpeaking.collectAsStateWithLifecycle()
     var activeReadSection by remember(state.dossier?.lemma) { mutableStateOf<String?>(null) }
 
@@ -153,27 +152,9 @@ fun WordDossierScreen(
                     Spacer(Modifier.height(8.dp))
 
                     // Pills come from hyphenation in lexicon.db; the highlight follows TTS playback.
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        syllables.forEachIndexed { index, syllable ->
-                            val lit = index == activeSyl
-                            Surface(
-                                color = if (lit) LivingGold else ObsidianBg,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, if (lit) LivingGold else HairlineBorder),
-                            ) {
-                                Text(
-                                    text = syllable,
-                                    color = if (lit) ObsidianBg else InkPrimary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                        }
-                    }
+                    // The syllable index is collected inside SyllablePills so only
+                    // the pill row recomposes per syllable, not the whole dossier.
+                    SyllablePills(syllables = syllables, voiceOutput = voiceOutput)
 
                     Spacer(Modifier.height(10.dp))
                     Text(
@@ -331,6 +312,34 @@ fun WordDossierScreen(
                 }
                 Spacer(Modifier.height(8.dp))
                 WordChips(state.ontology.map { it.lemma }, OntologyEmerald, vm::selectWord)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SyllablePills(syllables: List<String>, voiceOutput: VoiceOutputEngine) {
+    // Scoped collector: only this row recomposes as Sound It Out advances.
+    val activeSyl by voiceOutput.activeSyllableIndex.collectAsStateWithLifecycle()
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        syllables.forEachIndexed { index, syllable ->
+            val lit = index == activeSyl
+            Surface(
+                color = if (lit) LivingGold else ObsidianBg,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, if (lit) LivingGold else HairlineBorder),
+            ) {
+                Text(
+                    text = syllable,
+                    color = if (lit) ObsidianBg else InkPrimary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }
