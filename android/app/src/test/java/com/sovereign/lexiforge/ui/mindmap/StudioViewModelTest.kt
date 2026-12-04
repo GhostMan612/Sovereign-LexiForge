@@ -295,8 +295,8 @@ class StudioViewModelTest {
         advanceUntilIdle()
         val analysis = vm.uiState.value.flowAnalysis
         assertNotNull(analysis)
-        assertEquals(2, analysis.totalSyllables)
-        assertEquals(listOf("three four", "", "", ""), analysis.slots.map { it.textChunk })
+        assertEquals(2, analysis?.totalSyllables)
+        assertEquals(listOf("three four", "", "", ""), analysis?.slots?.map { it.textChunk })
         // Lexicon mock returns no counts, so every word falls back to the estimator.
         assertEquals(4, vm.uiState.value.syllableCount)
         assertEquals(4, vm.uiState.value.estimatedWords)
