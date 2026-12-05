@@ -3,6 +3,7 @@ package com.sovereign.lexiforge.data.lexicon
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.util.Log
+import com.sovereign.lexiforge.util.PerfTrace
 import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
@@ -406,9 +407,17 @@ class LexiconRepository internal constructor(
      * An already-installed file is not re-validated here: it passed the same gate at
      * install time ([replaceDatabase]), and re-checking it on every open would
      * re-run `quick_check` over the whole asset per process start.
+     *
+     * PF-1 (PF-M1): timed as one `LexiForge.lexicon.open` slice — the
+     * first-run asset copy + validation is the expensive case, and this is
+     * where it shows up in Perfetto.
      */
     @Synchronized
-    private fun ensureOpen(): SQLiteDatabase? {
+    private fun ensureOpen(): SQLiteDatabase? =
+        PerfTrace.section("LexiForge.lexicon.open") { ensureOpenLocked() }
+
+    @Synchronized
+    private fun ensureOpenLocked(): SQLiteDatabase? {
         if (db?.isOpen == true) return db
         val dbFile = File(context.filesDir, "lexicon.db")
         val backupFile = File(context.filesDir, "lexicon.db.bak")

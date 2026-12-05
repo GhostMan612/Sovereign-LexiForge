@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.sovereign.lexiforge.util.PerfTrace
 import org.json.JSONObject
 import java.io.File
 
@@ -86,12 +87,19 @@ class LocalGgufLlmProvider(
             onBusyChange(true)
             try {
                 val modelPath = File(modelDir, selected).absolutePath
-                val prepared = buildBudgetedPrompt(
-                    prompt, toolContextJson, tools, personaStore?.soulPromptSlice().orEmpty(), nCtx,
-                ) { prefix, suffix ->
-                    val count = nativeTokenCount(modelPath, prefix, suffix, nCtx, nThreads)
-                    if (count < 0) throw OnDeviceAiException("The on-device model could not prepare this request. Check the installed model in Settings.")
-                    count
+                // PF-1 (PF-M1): prompt budgeting (includes the native token
+                // count, which touches the model) and the native generate
+                // call, which loads the GGUF on the first turn and generates
+                // on every turn. Separate slices so a slow first turn (load)
+                // reads apart from slow later turns (decode).
+                val prepared = PerfTrace.section("LexiForge.gguf.prepare") {
+                    buildBudgetedPrompt(
+                        prompt, toolContextJson, tools, personaStore?.soulPromptSlice().orEmpty(), nCtx,
+                    ) { prefix, suffix ->
+                        val count = nativeTokenCount(modelPath, prefix, suffix, nCtx, nThreads)
+                        if (count < 0) throw OnDeviceAiException("The on-device model could not prepare this request. Check the installed model in Settings.")
+                        count
+                    }
                 }
                 onDebugLog?.invoke("prompt_budget input_tokens=${prepared.inputTokens} reserved_output=$DEFAULT_MAX_TOKENS n_ctx=$nCtx shortened=${prepared.shortened}")
                 // M4: bail before the blocking native call if the turn was
@@ -100,14 +108,16 @@ class LocalGgufLlmProvider(
                 // (Spec 6, wave 2) — so the check after it stops a stale
                 // result being parsed and spoken.
                 ensureActive()
-                val raw = nativeGenerateWithPrefix(
-                    modelPath,
-                    prepared.systemPrefix,
-                    prepared.turnSuffix,
-                    nCtx,
-                    nThreads,
-                    DEFAULT_MAX_TOKENS,
-                )
+                val raw = PerfTrace.section("LexiForge.gguf.generate") {
+                    nativeGenerateWithPrefix(
+                        modelPath,
+                        prepared.systemPrefix,
+                        prepared.turnSuffix,
+                        nCtx,
+                        nThreads,
+                        DEFAULT_MAX_TOKENS,
+                    )
+                }
                 ensureActive()
                 onDebugLog?.invoke("model=$selected raw=${raw.take(500)}")
                 val parsed = parseGenerated(raw)
