@@ -1,6 +1,8 @@
+# Pinned 2026-12-05 (SW-l14) — see requirements.txt for the method.
+# pytest==9.2.0 matches the version installed in the prescribed pytest venv.
 -r requirements.txt
-pytest>=8.0
-Pillow>=10.0
-numpy>=1.24
-soundfile>=0.12
-imageio-ffmpeg>=0.5
+pytest==9.2.0
+Pillow==13.0.0
+numpy==2.5.5
+soundfile==0.14.0
+imageio-ffmpeg==0.8.2

@@ -1,3 +1,12 @@
-wn>=0.9.5
-wordfreq>=3.1.1
-pyphen>=0.14.0
+# Pinned 2026-12-05 (SW-l14): exact versions, so a rebuild cannot silently
+# change Zipf values (wordfreq) — hence freq_rank, hence the slim cut — or
+# any other ETL behaviour between rebuilds.
+# Method: fresh venv, `pip install -r requirements.txt
+# -r requirements-dev.txt` from PyPI, then `pip freeze`; no versions were
+# guessed. The prescribed pytest venv (~/workspace/.venv-lexiforge-pytest)
+# has none of these installed, so nothing there was pinned from; pytest
+# itself is pinned in requirements-dev.txt to 9.2.0, matching that venv.
+# To re-pin: repeat the fresh-venv install + freeze, and run the ETL suite.
+wn==1.1.1
+wordfreq==3.1.1
+pyphen==0.19.0
