@@ -8,6 +8,7 @@ import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.lexicon.OntologyNeighbor
 import com.sovereign.lexiforge.data.lexicon.RhymeMatch
 import com.sovereign.lexiforge.data.lexicon.WordDossier
+import com.sovereign.lexiforge.util.PerfTrace
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -167,7 +168,14 @@ class DossierViewModel internal constructor(
         isWordOfTheDay: Boolean,
         triggerAutoRead: Boolean,
     ) {
-        val dossier = withContext(ioDispatcher) { runCatching { lexicon.lookupDossier(word) }.getOrNull() }
+        // PF-1 (PF-M1): the dossier render path is three IO-bound repo calls
+        // (lookup, rhymes, ontology) plus the reverse-search fallback; each
+        // gets its own slice so Perfetto shows which leg a slow render is in.
+        val dossier = withContext(ioDispatcher) {
+            PerfTrace.sectionSuspend("LexiForge.dossier.lookup") {
+                runCatching { lexicon.lookupDossier(word) }.getOrNull()
+            }
+        }
         kotlin.coroutines.coroutineContext.ensureActive()
         if (dossier == null) {
             // No exact lemma match. The search box advertises reverse-describe,
@@ -180,8 +188,10 @@ class DossierViewModel internal constructor(
                 emptyList()
             } else {
                 withContext(ioDispatcher) {
-                    runCatching { lexicon.reverseSearch(word, limit = REVERSE_MATCH_LIMIT) }
-                        .getOrDefault(emptyList())
+                    PerfTrace.sectionSuspend("LexiForge.dossier.reverseSearch") {
+                        runCatching { lexicon.reverseSearch(word, limit = REVERSE_MATCH_LIMIT) }
+                            .getOrDefault(emptyList())
+                    }
                 }
             }
             kotlin.coroutines.coroutineContext.ensureActive()
@@ -204,11 +214,15 @@ class DossierViewModel internal constructor(
         }
         val relation = _uiState.value.relation
         val rhymes = withContext(ioDispatcher) {
-            runCatching { lexicon.findRhymes(dossier.lemma, syllables = dossier.syllableCount, limit = 24) }
-                .getOrDefault(emptyList())
+            PerfTrace.sectionSuspend("LexiForge.dossier.rhymes") {
+                runCatching { lexicon.findRhymes(dossier.lemma, syllables = dossier.syllableCount, limit = 24) }
+                    .getOrDefault(emptyList())
+            }
         }
         val ontology = withContext(ioDispatcher) {
-            runCatching { lexicon.getOntology(dossier.id, relation) }.getOrDefault(emptyList())
+            PerfTrace.sectionSuspend("LexiForge.dossier.ontology") {
+                runCatching { lexicon.getOntology(dossier.id, relation) }.getOrDefault(emptyList())
+            }
         }
         kotlin.coroutines.coroutineContext.ensureActive()
         _uiState.update {

@@ -1,0 +1,52 @@
+# PF-1 (PF-M2): Perfetto text config for LexiForge.
+#
+# Captures the app's own `LexiForge.*` trace sections (PF-M1) plus the
+# scheduler / graphics / window-manager categories that put them in
+# context, for 15 s. The `atrace_apps` line scopes userspace tracing to
+# com.sovereign.lexiforge; the ftrace categories cover frame scheduling
+# around it.
+#
+# Capture (from the repo root; device serial is the Moto G, ZT4222BMWN):
+#   adb -s ZT4222BMWN push android/perfetto-lexiforge.pbtxt /data/local/tmp/perfetto-lexiforge.pbtxt
+#   adb -s ZT4222BMWN shell perfetto -c /data/local/tmp/perfetto-lexiforge.pbtxt -o /data/misc/perfetto-traces/lexiforge-trace.perfetto-trace
+#   adb -s ZT4222BMWN pull /data/misc/perfetto-traces/lexiforge-trace.perfetto-trace /tmp/lexiforge-trace.perfetto-trace
+# Open /tmp/lexiforge-trace.perfetto-trace at https://ui.perfetto.dev and
+# search for the `LexiForge.*` slices. A release APK is only attachable
+# because the manifest declares <profileable android:shell="true"/>.
+#
+# See docs/05_DEVICE_QA_AND_RUNBOOK.md ("Frame & Trace Profiling") for the
+# full runbook, including the gfxinfo one-liner.
+
+buffers: {
+  size_kb: 63488
+  fill_policy: DISCARD
+}
+
+data_sources: {
+  config {
+    name: "linux.ftrace"
+    ftrace_config {
+      atrace_categories: "sched"
+      atrace_categories: "gfx"
+      atrace_categories: "view"
+      atrace_categories: "am"
+      atrace_categories: "wm"
+      atrace_categories: "binder_driver"
+      atrace_categories: "freq"
+      atrace_apps: "com.sovereign.lexiforge"
+    }
+  }
+}
+
+data_sources: {
+  config {
+    name: "linux.process_stats"
+    target_buffer: 0
+    process_stats_config {
+      scan_all_processes_on_start: true
+    }
+  }
+}
+
+duration_ms: 15000
+write_into_file: true

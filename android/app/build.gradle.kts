@@ -64,6 +64,9 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     // M22: Android 12+ SplashScreen API (installSplashScreen in MainActivity).
     implementation("androidx.core:core-splashscreen:1.0.1")
+    // PF-1 (PF-M1): androidx.tracing for the LexiForge.* trace sections on
+    // the five hot paths (startup, GGUF, lexicon open, dossier, Mind Map).
+    implementation("androidx.tracing:tracing-ktx:1.3.0")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
