@@ -301,4 +301,30 @@ class DossierViewModelTest {
         assertFalse(error.contains("was not found"))
         assertNull(vm.uiState.value.dossier)
     }
+
+    @Test fun `quarantine notice surfaces in UiState and dismiss clears it`() = runTest(testDispatcher) {
+        // SW-J1/SW-k1: after ensureOpen quarantines the installed lexicon,
+        // the dossier banner must carry the notice (not just the generic
+        // starter-seed line), and dismissing it clears both state and repo.
+        val repo = mockk<LexiconRepository>()
+        every { repo.wordOfTheDay(any()) } returns null
+        every { repo.starterSeedWordCount() } returns 10L
+        every { repo.peekQuarantineNotice() } returns LexiconRepository.QuarantineEvent(
+            quarantinedBytes = 138L * 1_048_576L,
+            reason = "could not be opened after a retry",
+        )
+        every { repo.clearQuarantineNotice() } returns Unit
+        val app = mockk<Application>(relaxed = true)
+        val vm = DossierViewModel(app, repo, testDispatcher, epochDayProvider = { 20_001L })
+        advanceUntilIdle()
+        assertEquals(10, vm.uiState.value.starterSeedWords)
+        val notice = vm.uiState.value.quarantineNotice.orEmpty()
+        assertTrue(notice.contains("could not be opened"))
+        assertTrue(notice.contains("set aside"))
+        assertTrue(notice.contains("starter lexicon was restored"))
+
+        vm.dismissQuarantineNotice()
+        assertNull(vm.uiState.value.quarantineNotice)
+        verify(exactly = 1) { repo.clearQuarantineNotice() }
+    }
 }
