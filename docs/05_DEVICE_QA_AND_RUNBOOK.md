@@ -68,3 +68,60 @@ Wait for the reply and `generated … tok/s` in `LexiForgeLlama`. Then launch th
 Verify both launches retain the same PID. `--activity-clear-top` recreates the standard Activity so the debug extra is consumed again, but retains the Application/native engine. Expect `cache_hit=0` then `cache_hit=1`, with `decoded_tokens` falling from prefix + suffix to suffix only. Compare `total_ms` (which includes cold prefix work), not only `suffix_ms`; model load is logged separately. Confirm both full transcripts/replies in the UI and check logcat for native/JNI crashes. This caches the static instructions, **not** conversation history.
 
 Recorded results: [Moto G cold/warm prefix benchmark](benchmarks/moto_gguf_prefix.md).
+
+## Frame & Trace Profiling — gfxinfo + Perfetto (PF-1, PF-m5)
+
+PF-1 added `LexiForge.*` trace sections on the five hot paths (startup,
+GGUF load/generate, lexicon open, dossier render, Mind Map gestures) and
+`<profileable android:shell="true"/>` in the manifest, so Perfetto can
+attach to a **release** APK. Debug builds are profileable by default.
+The checked-in Perfetto config is `android/perfetto-lexiforge.pbtxt`.
+
+### Quick frame check (gfxinfo)
+
+```bash
+# Reset frame stats, exercise the UI (open a dossier, pan/zoom the Mind Map),
+# then dump the frame histogram.
+adb -s ZT4222BMWN shell dumpsys gfxinfo com.sovereign.lexiforge reset
+adb -s ZT4222BMWN shell dumpsys gfxinfo com.sovereign.lexiforge framestats
+```
+
+`framestats` reports per-frame draw times; look at the 90th/99th-percentile
+buckets and the jank count (frames over the 16.7 ms budget). This is the
+cheap first pass — it says *whether* frames are slow, not *why*.
+
+### Perfetto trace (why frames are slow)
+
+```bash
+# 1. Push the checked-in config to the device.
+adb -s ZT4222BMWN push android/perfetto-lexiforge.pbtxt /data/local/tmp/perfetto-lexiforge.pbtxt
+
+# 2. Capture 15 s while exercising the path under test
+#    (cold start, GGUF turn, dossier open, Mind Map pan/zoom).
+adb -s ZT4222BMWN shell perfetto -c /data/local/tmp/perfetto-lexiforge.pbtxt -o /data/misc/perfetto-traces/lexiforge-trace.perfetto-trace
+
+# 3. Pull it back and open at https://ui.perfetto.dev
+adb -s ZT4222BMWN pull /data/misc/perfetto-traces/lexiforge-trace.perfetto-trace /tmp/lexiforge-trace.perfetto-trace
+```
+
+In the Perfetto UI, search for the `LexiForge.*` slices on the app's main
+and IO threads:
+
+| Slice | Hot path | What it measures |
+| :--- | :--- | :--- |
+| `LexiForge.startup.onCreate` | Startup | Whole `Application.onCreate` (budget: <100 ms, debug-logged as `LexiForgeStartup` on overrun) |
+| `LexiForge.gguf.prepare` | GGUF load | Prompt budgeting + native token count (touches the model) |
+| `LexiForge.gguf.generate` | GGUF load | Native generate call — model load on the first turn, decode after |
+| `LexiForge.lexicon.open` | Lexicon open | First-run asset copy + validation, or a plain open |
+| `LexiForge.dossier.lookup` / `.rhymes` / `.ontology` / `.reverseSearch` | Dossier render | Which leg of a dossier load is slow |
+| `LexiForge.mindmap.gesture` / `.nodeDrag` | Mind Map gesture path | Per-event cost of pan/zoom and node drags (G1-1's per-frame `drawWithCache` invalidation is measured here; fixed in Q1) |
+
+Slices are no-ops when tracing is not active, so they cost nothing on an
+untraced run. A release APK only shows up in Perfetto because of the
+`<profileable>` flag — if the app process is missing from the trace, check
+the built release APK actually carries it:
+
+```bash
+# From the android/ directory, against the release APK:
+aapt2 dump xmltree app/build/outputs/apk/release/app-release.apk AndroidManifest.xml | grep -i profileable
+```
