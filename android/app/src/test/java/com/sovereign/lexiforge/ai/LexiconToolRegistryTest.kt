@@ -3,6 +3,7 @@ package com.sovereign.lexiforge.ai
 import com.sovereign.lexiforge.data.lexicon.EtymologyNode
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.lexicon.MorphemePart
+import com.sovereign.lexiforge.data.lexicon.OntologyNeighbor
 import com.sovereign.lexiforge.data.lexicon.WordDossier
 import com.sovereign.lexiforge.data.lexicon.WordSense
 import com.sovereign.lexiforge.data.studio.StudioDao
@@ -124,6 +125,69 @@ class LexiconToolRegistryTest {
         assertEquals("memory_saved", tools.execute(call))
         assertEquals("memory_already_saved", tools.execute(call))
         assertEquals("- I favor dark Greek roots\n", store.readFile(PersonaFile.MEMORY))
+    }
+
+    @Test
+    fun `get_ontology accepts DERIVED, the real relation the schema used to omit`() = runTest {
+        every { lexicon.lookupDossier("melancholy") } returns melancholy()
+        every { lexicon.getOntology(1, "DERIVED") } returns listOf(
+            OntologyNeighbor(30, "melancholic", "DERIVED"),
+        )
+        assertEquals(
+            "melancholic",
+            registry.execute(ToolCall("get_ontology", mapOf("word" to "melancholy", "relation" to "DERIVED"))),
+        )
+    }
+
+    @Test
+    fun `get_ontology fails loudly on an unknown relation and never queries the lexicon`() = runTest {
+        val result = registry.execute(
+            ToolCall("get_ontology", mapOf("word" to "melancholy", "relation" to "RELATED")),
+        )
+        assertEquals(
+            "ontology_error:unknown_relation:RELATED (valid: SYN, ANT, HYPER, HYPO, DERIVED, MERO)",
+            result,
+        )
+        verify(exactly = 0) { lexicon.getOntology(any(), any()) }
+    }
+
+    @Test
+    fun `get_ontology fails loudly when the relation is missing instead of silently defaulting to SYN`() = runTest {
+        assertEquals(
+            "ontology_error:missing_relation (valid: SYN, ANT, HYPER, HYPO, DERIVED, MERO)",
+            registry.execute(ToolCall("get_ontology", mapOf("word" to "melancholy"))),
+        )
+        verify(exactly = 0) { lexicon.getOntology(any(), any()) }
+    }
+
+    @Test
+    fun `get_ontology normalises a lowercase relation instead of erroring`() = runTest {
+        every { lexicon.lookupDossier("melancholy") } returns melancholy()
+        every { lexicon.getOntology(1, "SYN") } returns listOf(
+            OntologyNeighbor(31, "gloomy", "SYN"),
+        )
+        assertEquals(
+            "gloomy",
+            registry.execute(ToolCall("get_ontology", mapOf("word" to "melancholy", "relation" to "syn"))),
+        )
+    }
+
+    @Test
+    fun `open_word honours every target synonym in its enum`() = runTest {
+        val seen = mutableListOf<NavigationTarget>()
+        val navigating = LexiconToolRegistry(lexicon, studioDao, voice, onOpenWord = { _, target -> seen += target })
+        for (target in listOf("root_map", "root", "roots", "etymology")) {
+            navigating.execute(ToolCall("open_word", mapOf("word" to "melancholy", "target" to target)))
+        }
+        navigating.execute(ToolCall("open_word", mapOf("word" to "melancholy", "target" to "dossier")))
+        assertEquals(
+            listOf(
+                NavigationTarget.ROOT_MAP, NavigationTarget.ROOT_MAP,
+                NavigationTarget.ROOT_MAP, NavigationTarget.ROOT_MAP,
+                NavigationTarget.DOSSIER,
+            ),
+            seen,
+        )
     }
 
     @Test

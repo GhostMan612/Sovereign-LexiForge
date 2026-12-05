@@ -26,28 +26,28 @@ class LexiconToolRegistry(
 ) {
     /** Tool definitions advertised to the LLM in OpenAI function-calling format. */
     fun toolSpecs(): List<ToolSpec> = listOf(
-        ToolSpec("lookup_word", "Look up a word's senses, IPA, syllables, morphemes, doublets and etymology summary.",
-            """{"type":"object","properties":{"lemma":{"type":"string","description":"word to define"}},"required":["lemma"]}"""),
-        ToolSpec("find_rhymes", "Find perfect, tail or slant rhymes, optionally filtered by syllable count.",
-            """{"type":"object","properties":{"word":{"type":"string"},"syllables":{"type":"integer"}},"required":["word"]}"""),
-        ToolSpec("get_ontology", "Get SYN, ANT, HYPER, HYPO or MERO neighbors of a word.",
-            """{"type":"object","properties":{"word":{"type":"string"},"relation":{"type":"string"}},"required":["word"]}"""),
+        ToolSpec("lookup_word", "Look up a word's senses, IPA, syllables, morphemes, doublets and etymology summary. Use for 'what does X mean' questions.",
+            """{"type":"object","properties":{"lemma":{"type":"string","minLength":1,"description":"A single dictionary word to look up, e.g. melancholy. One word only: no spaces, phrases or punctuation."}},"required":["lemma"]}"""),
+        ToolSpec("find_rhymes", "Find rhymes for a word, optionally filtered by syllable count. Returns up to 20 plain lemmas, most similar first.",
+            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"description":"A single dictionary word to find rhymes for, e.g. melancholy. One word only: no spaces, phrases or punctuation."},"syllables":{"type":"integer","minimum":1,"description":"Exact syllable count the rhymes must have, 1 or more, e.g. 2 for two-syllable rhymes. Omit to accept rhymes of any syllable count."}},"required":["word"]}"""),
+        ToolSpec("get_ontology", "Get words related to a word by one ontology relation. SYN are synonyms, ANT antonyms, HYPER broader terms, HYPO narrower terms, DERIVED words derived from it, MERO parts of it.",
+            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"description":"A single dictionary word whose neighbours to fetch, e.g. melancholy. One word only: no spaces, phrases or punctuation."},"relation":{"type":"string","enum":["SYN","ANT","HYPER","HYPO","DERIVED","MERO"],"description":"The relation to follow. Required. SYN: synonyms. ANT: antonyms. HYPER: broader terms. HYPO: narrower terms. DERIVED: words derived from the word. MERO: parts of the word. Any other value is an error."}},"required":["word","relation"]}"""),
         ToolSpec("trace_etymology", "Trace the recursive ancestor lineage of a word back to PIE, with its etymology summary.",
-            """{"type":"object","properties":{"word":{"type":"string"}},"required":["word"]}"""),
+            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"description":"A single dictionary word whose ancestor chain to trace, e.g. melancholy. One word only: no spaces, phrases or punctuation."}},"required":["word"]}"""),
         ToolSpec("get_etymology", "Get a word's etymology summary, ancestor chain, morphemes and doublets in one result.",
-            """{"type":"object","properties":{"word":{"type":"string"}},"required":["word"]}"""),
+            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"description":"A single dictionary word whose etymology to fetch, e.g. melancholy. One word only: no spaces, phrases or punctuation."}},"required":["word"]}"""),
         ToolSpec("find_root_cousins", "Find modern English words that share a word's deepest ancestor root.",
-            """{"type":"object","properties":{"word":{"type":"string"}},"required":["word"]}"""),
-        ToolSpec("reverse_search", "Reverse-dictionary search across definitions using FTS5.",
-            """{"type":"object","properties":{"keywords":{"type":"string"}},"required":["keywords"]}"""),
+            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"description":"A single dictionary word whose root cousins to find, e.g. melancholy. One word only: no spaces, phrases or punctuation."}},"required":["word"]}"""),
+        ToolSpec("reverse_search", "Reverse-dictionary search across definitions using FTS5. Returns up to 15 matching lemmas.",
+            """{"type":"object","properties":{"keywords":{"type":"string","minLength":1,"description":"Free-text description of the meaning sought, e.g. smell of rain for petrichor. Use plain words from the definition, not a lemma; every word must appear in a definition."}},"required":["keywords"]}"""),
         ToolSpec("pin_to_mindmap", "Pin a word onto the active mind map and link it to the seed node.",
-            """{"type":"object","properties":{"word":{"type":"string"},"branch_type":{"type":"string"}},"required":["word"]}"""),
+            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"description":"A single dictionary word to pin, e.g. melancholy. One word only: no spaces, phrases or punctuation."},"branch_type":{"type":"string","enum":["rhyme","rhymes","synonyms","root cousins"],"description":"Label stored as the new node's branch type. Default rhyme when omitted. The Mind Map Quick Spawn actions use rhymes, synonyms and root cousins."}},"required":["word"]}"""),
         ToolSpec("speak_word", "Pronounce a word normally or syllable-by-syllable via TTS.",
-            """{"type":"object","properties":{"word":{"type":"string"},"mode":{"type":"string"}},"required":["word"]}"""),
+            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"description":"A single dictionary word to pronounce, e.g. melancholy. One word only: no spaces, phrases or punctuation."},"mode":{"type":"string","enum":["normal","sound_it_out"],"description":"normal speaks the whole word; sound_it_out speaks it syllable by syllable. Default normal when omitted."}},"required":["word"]}"""),
         ToolSpec("open_word", "Navigate to a word's Dossier or Root Map in the UI.",
-            """{"type":"object","properties":{"word":{"type":"string"},"target":{"type":"string","enum":["dossier","root_map"]}},"required":["word"]}"""),
+            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"description":"A single dictionary word to open, e.g. melancholy. One word only: no spaces, phrases or punctuation."},"target":{"type":"string","enum":["dossier","root_map","root","roots","etymology"],"description":"Where to navigate. dossier opens the word's Dossier; root_map, root, roots and etymology all open its Root Map. Default dossier when omitted."}},"required":["word"]}"""),
         ToolSpec("remember_preference", "Save an explicitly stated creative style preference, never inferred personal facts or secrets.",
-            """{"type":"object","properties":{"fact":{"type":"string"}},"required":["fact"]}"""),
+            """{"type":"object","properties":{"fact":{"type":"string","minLength":1,"description":"One creative style preference the user stated outright, e.g. I favor dark Greek roots. Save only what was explicitly stated; never personal facts, secrets, or anything inferred."}},"required":["fact"]}"""),
     )
 
     suspend fun execute(call: ToolCall, activeMapId: Long = 1L): String {
@@ -70,7 +70,17 @@ class LexiconToolRegistry(
         }
         "get_ontology" -> {
             val w = call.args["word"].orEmpty()
-            val rel = call.args["relation"] ?: "SYN"
+            // MC-M3: the relation is required and validated here. It used to
+            // silently default to SYN when absent, so a model asking for
+            // DERIVED (or a typo) got SYN neighbours with no warning. An
+            // absent or unknown relation is now an explicit error the model
+            // can see and retry, and the lexicon is never queried for it.
+            val rawRelation = call.args["relation"]
+                ?: return "ontology_error:missing_relation (valid: SYN, ANT, HYPER, HYPO, DERIVED, MERO)"
+            val rel = rawRelation.uppercase(Locale.ROOT)
+            if (rel !in ONTOLOGY_RELATIONS) {
+                return "ontology_error:unknown_relation:$rawRelation (valid: SYN, ANT, HYPER, HYPO, DERIVED, MERO)"
+            }
             val dossier = lexicon.lookupDossier(w) ?: return "not_found"
             lexicon.getOntology(dossier.id, rel).joinToString(",") { it.lemma }
         }
@@ -174,6 +184,16 @@ class LexiconToolRegistry(
         dossier.doublets.take(DOUBLET_LIMIT).joinToString(", ").takeIf { it.isNotBlank() }
 
     companion object {
+        /**
+         * Relations stored in `ontology_edges`: SYN/ANT/HYPER/HYPO/DERIVED
+         * from the Kaikki map (`etl/build_lexicon.py` REL_MAP) plus MERO,
+         * written by `ingest_oewn`. This is the single source of truth for
+         * the `get_ontology` relation enum in [toolSpecs] and the loud-fail
+         * check in [execute]; keep the three in sync.
+         */
+        val ONTOLOGY_RELATIONS: Set<String> =
+            setOf("SYN", "ANT", "HYPER", "HYPO", "DERIVED", "MERO")
+
         /** Etymology summary budget on LITE (nCtx <= 1024); see ToolContextBudget. */
         const val LITE_ETYMOLOGY_BUDGET_CHARS = 260
 
