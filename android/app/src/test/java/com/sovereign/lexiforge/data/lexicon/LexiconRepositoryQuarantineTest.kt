@@ -138,6 +138,10 @@ class LexiconRepositoryQuarantineTest {
         }
     }
 
+/** Repository with the quarantine retry delay zeroed so tests cost no wall time. */
+    private fun repository(context: Context, opener: (File) -> LexiconDatabase): LexiconRepository =
+        LexiconRepository(context, opener).also { it.quarantineRetryDelayMs = 0L }
+
     /** Context whose filesDir is [filesDir] and whose bundled asset is [seedFile]. */
     private fun contextWithSeed(filesDir: File, seedFile: File): Context {
         val context = mockk<Context>()
@@ -153,10 +157,9 @@ class LexiconRepositoryQuarantineTest {
         val dbFile = File(filesDir, "lexicon.db")
         buildValidDb(dbFile)
         val attempts = mutableListOf<Int>()
-        val repository = LexiconRepository(
+        val repository = repository(
             contextWithSeed(filesDir, File(filesDir, "seed.db").also { buildValidDb(it) }),
             countingOpener(failOpens = 1, openAttempts = attempts),
-            quarantineRetryDelayMs = 0L,
         )
         try {
             assertTrue(repository.isReady())
@@ -176,10 +179,9 @@ class LexiconRepositoryQuarantineTest {
         val originalBytes = dbFile.readBytes()
         val seedFile = File(filesDir, "seed.db").also { buildValidDb(it) }
         val attempts = mutableListOf<Int>()
-        val repository = LexiconRepository(
+        val repository = repository(
             contextWithSeed(filesDir, seedFile),
             countingOpener(failOpens = 2, openAttempts = attempts),
-            quarantineRetryDelayMs = 0L,
         )
         try {
             assertTrue(repository.isReady())
@@ -214,10 +216,9 @@ class LexiconRepositoryQuarantineTest {
             materializedCursor(listOf(arrayOf("*** in database main ***")))
         }
         val attempts = mutableListOf<Int>()
-        val repository = LexiconRepository(
+        val repository = repository(
             contextWithSeed(filesDir, seedFile),
             countingOpener(failOpens = 1, retryDb = corruptDb, openAttempts = attempts),
-            quarantineRetryDelayMs = 0L,
         )
         try {
             assertTrue(repository.isReady())
@@ -237,10 +238,9 @@ class LexiconRepositoryQuarantineTest {
         buildValidDb(dbFile)
         val seedFile = File(filesDir, "seed.db").also { buildValidDb(it) }
         val attempts = mutableListOf<Int>()
-        val repository = LexiconRepository(
+        val repository = repository(
             contextWithSeed(filesDir, seedFile),
             countingOpener(failOpens = 2, openAttempts = attempts),
-            quarantineRetryDelayMs = 0L,
         )
         try {
             assertTrue(repository.isReady())
@@ -266,7 +266,7 @@ class LexiconRepositoryQuarantineTest {
         badFile.writeBytes(ByteArray(12 * 1_048_576))
         val context = mockk<Context>()
         every { context.filesDir } returns filesDir
-        val repository = LexiconRepository(context, jdbcSqliteOpener(), quarantineRetryDelayMs = 0L)
+        val repository = repository(context, jdbcSqliteOpener())
         try {
             assertTrue(repository.isReady())
             val notice = repository.peekQuarantineNotice()

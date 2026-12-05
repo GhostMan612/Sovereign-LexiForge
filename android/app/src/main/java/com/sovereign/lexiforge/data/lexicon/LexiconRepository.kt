@@ -19,11 +19,6 @@ import kotlin.concurrent.write
 class LexiconRepository internal constructor(
     private val context: Context,
     private val openReadOnly: (File) -> LexiconDatabase,
-    /**
-     * Delay before the single retry open in [ensureOpen]. Production uses the
-     * default; JVM tests pass 0 so the retry costs no wall time.
-     */
-    private val quarantineRetryDelayMs: Long = QUARANTINE_RETRY_DELAY_MS,
 ) {
     constructor(context: Context) : this(
         context = context,
@@ -297,6 +292,14 @@ class LexiconRepository internal constructor(
     private var db: LexiconDatabase? = null
     /** Pending quarantine notice, if any; read via [peekQuarantineNotice], cleared by [clearQuarantineNotice]. */
     @Volatile private var pendingQuarantine: QuarantineEvent? = null
+    /**
+     * Delay before the single retry open in [ensureOpen]. Production uses
+     * the default; JVM tests set 0 so the retry costs no wall time. A
+     * property rather than a constructor parameter so the trailing-lambda
+     * `LexiconRepository(context) { database }` construction used by the
+     * existing tests keeps binding the lambda to [openReadOnly].
+     */
+    internal var quarantineRetryDelayMs: Long = QUARANTINE_RETRY_DELAY_MS
     @Volatile private var cachedDailyPick: Pair<Long, String>? = null
     private val databaseLock = ReentrantReadWriteLock()
 
