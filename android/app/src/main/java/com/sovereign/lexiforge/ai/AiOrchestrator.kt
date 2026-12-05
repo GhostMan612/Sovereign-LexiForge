@@ -32,6 +32,15 @@ class AiOrchestrator(
     private val personaStore: PersonaMemoryStore? = null,
     private val liveSession: () -> PersonaTelemetry = { PersonaTelemetry() },
 ) {
+    /**
+     * SW-K2: forward a turn-cancel to the provider's native abort (if any).
+     * Cloud/offline providers ignore it — their turns already abort on
+     * coroutine cancellation.
+     */
+    fun cancelGeneration() {
+        llmProvider.cancelGeneration()
+    }
+
     suspend fun handleUserUtterance(utterance: String, activeWord: String? = null): AssistantTurn {
         fastPathRouter.tryHandle(utterance, activeWord)?.let { return it }
 

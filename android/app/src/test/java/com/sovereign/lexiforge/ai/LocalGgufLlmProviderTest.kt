@@ -342,4 +342,70 @@ class LocalGgufLlmProviderTest {
         provider.withGenerationLock { afterRan = true }
         assertTrue(afterRan)
     }
+
+    // SW-K1: generation keys are the native cancel flag's identity — a key
+    // names one (provider instance, generation sequence) pair, is nonzero,
+    // and is never reused, so a cancel naming a key can only ever match
+    // the generation it was issued for.
+    @Test fun `SW-K1 generation keys are unique per provider and per generation`() {
+        val first = LocalGgufLlmProvider.generationKey(1, 1)
+        val second = LocalGgufLlmProvider.generationKey(1, 2)
+        val otherProvider = LocalGgufLlmProvider.generationKey(2, 1)
+        assertTrue(first != LocalGgufLlmProvider.NO_GENERATION_KEY)
+        assertTrue(first != second)
+        assertTrue(first != otherProvider)
+        assertTrue(second != otherProvider)
+    }
+
+    @Test fun `SW-K1 two provider instances allocate distinct in-flight keys`() {
+        val one = LocalGgufLlmProvider(mockContext())
+        val two = LocalGgufLlmProvider(mockContext())
+        val keyOne = one.beginGeneration()
+        val keyTwo = two.beginGeneration()
+        assertTrue(keyOne != LocalGgufLlmProvider.NO_GENERATION_KEY)
+        assertTrue(keyTwo != LocalGgufLlmProvider.NO_GENERATION_KEY)
+        assertTrue(keyOne != keyTwo)
+        assertEquals(keyOne, one.inFlightGenerationKey())
+        assertEquals(keyTwo, two.inFlightGenerationKey())
+        one.endGeneration(keyOne)
+        two.endGeneration(keyTwo)
+        assertEquals(LocalGgufLlmProvider.NO_GENERATION_KEY, one.inFlightGenerationKey())
+        assertEquals(LocalGgufLlmProvider.NO_GENERATION_KEY, two.inFlightGenerationKey())
+    }
+
+    @Test fun `SW-K1 ending a superseded generation does not clear the newer key`() {
+        val provider = LocalGgufLlmProvider(mockContext())
+        val first = provider.beginGeneration()
+        val second = provider.beginGeneration()
+        assertTrue(first != second)
+        provider.endGeneration(first)
+        assertEquals(second, provider.inFlightGenerationKey())
+        provider.endGeneration(second)
+        assertEquals(LocalGgufLlmProvider.NO_GENERATION_KEY, provider.inFlightGenerationKey())
+    }
+
+    @Test fun `SW-K2 cancelGeneration is a safe no-op on the JVM and leaves the lock usable`() = runTest {
+        val provider = LocalGgufLlmProvider(mockContext())
+        provider.cancelGeneration()
+        provider.cancelGeneration()
+        provider.close()
+        var ran = false
+        provider.withGenerationLock { ran = true }
+        assertTrue(ran)
+    }
+
+    @Test fun `SW-K2 cancelGeneration names only the in-flight generation`() {
+        val provider = LocalGgufLlmProvider(mockContext())
+        provider.cancelGeneration()
+        assertEquals(LocalGgufLlmProvider.NO_GENERATION_KEY, provider.inFlightGenerationKey())
+        val key = provider.beginGeneration()
+        assertEquals(key, provider.inFlightGenerationKey())
+        // Cancelling while in flight does not clear the key: the generation
+        // itself clears it when it ends (endGeneration), so a second cancel
+        // still names the same generation.
+        provider.cancelGeneration()
+        assertEquals(key, provider.inFlightGenerationKey())
+        provider.endGeneration(key)
+        assertEquals(LocalGgufLlmProvider.NO_GENERATION_KEY, provider.inFlightGenerationKey())
+    }
 }

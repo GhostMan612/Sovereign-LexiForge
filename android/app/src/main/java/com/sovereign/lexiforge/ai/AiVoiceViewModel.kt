@@ -120,6 +120,10 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
     fun stopAll() {
         utteranceJob?.cancel()
         utteranceJob = null
+        // SW-K2: a cancelled coroutine cannot interrupt the blocking JNI
+        // call, so ask the provider to stop the native decode itself. The
+        // engine stays loaded — this is a turn-cancel, not an engine destroy.
+        orchestrator.cancelGeneration()
         turnActive.value = false
         awaitingSpeechCompletion = false
         voiceInput.stopListening()
@@ -148,6 +152,14 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun handleUtterance(text: String, activeWord: String? = this.activeWord) {
+        // SW-K2: superseding a turn must stop its native decode, not just its
+        // coroutine — the audit lists "submit a new turn" as a cancel gesture,
+        // and a cancelled coroutine cannot interrupt the blocking JNI call.
+        // The native cancel is keyed to the running generation, so it can
+        // never spill onto the new turn starting below.
+        if (utteranceJob != null) {
+            orchestrator.cancelGeneration()
+        }
         utteranceJob?.cancel()
         utteranceJob = null
         // Mirror isGenerating around the turn itself: engineBusy only ever
