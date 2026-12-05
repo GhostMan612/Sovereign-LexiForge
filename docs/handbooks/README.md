@@ -1,0 +1,11 @@
+# Android Security Hardening Complete 10-Pack Masterbook (Dec 2026)
+
+Reference set handed over by Glenn, 4 Dec 2026. Keep in repo so any agent working the app can read the same source.
+
+- `android_security_hardening_complete_masterbook_3_lky8.pdf` — Android Security Hardening Complete 10-Pack Masterbook, all 10 packs, 21 pp (Secrets, Keystore & Cryptography; Network, TLS, OkHttp & WebView; Manifest, IPC, Storage & Release; Biometrics, CryptoObject & StrongBox; SQLCipher, Scoped Storage & Privacy; Deep Links, Intent Redirection, Tapjacking & Providers; NDK Memory Safety, JNI & ELF; OAuth2 PKCE, Passkeys & Sessions; Security Testing, R8 & SHA CI; Threat Gallery & Master Index). This is the 10-pack EXPANSION of the original 4-pack (Packs 1–3 reproduced verbatim; Packs 4–9 new; Pack 10 revised — 20-row superset decoder, all 13 original rows preserved + 7 new; Top 8 Golden Rules retained).
+
+Fit here: Pack 7 (the direct K1 hit — NDK Memory Safety, JNI & ELF; first 16 KB coverage in THIS set), Pack 9 (the direct K2 hit — Security Testing, R8 & SHA CI; its lintRelease assembleRelease step is the build half LexiForge CI lacks), Pack 3 (manifest belt-and-braces row), Pack 10 (threat gallery). Packs 4/5/6 are new scope (zero biometric/tapjacking/SQLCipher hits).
+
+Corrections, verified in code: LexiForge manifest gaps (no usesCleartextTraffic="false" attribute, no dataExtractionRules; 1 activity; permissions INTERNET + RECORD_AUDIO only). CI runs only testDebugUnitTest (K2); isMinifyEnabled = true but no isShrinkResources; NDK r27, zero hardening flags (K1 — Pack 7's -Wl,-z,max-page-size=16384 is the exact fix flag, matching the Gradle book). Pack 9's CI template has the same two gaps as the Gradle book's Pack 9 (no paths:, no concurrency:); its checkout SHA (11bd7190…) is the real v4.2.2 SHA. Pack 4's Play Integrity + key attestation demand a server-side verifier Glenn's apps don't have (offline-first). Pack 5's finally { passphraseBytes.fill(0) } reproduces IndiOSINT's confirmed SEC-H3 bug — do NOT paste it onto a SupportFactory (Room opens connections lazily, SupportFactory retains the passphrase).
+
+Working notes (tuned to this repo): `~/workspace/research_notes/android-sec-master-handbook-notes.md` (836 → 1,914 lines) on Phoenix's side.
