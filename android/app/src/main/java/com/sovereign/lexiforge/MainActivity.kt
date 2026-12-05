@@ -50,6 +50,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.ViewModelProvider
 import com.sovereign.lexiforge.ai.AiVoiceViewModel
 import com.sovereign.lexiforge.ai.NavigationTarget
@@ -68,6 +69,7 @@ import com.sovereign.lexiforge.ui.theme.SlantViolet
 import com.sovereign.lexiforge.ui.theme.SlateSurface
 import com.sovereign.lexiforge.ui.theme.SovereignLexiForgeTheme
 import com.sovereign.lexiforge.ui.voice.VoiceOrbOverlay
+import kotlinx.coroutines.flow.MutableStateFlow
 
 enum class LexiTab(val label: String) {
     DOSSIER("Dossier"),
@@ -81,6 +83,11 @@ class MainActivity : ComponentActivity() {
     private lateinit var etymologyVm: EtymologyViewModel
     private lateinit var studioVm: StudioViewModel
 
+    // M22: released when the real readiness gate in SplashOverlay
+    // (checkSplashReadiness: strict lexicon validation + model readiness)
+    // produces a verdict. The system splash's keep-condition reads this.
+    private val splashGateDone = MutableStateFlow(false)
+
     private val requestRecordAudio = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -88,6 +95,16 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // M22: Android 12+ SplashScreen API, before super.onCreate() per the
+        // Jetpack Compose handbook. The system splash holds until the real
+        // readiness gate in SplashOverlay produces a verdict (Ready OR
+        // Failed) — never a fixed delay. It must release on failure too:
+        // on failure the overlay shows Retry / Download / Open Settings, and
+        // holding the system splash past the verdict would hide that path.
+        // The custom overlay, its gate, and its failure path are untouched;
+        // the system splash simply hands off to them.
+        val splashScreen = installSplashScreen()
+        splashScreen.setKeepOnScreenCondition { !splashGateDone.value }
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val app = application as LexiForgeApp
@@ -100,7 +117,15 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra("word")?.takeIf { it.isNotBlank() }?.let { dossierVm.selectWord(it) }
         setContent {
             SovereignLexiForgeTheme {
-                LexiForgeRoot(app, voiceVm, dossierVm, etymologyVm, studioVm, ::onVoiceListenRequested)
+                LexiForgeRoot(
+                    app,
+                    voiceVm,
+                    dossierVm,
+                    etymologyVm,
+                    studioVm,
+                    ::onVoiceListenRequested,
+                    onSplashGateEvaluated = { splashGateDone.value = true },
+                )
             }
         }
     }
@@ -139,6 +164,9 @@ fun LexiForgeRoot(
     etymologyVm: EtymologyViewModel,
     studioVm: StudioViewModel,
     onListen: () -> Unit,
+    // M22: fired when SplashOverlay's readiness gate produces a verdict, so
+    // the system splash (installSplashScreen keep-condition) releases.
+    onSplashGateEvaluated: () -> Unit,
 ) {
     var activeTab by remember { mutableStateOf(LexiTab.DOSSIER) }
     var voiceOpen by remember { mutableStateOf(false) }
@@ -336,6 +364,7 @@ fun LexiForgeRoot(
                         showSplash = false
                         settingsOpen = true
                     },
+                    onSplashGateEvaluated = onSplashGateEvaluated,
                 )
             }
         }
