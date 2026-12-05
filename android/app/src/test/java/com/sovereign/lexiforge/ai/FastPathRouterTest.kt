@@ -83,7 +83,7 @@ class FastPathRouterTest {
     }
 
     @Test
-    fun `sound out command splits hyphenation and returns the word as its reply`() {
+    fun `sound out command splits hyphenation and returns the word as its reply`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy()
         val turn = router.tryHandle("sound out melancholy")
         assertEquals("melancholy", turn?.spokenReply)

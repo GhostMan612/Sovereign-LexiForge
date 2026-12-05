@@ -216,7 +216,10 @@ class AndroidVoiceOutputEngineTest {
         verify { tts.setSpeechRate(0.58f) }
         assertEquals(listOf("mel", "an", "cho", "ly"), spoken.map { it.second })
         assertEquals(listOf("syl_0", "syl_1", "syl_2", "syl_3"), spoken.map { it.third.substringAfter(':') })
-        verify(exactly = 4) { tts.playSilentUtterance(180L, TextToSpeech.QUEUE_ADD, any()) }
+        // m35: gaps scale with syllable length — (120 + 45×len), clamped to [160, 420]:
+        // "mel"→255, "an"→210, "cho"→255, "ly"→210.
+        verify(exactly = 2) { tts.playSilentUtterance(255L, TextToSpeech.QUEUE_ADD, any()) }
+        verify(exactly = 2) { tts.playSilentUtterance(210L, TextToSpeech.QUEUE_ADD, any()) }
         verify(exactly = 1) { tts.playSilentUtterance(50L, TextToSpeech.QUEUE_ADD, any()) }
         progress.captured.onStart(spoken[0].third)
         runCurrent()
@@ -364,7 +367,10 @@ class AndroidVoiceOutputEngineTest {
         engine.soundItOut(listOf("mel", "an", "chol", "y"))
         runCurrent()
         assertEquals(listOf("mel", "an", "chol", "y"), spoken.map { it.second })
-        progress.captured.onStart("0:syl_1")
+        // Use the recorded utterance id: enqueue() bumps the session before
+        // the first speak, so the id is "1:syl_1", not "0:syl_1" — a stale
+        // session is rejected by currentId() and the index never moves.
+        progress.captured.onStart(spoken[1].third)
         runCurrent()
         assertEquals(1, engine.activeSyllableIndex.value)
         every { focus.isDucked } returns true

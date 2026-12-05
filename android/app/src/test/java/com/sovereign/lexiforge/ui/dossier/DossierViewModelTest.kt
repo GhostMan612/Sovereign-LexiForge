@@ -244,6 +244,9 @@ class DossierViewModelTest {
             val app = mockk<Application>(relaxed = true)
             val voiceOutput = mockk<VoiceOutputEngine>(relaxed = true)
             every { voiceOutput.ttsError } returns kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+            // m36: the auto-read gate reads isSpeaking — model the orb as silent
+            // explicitly, as AiVoiceViewModelTest and StudioViewModelTest do.
+            every { voiceOutput.isSpeaking } returns kotlinx.coroutines.flow.MutableStateFlow(false)
             var autoRead = true
             val vm = DossierViewModel(
                 application = app,
