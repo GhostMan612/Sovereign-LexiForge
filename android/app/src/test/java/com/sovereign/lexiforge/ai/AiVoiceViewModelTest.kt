@@ -93,6 +93,7 @@ class AiVoiceViewModelTest {
     @Test fun `submitting a new utterance cancels the prior in-flight turn`() = runTest(testDispatcher) {
         val firstGate = CompletableDeferred<AssistantTurn>()
         val orchestrator = mockk<AiOrchestrator>()
+        every { orchestrator.cancelGeneration() } just runs
         coEvery { orchestrator.handleUserUtterance("first slow") } coAnswers { firstGate.await() }
         coEvery { orchestrator.handleUserUtterance("second fast") } returns AssistantTurn("Second reply")
 
@@ -134,6 +135,7 @@ class AiVoiceViewModelTest {
         val firstGate = CompletableDeferred<AssistantTurn>()
         val secondGate = CompletableDeferred<AssistantTurn>()
         val orchestrator = mockk<AiOrchestrator>()
+        every { orchestrator.cancelGeneration() } just runs
         coEvery { orchestrator.handleUserUtterance("first slow") } coAnswers { firstGate.await() }
         coEvery { orchestrator.handleUserUtterance("second fast") } coAnswers { secondGate.await() }
 
@@ -155,6 +157,7 @@ class AiVoiceViewModelTest {
     @Test fun `stopAll cancels active utterance and stops STT and TTS`() = runTest(testDispatcher) {
         val gate = CompletableDeferred<AssistantTurn>()
         val orchestrator = mockk<AiOrchestrator>()
+        every { orchestrator.cancelGeneration() } just runs
         coEvery { orchestrator.handleUserUtterance("pending") } coAnswers { gate.await() }
 
         val (app, voiceInput, voiceOutput) = buildApp(orchestrator)

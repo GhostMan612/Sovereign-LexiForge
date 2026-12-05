@@ -292,8 +292,8 @@ class LocalGgufLlmProviderTest {
     // M4: the JNI engine is unavailable on the JVM, so complete() itself
     // cannot run here. These tests exercise the serialisation mechanism
     // complete() uses — withGenerationLock — directly.
-    private fun mockContext(): Context =
-        mockk<Context>().apply { every { this@apply.filesDir } returns temporary.newFolder("files") }
+    private fun mockContext(folderName: String = "files"): Context =
+        mockk<Context>().apply { every { this@apply.filesDir } returns temporary.newFolder(folderName) }
 
     @Test fun `M4 generations through the lock never overlap`() = runTest {
         val provider = LocalGgufLlmProvider(mockContext())
@@ -358,8 +358,8 @@ class LocalGgufLlmProviderTest {
     }
 
     @Test fun `SW-K1 two provider instances allocate distinct in-flight keys`() {
-        val one = LocalGgufLlmProvider(mockContext())
-        val two = LocalGgufLlmProvider(mockContext())
+        val one = LocalGgufLlmProvider(mockContext("files-one"))
+        val two = LocalGgufLlmProvider(mockContext("files-two"))
         val keyOne = one.beginGeneration()
         val keyTwo = two.beginGeneration()
         assertTrue(keyOne != LocalGgufLlmProvider.NO_GENERATION_KEY)
