@@ -1,13 +1,22 @@
 package com.sovereign.lexiforge.ai
 
+import android.content.Context
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Test
 import org.junit.Rule
+import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
-import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicInteger
 
 class LocalGgufLlmProviderTest {
     @get:Rule val temporary = TemporaryFolder()
@@ -278,5 +287,59 @@ class LocalGgufLlmProviderTest {
             GgufTier.LITE.fileName,
             LocalGgufLlmProvider.selectModelFile(listOf(liteFile, fineTune), null, GgufTier.LITE),
         )
+    }
+
+    // M4: the JNI engine is unavailable on the JVM, so complete() itself
+    // cannot run here. These tests exercise the serialisation mechanism
+    // complete() uses — withGenerationLock — directly.
+    private fun mockContext(): Context =
+        mockk<Context>().apply { every { this@apply.filesDir } returns temporary.newFolder("files") }
+
+    @Test fun `M4 generations through the lock never overlap`() = runTest {
+        val provider = LocalGgufLlmProvider(mockContext())
+        val inFlight = AtomicInteger(0)
+        val maxInFlight = AtomicInteger(0)
+        suspend fun guarded() = provider.withGenerationLock {
+            val now = inFlight.incrementAndGet()
+            maxInFlight.updateAndGet { max -> maxOf(max, now) }
+            delay(100)
+            inFlight.decrementAndGet()
+        }
+        val first = async { guarded() }
+        val second = async { guarded() }
+        first.await()
+        second.await()
+        assertEquals(1, maxInFlight.get())
+    }
+
+    @Test fun `M4 a turn cancelled while queued never generates and the lock stays usable`() = runTest {
+        val provider = LocalGgufLlmProvider(mockContext())
+        val entered = AtomicInteger(0)
+        val release = CompletableDeferred<Unit>()
+        val holder = launch {
+            provider.withGenerationLock {
+                entered.incrementAndGet()
+                release.await()
+            }
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, entered.get())
+
+        var waiterRan = false
+        val waiter = launch {
+            provider.withGenerationLock { waiterRan = true }
+        }
+        testScheduler.advanceUntilIdle()
+        assertFalse(waiterRan)
+        waiter.cancel()
+        waiter.join()
+        assertTrue(waiter.isCancelled)
+        assertFalse(waiterRan)
+
+        release.complete(Unit)
+        holder.join()
+        var afterRan = false
+        provider.withGenerationLock { afterRan = true }
+        assertTrue(afterRan)
     }
 }
