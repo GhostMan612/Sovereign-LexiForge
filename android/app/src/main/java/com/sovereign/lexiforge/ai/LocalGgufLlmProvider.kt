@@ -2,9 +2,12 @@ package com.sovereign.lexiforge.ai
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -34,6 +37,26 @@ class LocalGgufLlmProvider(
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
+    /**
+     * M4: one generation at a time per provider instance. The JNI side already
+     * holds `g_mutex` for the whole generate call (jni.cpp:177), so concurrent
+     * turns stall rather than crash — but without this lock a cancelled turn
+     * keeps the native engine busy while a new turn queues behind it with no
+     * way to bail out. `Mutex.withLock` is cancellable, so a turn cancelled
+     * while queued throws instead of waiting out the in-flight generation.
+     * There is a single provider instance per app (LexiForgeApp), so an
+     * instance lock serialises all turns.
+     */
+    private val generationMutex = Mutex()
+
+    /**
+     * M4: runs [block] with generation serialised. Internal so JVM unit tests
+     * can exercise the mechanism directly: the JNI engine is unavailable on
+     * the JVM, so `complete()` itself cannot run there.
+     */
+    internal suspend fun <T> withGenerationLock(block: suspend () -> T): T =
+        generationMutex.withLock { block() }
+
     fun modelInfo(): List<Pair<String, Long>> =
         modelDir.takeIf { it.isDirectory }
             ?.listFiles()
@@ -55,33 +78,45 @@ class LocalGgufLlmProvider(
             throw OnDeviceAiException("The on-device AI library is unavailable for this device. Use offline commands or install a compatible build.")
         }
 
-        _isLoading.value = true
-        onBusyChange(true)
-        try {
-            val modelPath = File(modelDir, selected).absolutePath
-            val prepared = buildBudgetedPrompt(
-                prompt, toolContextJson, tools, personaStore?.soulPromptSlice().orEmpty(), nCtx,
-            ) { prefix, suffix ->
-                val count = nativeTokenCount(modelPath, prefix, suffix, nCtx, nThreads)
-                if (count < 0) throw OnDeviceAiException("The on-device model could not prepare this request. Check the installed model in Settings.")
-                count
+        // M4: one generation at a time. The busy flag is set inside the lock
+        // so it reflects actual generation, not time spent queued behind
+        // another turn.
+        withGenerationLock {
+            _isLoading.value = true
+            onBusyChange(true)
+            try {
+                val modelPath = File(modelDir, selected).absolutePath
+                val prepared = buildBudgetedPrompt(
+                    prompt, toolContextJson, tools, personaStore?.soulPromptSlice().orEmpty(), nCtx,
+                ) { prefix, suffix ->
+                    val count = nativeTokenCount(modelPath, prefix, suffix, nCtx, nThreads)
+                    if (count < 0) throw OnDeviceAiException("The on-device model could not prepare this request. Check the installed model in Settings.")
+                    count
+                }
+                onDebugLog?.invoke("prompt_budget input_tokens=${prepared.inputTokens} reserved_output=$DEFAULT_MAX_TOKENS n_ctx=$nCtx shortened=${prepared.shortened}")
+                // M4: bail before the blocking native call if the turn was
+                // cancelled during prompt budgeting. The native call itself
+                // cannot be interrupted — there is no JNI stop flag yet
+                // (Spec 6, wave 2) — so the check after it stops a stale
+                // result being parsed and spoken.
+                ensureActive()
+                val raw = nativeGenerateWithPrefix(
+                    modelPath,
+                    prepared.systemPrefix,
+                    prepared.turnSuffix,
+                    nCtx,
+                    nThreads,
+                    DEFAULT_MAX_TOKENS,
+                )
+                ensureActive()
+                onDebugLog?.invoke("model=$selected raw=${raw.take(500)}")
+                val parsed = parseGenerated(raw)
+                onDebugLog?.invoke("model=$selected parsed calls=${parsed.toolCalls.map { it.name }} content=${parsed.content.take(200)}")
+                parsed
+            } finally {
+                _isLoading.value = false
+                onBusyChange(false)
             }
-            onDebugLog?.invoke("prompt_budget input_tokens=${prepared.inputTokens} reserved_output=$DEFAULT_MAX_TOKENS n_ctx=$nCtx shortened=${prepared.shortened}")
-            val raw = nativeGenerateWithPrefix(
-                modelPath,
-                prepared.systemPrefix,
-                prepared.turnSuffix,
-                nCtx,
-                nThreads,
-                DEFAULT_MAX_TOKENS,
-            )
-            onDebugLog?.invoke("model=$selected raw=${raw.take(500)}")
-            val parsed = parseGenerated(raw)
-            onDebugLog?.invoke("model=$selected parsed calls=${parsed.toolCalls.map { it.name }} content=${parsed.content.take(200)}")
-            parsed
-        } finally {
-            _isLoading.value = false
-            onBusyChange(false)
         }
     }
 
