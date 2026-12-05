@@ -289,6 +289,19 @@ class LexiconRepository internal constructor(
         }
     }
 
+    /**
+     * `android.util.Log` throws `RuntimeException("Stub!")` in JVM unit
+     * tests (no `isReturnDefaultValues` in this module), so logging must
+     * never fail the operation it reports on — quarantine and seed-install
+     * failures are exactly the paths the tests exercise.
+     */
+    private fun logWarn(message: String, error: Throwable? = null) {
+        runCatching {
+            if (error != null) Log.w("LexiconRepository", message, error)
+            else Log.w("LexiconRepository", message)
+        }
+    }
+
     private var db: LexiconDatabase? = null
     /** Pending quarantine notice, if any; read via [peekQuarantineNotice], cleared by [clearQuarantineNotice]. */
     @Volatile private var pendingQuarantine: QuarantineEvent? = null
@@ -622,7 +635,7 @@ class LexiconRepository internal constructor(
      */
     private fun quarantine(dbFile: File, reason: String) {
         val quarantinedBytes = if (dbFile.exists()) dbFile.length() else 0L
-        Log.w("LexiconRepository", "Installed lexicon $reason; quarantining and reinstalling bundled seed")
+        logWarn("Installed lexicon $reason; quarantining and reinstalling bundled seed")
         runCatching { moveAtomically(dbFile, File(context.filesDir, "lexicon.db.bad")) }
         pendingQuarantine = QuarantineEvent(quarantinedBytes = quarantinedBytes, reason = reason)
     }
@@ -666,7 +679,7 @@ class LexiconRepository internal constructor(
             if (!tmp.renameTo(dbFile)) error("Could not move lexicon.db into place")
             true
         }.onFailure { error ->
-            Log.w("LexiconRepository", "Bundled lexicon asset could not be installed", error)
+            logWarn("Bundled lexicon asset could not be installed", error)
             tmp.delete()
         }.getOrDefault(false)
     }

@@ -292,6 +292,7 @@ class DossierViewModelTest {
         every { repo.wordOfTheDay(any()) } returns "cordial"
         every { repo.lookupDossier(any()) } throws RuntimeException("no such column: freq_rank")
         every { repo.starterSeedWordCount() } returns null
+        every { repo.peekQuarantineNotice() } returns null
         val app = mockk<Application>(relaxed = true)
         val vm = DossierViewModel(app, repo, testDispatcher, epochDayProvider = { 20_001L })
         advanceUntilIdle()
