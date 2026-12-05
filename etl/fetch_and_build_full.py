@@ -74,9 +74,17 @@ def download(name: str, url: str) -> Path:
 
 
 def gzip_db() -> None:
+    # SW-l1: write to a temp file and rename, so an interrupted run never
+    # truncates/destroys the previous good release artifact in place.
     print(f"gzipping {DB.name} ...", flush=True)
-    with DB.open("rb") as source, gzip.open(GZ, "wb", compresslevel=6) as target:
-        shutil.copyfileobj(source, target, length=1024 * 1024)
+    tmp = GZ.with_name(GZ.name + ".tmp")
+    try:
+        with DB.open("rb") as source, gzip.open(tmp, "wb", compresslevel=6) as target:
+            shutil.copyfileobj(source, target, length=1024 * 1024)
+        os.replace(tmp, GZ)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def report() -> None:

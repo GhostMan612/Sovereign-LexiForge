@@ -1,6 +1,11 @@
+# Pinned 2026-12-05 (SW-l14) — see requirements.txt for the method.
+# pytest==9.2.0 matches the version installed in the prescribed pytest venv.
+# numpy is pinned to 2.4.6, NOT the 2.5.5 a 3.12 venv resolves: CI runs
+# Python 3.11 and numpy 2.5.x requires >=3.12 (verified: CI run 47558339201
+# failed on numpy==2.5.5; re-resolved for 3.11). Re-pin against 3.11.
 -r requirements.txt
-pytest>=8.0
-Pillow>=10.0
-numpy>=1.24
-soundfile>=0.12
-imageio-ffmpeg>=0.5
+pytest==9.2.0
+Pillow==13.0.0
+numpy==2.4.6
+soundfile==0.14.0
+imageio-ffmpeg==0.8.2

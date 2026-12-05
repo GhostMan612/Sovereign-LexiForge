@@ -11,8 +11,6 @@ import json
 import sys
 from pathlib import Path
 
-from PIL import Image
-
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "manifests" / "asset_vault_manifest.json"
 DRAWABLE = ROOT / "android/app/src/main/res/drawable"
@@ -104,6 +102,10 @@ ADAPTIVE_ICON = (
 
 
 def write_grain(size: int = 256) -> None:
+    # SW-L1: Pillow is imported lazily here — the only user — so the archival
+    # no-op gate in main() works in venvs without Pillow installed.
+    from PIL import Image
+
     import random
 
     rng = random.Random(7)
