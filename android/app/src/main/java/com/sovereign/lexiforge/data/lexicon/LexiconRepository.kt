@@ -23,6 +23,10 @@ class LexiconRepository internal constructor(
 ) {
     constructor(context: Context) : this(
         context = context,
+        // DELETE journal mode by design (audit m22): the lexicon is read-only
+        // and replaceDatabase()'s .bak rollback moves only lexicon.db, so a WAL
+        // asset would orphan -wal/-shm sidecars. No WAL/busy_timeout pragmas
+        // here — see ARCHITECTURE.md, "Lexicon journal mode: DELETE by design".
         openReadOnly = { file -> SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY) },
     )
 
