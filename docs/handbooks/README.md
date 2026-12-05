@@ -1,11 +1,11 @@
-# Kotlin Android Master Handbook (Dec 2026)
+# Kotlin & Android Complete 10-Pack Masterbook (Dec 2026)
 
-Reference set handed over by Glenn, 4 Dec 2026. Keep in repo so any agent working the native Kotlin app can read the same source.
+Reference set handed over by Glenn, 4 Dec 2026. Keep in repo so any agent working the app can read the same source.
 
-- `kotlin_android_master_handbook_all_4_packs_15_rr9k.pdf` — master set, all 4 packs
-- `kotlin_android_core_coroutines_flow_pack1_17_rlht.pdf` — Pack 1: core, coroutines, Flow
-- `kotlin_android_architecture_room_hilt_work_pack2_19_app4.pdf` — Pack 2: architecture, Room, Hilt, WorkManager
-- `kotlin_android_gradle_ndk_16kb_adb_pack3_14_1nsz.pdf` — Pack 3: Gradle, NDK, 16 KB, ADB
-- `kotlin_android_visual_gallery_prompt_builder_pack4_18_e19h.pdf` — Pack 4: visual gallery, prompt builder
+- `kotlin_android_complete_10_pack_masterbook_6_b7lf.pdf` — Kotlin & Android Complete 10-Pack Masterbook, all 10 packs, 25 pp (Core Kotlin/Coroutines/Flow; Architecture/Room/Hilt/WorkManager; Gradle/NDK/16KB/ADB; Networking/OkHttp/Offline-First Sync; Lifecycle/Process Death/SavedState/Navigation; Foreground Services/Notifications/Doze; Scoped Storage/MediaStore/SAF/DataStore; Performance/Memory/StrictMode/Baseline Profiles; Kotlin Testing/Turbine/Migrations/Compose UI QA; Visual Gallery/Decoder/Index)
 
-Working notes (tuned to this repo): `~/workspace/research_notes/kotlin-android-master-handbook-notes.md` on Phoenix's side.
+This 10-pack SUPERSEDES the 4-pack set previously on this branch (master + 4 individual pack PDFs, removed in this commit). Packs 1–3 are unchanged from the 4-pack; Packs 4–9 are new; Pack 10 is the revised gallery.
+
+New packs that matter most here: Pack 5 Lifecycle (orb/active-word state, am kill test, mic-permission launcher), Pack 6 FGS (Voice Orb microphone FGS; 6-hour quota pushes dataSync to WorkManager), Pack 8 Performance (cold start, GGUF native heap, LMK budget, StrictMode), Pack 9 Testing (M16 soundItOut, Turbine FakeLexiRepo, lexicon migration tests).
+
+Working notes (tuned to this repo): `~/workspace/research_notes/kotlin-android-master-handbook-notes.md` (1,539 lines) on Phoenix's side, with a changelog at the top.
