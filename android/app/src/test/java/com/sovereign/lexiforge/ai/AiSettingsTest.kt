@@ -74,6 +74,37 @@ class AiSettingsTest {
         assertTrue(AiSettings.shouldApplyAiConfig(base, base.copy(apiKey = "sk-test")))
     }
 
+    @Test fun `corrupt stored engine mode falls back to offline fast path and raises a one-time reset notice`() {
+        values["engine_mode"] = "BOGUS_MODE"
+        val settings = AiSettings(context, secrets)
+        val config = settings.load()
+        assertEquals(AiEngineMode.OFFLINE_FAST_PATH, config.engineMode)
+        // The corrupt value is repaired to the fallback so it cannot re-trigger.
+        assertEquals("OFFLINE_FAST_PATH", values["engine_mode"])
+        // One-time: the first take returns the notice, the second returns null.
+        assertEquals(AiSettings.SETTINGS_RESET_NOTICE, settings.takeSettingsResetNotice())
+        assertNull(settings.takeSettingsResetNotice())
+        // A later load does not re-arm the notice.
+        settings.load()
+        assertNull(settings.takeSettingsResetNotice())
+    }
+
+    @Test fun `corrupt stored mode with legacy boost falls back to cloud and still raises the notice`() {
+        values["engine_mode"] = "NOPE"
+        values["boost_enabled"] = true
+        val settings = AiSettings(context, secrets)
+        assertEquals(AiEngineMode.CLOUD_AI, settings.load().engineMode)
+        assertEquals("CLOUD_AI", values["engine_mode"])
+        assertEquals(AiSettings.SETTINGS_RESET_NOTICE, settings.takeSettingsResetNotice())
+    }
+
+    @Test fun `valid stored engine mode raises no reset notice`() {
+        values["engine_mode"] = "CLOUD_AI"
+        val settings = AiSettings(context, secrets)
+        assertEquals(AiEngineMode.CLOUD_AI, settings.load().engineMode)
+        assertNull(settings.takeSettingsResetNotice())
+    }
+
     @Test fun `sfx toggle persists across loads`() {
         val settings = AiSettings(context, secrets)
         assertTrue(settings.isSfxEnabled())

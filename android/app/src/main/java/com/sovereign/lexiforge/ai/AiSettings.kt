@@ -20,6 +20,14 @@ class AiSettings(context: Context, private val apiKeys: ApiKeyStore = KeystoreAp
     var apiKeyError: String? = null
         private set
 
+    /**
+     * Set by [load] when the stored engine mode could not be parsed (m9).
+     * Read it via [takeSettingsResetNotice], which clears the pending flag so
+     * the notice is shown once per corrupt-reset event, never on every launch.
+     */
+    var settingsResetNotice: String? = null
+        private set
+
     private fun loadApiKey(): String {
         apiKeyError = null
         return runCatching {
@@ -50,9 +58,23 @@ class AiSettings(context: Context, private val apiKeys: ApiKeyStore = KeystoreAp
 
     fun load(): AiConfig {
         val stored = prefs.getString(KEY_MODE, null)
-        val mode = stored?.let { runCatching { AiEngineMode.valueOf(it) }.getOrNull() }
-            ?: if (prefs.getBoolean(LEGACY_KEY_BOOST, false)) AiEngineMode.CLOUD_AI
-            else AiEngineMode.OFFLINE_FAST_PATH
+        val parsed = stored?.let { runCatching { AiEngineMode.valueOf(it) }.getOrNull() }
+        // Fallback values unchanged (m9): legacy boost still selects cloud,
+        // anything else still selects the offline fast path (StubOfflineLlmProvider).
+        val fallback = if (prefs.getBoolean(LEGACY_KEY_BOOST, false)) AiEngineMode.CLOUD_AI
+        else AiEngineMode.OFFLINE_FAST_PATH
+        if (stored != null && parsed == null) {
+            // m9: a corrupt stored mode used to fall back silently. Persist
+            // the fallback so the corrupt value cannot re-trigger, and arm
+            // the one-time notice; the effective config is the same fallback.
+            prefs.edit()
+                .putString(KEY_MODE, fallback.name)
+                .putBoolean(KEY_CORRUPT_MODE_NOTICE_PENDING, true)
+                .apply()
+        }
+        settingsResetNotice =
+            if (prefs.getBoolean(KEY_CORRUPT_MODE_NOTICE_PENDING, false)) SETTINGS_RESET_NOTICE else null
+        val mode = parsed ?: fallback
         return AiConfig(
             engineMode = mode,
             baseUrl = prefs.getString(KEY_BASE_URL, DEFAULT_BASE_URL) ?: DEFAULT_BASE_URL,
@@ -61,6 +83,19 @@ class AiSettings(context: Context, private val apiKeys: ApiKeyStore = KeystoreAp
             soundItOutRate = prefs.getFloat(KEY_RATE, DEFAULT_RATE),
             selectedGgufFile = prefs.getString(KEY_SELECTED_GGUF, null),
         )
+    }
+
+    /**
+     * Returns the one-time corrupt-settings notice, if one is pending, and
+     * clears it so it is never shown again for this event. A later
+     * corruption re-arms it via [load]; a plain re-load does not.
+     */
+    fun takeSettingsResetNotice(): String? {
+        if (!prefs.getBoolean(KEY_CORRUPT_MODE_NOTICE_PENDING, false)) return null
+        prefs.edit().remove(KEY_CORRUPT_MODE_NOTICE_PENDING).apply()
+        val notice = settingsResetNotice ?: SETTINGS_RESET_NOTICE
+        settingsResetNotice = null
+        return notice
     }
 
     fun save(config: AiConfig) {
@@ -122,6 +157,10 @@ class AiSettings(context: Context, private val apiKeys: ApiKeyStore = KeystoreAp
 
     companion object {
         private const val KEY_MODE = "engine_mode"
+        private const val KEY_CORRUPT_MODE_NOTICE_PENDING = "corrupt_mode_notice_pending"
+        /** Copy shown once when a stored AI mode could not be read (m9). */
+        const val SETTINGS_RESET_NOTICE =
+            "Your AI settings couldn't be read, so they were reset to defaults."
         private const val LEGACY_KEY_BOOST = "boost_enabled"
         private const val KEY_BASE_URL = "boost_base_url"
         private const val KEY_MODEL = "boost_model"

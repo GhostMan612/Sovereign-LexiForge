@@ -88,7 +88,7 @@ fun SettingsSheet(
     var draftBaseUrl by remember { mutableStateOf(config.baseUrl) }
     var draftModel by remember { mutableStateOf(config.model) }
     var draftApiKey by remember { mutableStateOf(config.apiKey) }
-    var settingsError by remember { mutableStateOf(app.settings.apiKeyError) }
+    var settingsError by remember { mutableStateOf(app.settings.takeSettingsResetNotice() ?: app.settings.apiKeyError) }
     val ggufModels = remember { mutableStateListOf<Pair<String, Long>>() }
     val engineBusy by app.engineBusy.collectAsStateWithLifecycle()
     val sfxOn by app.soundscape.sfxEnabled.collectAsStateWithLifecycle()
