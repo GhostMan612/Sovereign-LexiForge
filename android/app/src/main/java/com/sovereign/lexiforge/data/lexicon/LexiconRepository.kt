@@ -1,7 +1,6 @@
 package com.sovereign.lexiforge.data.lexicon
 
 import android.content.Context
-import android.database.sqlite.SQLiteDatabase
 import android.util.Log
 import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
@@ -19,7 +18,7 @@ import kotlin.concurrent.write
  */
 class LexiconRepository internal constructor(
     private val context: Context,
-    private val openReadOnly: (File) -> SQLiteDatabase,
+    private val openReadOnly: (File) -> LexiconDatabase,
 ) {
     constructor(context: Context) : this(
         context = context,
@@ -27,7 +26,7 @@ class LexiconRepository internal constructor(
         // and replaceDatabase()'s .bak rollback moves only lexicon.db, so a WAL
         // asset would orphan -wal/-shm sidecars. No WAL/busy_timeout pragmas
         // here — see ARCHITECTURE.md, "Lexicon journal mode: DELETE by design".
-        openReadOnly = { file -> SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY) },
+        openReadOnly = BundledLexiconDatabase::openReadOnly,
     )
 
     companion object {
@@ -95,10 +94,18 @@ class LexiconRepository internal constructor(
          * path (`ensureOpen`) so both sources face the same checks. [source] labels the
          * asset origin in failure messages ("Downloaded" or "Bundled").
          */
-        fun validateOpenDatabase(database: SQLiteDatabase, source: String = "Downloaded") {
-            database.rawQuery("PRAGMA quick_check", null).use { cursor ->
-                check(cursor.moveToFirst() && cursor.getString(0) == "ok" && !cursor.moveToNext()) {
-                    "$source lexicon failed SQLite quick_check"
+        fun validateOpenDatabase(database: LexiconDatabase, source: String = "Downloaded") {
+            val fts5 = supportsFts5(database)
+            // An unavailable virtual-table module can make a global quick_check fail.
+            // Still validate every core table in degraded mode, without querying FTS.
+            val integrityChecks = if (fts5) listOf("PRAGMA quick_check") else {
+                REQUIRED_TABLES.filterNot { it == "lexicon_fts" }.map { "PRAGMA quick_check('$it')" }
+            }
+            integrityChecks.forEach { sql ->
+                database.rawQuery(sql, null).use { cursor ->
+                    check(cursor.moveToFirst() && cursor.getString(0) == "ok" && !cursor.moveToNext()) {
+                        "$source lexicon failed SQLite quick_check"
+                    }
                 }
             }
             // m24: the `.bak` rollback in replaceDatabase() moves only the
@@ -171,9 +178,11 @@ class LexiconRepository internal constructor(
             check(badPieRoots == 0L) {
                 "Downloaded lexicon has $badPieRoots pie_roots rows with missing core_meaning or etym_node_id"
             }
-            val ftsRows = singleLong(database, "SELECT COUNT(*) FROM lexicon_fts")
-            check(ftsRows * 100L >= actualWords * MIN_FTS_PERCENT_OF_WORDS) {
-                "Downloaded lexicon FTS index under-populated: $ftsRows rows for $actualWords words"
+            if (fts5) {
+                val ftsRows = singleLong(database, "SELECT COUNT(*) FROM lexicon_fts")
+                check(ftsRows * 100L >= actualWords * MIN_FTS_PERCENT_OF_WORDS) {
+                    "Downloaded lexicon FTS index under-populated: $ftsRows rows for $actualWords words"
+                }
             }
             val wordsWithPhonetics = singleLong(
                 database,
@@ -194,13 +203,19 @@ class LexiconRepository internal constructor(
             }
         }
 
-        private fun singleLong(database: SQLiteDatabase, sql: String): Long =
+        private fun supportsFts5(database: LexiconDatabase): Boolean = runCatching {
+            database.rawQuery("SELECT sqlite_compileoption_used('ENABLE_FTS5')", null).use { cursor ->
+                cursor.moveToFirst() && cursor.getLong(0) == 1L
+            }
+        }.getOrDefault(false)
+
+        private fun singleLong(database: LexiconDatabase, sql: String): Long =
             database.rawQuery(sql, null).use { cursor ->
                 if (cursor.moveToFirst()) cursor.getLong(0) else -1L
             }
     }
 
-    private var db: SQLiteDatabase? = null
+    private var db: LexiconDatabase? = null
     @Volatile private var cachedDailyPick: Pair<Long, String>? = null
     private val databaseLock = ReentrantReadWriteLock()
 
@@ -321,6 +336,11 @@ class LexiconRepository internal constructor(
 
     fun isReady(): Boolean = databaseLock.read { ensureOpen() != null }
 
+    /** Capability of the actual open lexicon connection, not the OS SQLite build. */
+    fun hasFts5Support(): Boolean = databaseLock.read {
+        ensureOpen()?.let(::supportsFts5) ?: false
+    }
+
     /** Reads the db_meta table written by build_lexicon.py. */
     fun readMeta(): Map<String, String> {
         return databaseLock.read {
@@ -328,7 +348,9 @@ class LexiconRepository internal constructor(
         val out = mutableMapOf<String, String>()
         runCatching {
             database.rawQuery("SELECT key, value FROM db_meta", null).use { cursor ->
-                while (cursor.moveToNext()) out[cursor.getString(0)] = cursor.getString(1)
+                while (cursor.moveToNext()) {
+                    cursor.getString(0)?.let { key -> out[key] = cursor.getString(1).orEmpty() }
+                }
             }
         }
         return out
@@ -408,7 +430,7 @@ class LexiconRepository internal constructor(
      * re-run `quick_check` over the whole asset per process start.
      */
     @Synchronized
-    private fun ensureOpen(): SQLiteDatabase? {
+    private fun ensureOpen(): LexiconDatabase? {
         if (db?.isOpen == true) return db
         val dbFile = File(context.filesDir, "lexicon.db")
         val backupFile = File(context.filesDir, "lexicon.db.bak")
@@ -452,6 +474,7 @@ class LexiconRepository internal constructor(
 
     fun reverseSearch(query: String, limit: Int = 15): List<Pair<Long, String>> {
         return databaseLock.read {
+        if (limit <= 0) return emptyList()
         val database = ensureOpen() ?: return emptyList()
         // Parameter binding prevents SQL injection, while quoting every token prevents FTS5 operator injection.
         val rawTokens = query.trim().lowercase(Locale.ROOT)
@@ -480,10 +503,13 @@ class LexiconRepository internal constructor(
                     }
                 }
             }
-            val terms = (listOf(token) + synonyms).map { term -> "\"${term.replace("\"", "\"\"")}\"" }
-            if (terms.size == 1) terms[0] else "(${terms.joinToString(" OR ")})"
+            (listOf(token) + synonyms).distinct()
         }
-        val ftsQuery = groups.joinToString(" AND ")
+        if (!supportsFts5(database)) return reverseSearchLike(database, groups, limit)
+        val ftsQuery = groups.joinToString(" AND ") { group ->
+            val quoted = group.map { term -> "\"${term.replace("\"", "\"\"")}\"" }
+            if (quoted.size == 1) quoted[0] else "(${quoted.joinToString(" OR ")})"
+        }
         val candidateLimit = maxOf(limit * 8, 200)
         val results = mutableListOf<Pair<Long, String>>()
         runCatching {
@@ -511,12 +537,49 @@ class LexiconRepository internal constructor(
                    LIMIT ?""",
                 arrayOf(ftsQuery, candidateLimit.toString(), limit.toString()),
             ).use { c ->
-                while (c.moveToNext()) results += c.getLong(0) to c.getString(1)
+                while (c.moveToNext()) results += c.getLong(0) to c.getString(1).orEmpty()
             }
+        }.onFailure {
+            // If a connection's reported capability is stale, ordinary sense lookup
+            // remains usable; a broken FTS query must not crash the search UI.
+            return reverseSearchLike(database, groups, limit)
         }
         return results
         }
     }
+
+    private fun reverseSearchLike(
+        database: LexiconDatabase,
+        groups: List<List<String>>,
+        limit: Int,
+    ): List<Pair<Long, String>> = runCatching {
+        val where = groups.joinToString(" AND ") { group ->
+            group.joinToString(" OR ", prefix = "(", postfix = ")") {
+                "LOWER(s.definition) LIKE ? ESCAPE '\\'"
+            }
+        }
+        val arguments = groups.flatten().map { term ->
+            "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        } + limit.toString()
+        val results = mutableListOf<Pair<Long, String>>()
+        database.rawQuery(
+            """SELECT w.id, w.lemma,
+                      MIN(
+                          (CASE WHEN w.lemma = w.lemma_lower THEN 0 ELSE 1 END) * 100000000000000 +
+                          (CASE WHEN w.freq_rank < 0 THEN 0 WHEN w.freq_rank > 9999999 THEN 9999999 ELSE w.freq_rank END) * 10000000 +
+                          w.id
+                      ) AS rank_key
+               FROM senses s JOIN words w ON w.id = s.word_id
+               WHERE $where
+               GROUP BY w.lemma_lower
+               ORDER BY rank_key ASC
+               LIMIT ?""",
+            arguments.toTypedArray(),
+        ).use { cursor ->
+            while (cursor.moveToNext()) results += cursor.getLong(0) to cursor.getString(1).orEmpty()
+        }
+        results
+    }.getOrDefault(emptyList())
 
     fun lookupDossier(lemma: String): WordDossier? {
         return databaseLock.read {
@@ -539,7 +602,7 @@ class LexiconRepository internal constructor(
                 while (sc.moveToNext()) {
                     senses += WordSense(
                         order = sc.getInt(0),
-                        definition = sc.getString(1),
+                        definition = sc.getString(1).orEmpty(),
                         tags = sc.getString(2)?.split("|")?.filter { it.isNotBlank() } ?: emptyList(),
                         example = sc.getString(3),
                     )
@@ -553,7 +616,7 @@ class LexiconRepository internal constructor(
                 arrayOf(wid.toString()),
             ).use { mc ->
                 while (mc.moveToNext()) {
-                    morphemes += MorphemePart(mc.getString(0), mc.getString(1), mc.getString(2))
+                    morphemes += MorphemePart(mc.getString(0).orEmpty(), mc.getString(1).orEmpty(), mc.getString(2))
                 }
             }
             val doublets = mutableListOf<String>()
@@ -571,13 +634,13 @@ class LexiconRepository internal constructor(
                    ORDER BY rank_key ASC""",
                 arrayOf(wid.toString(), wid.toString(), wid.toString()),
             ).use { dc ->
-                while (dc.moveToNext()) doublets += dc.getString(0)
+                while (dc.moveToNext()) doublets += dc.getString(0).orEmpty()
             }
 
             return WordDossier(
                 id = wid,
-                lemma = c.getString(1),
-                pos = c.getString(2),
+                lemma = c.getString(1).orEmpty(),
+                pos = c.getString(2).orEmpty(),
                 ipa = c.getString(3),
                 syllableText = c.getString(4),
                 syllableCount = if (c.isNull(5)) null else c.getInt(5),
@@ -607,9 +670,9 @@ class LexiconRepository internal constructor(
             arrayOf(lemma.lowercase(Locale.ROOT)),
         ).use { c ->
             if (!c.moveToFirst()) return emptyList()
-            pri = c.getString(0)
-            tail = c.getString(1)
-            vow = c.getString(2)
+            pri = c.getString(0).orEmpty()
+            tail = c.getString(1).orEmpty()
+            vow = c.getString(2).orEmpty()
         }
 
         val sylFilter = if (syllables != null) "AND w.syllable_count = ?" else ""
@@ -657,7 +720,7 @@ class LexiconRepository internal constructor(
                 }
                 out += RhymeMatch(
                     wordId = c.getLong(0),
-                    lemma = c.getString(1),
+                    lemma = c.getString(1).orEmpty(),
                     syllableCount = if (c.isNull(2)) null else c.getInt(2),
                     stressPattern = c.getString(3),
                     tier = tier,
@@ -692,10 +755,10 @@ class LexiconRepository internal constructor(
                 out += EtymologyNode(
                     id = c.getLong(0),
                     depth = c.getInt(1),
-                    relType = c.getString(2),
-                    langCode = c.getString(3),
-                    eraLabel = c.getString(4),
-                    lemma = c.getString(5),
+                    relType = c.getString(2).orEmpty(),
+                    langCode = c.getString(3).orEmpty(),
+                    eraLabel = c.getString(4).orEmpty(),
+                    lemma = c.getString(5).orEmpty(),
                     gloss = c.getString(6),
                     wordId = if (c.isNull(7)) null else c.getLong(7),
                 )
@@ -735,7 +798,7 @@ class LexiconRepository internal constructor(
             arrayOf(wordId.toString(), relation),
         ).use { c ->
             while (c.moveToNext()) {
-                out += OntologyNeighbor(c.getLong(0), c.getString(1), c.getString(2))
+                out += OntologyNeighbor(c.getLong(0), c.getString(1).orEmpty(), c.getString(2).orEmpty())
             }
         }
         return out
@@ -792,10 +855,10 @@ class LexiconRepository internal constructor(
                 out += EtymologyNode(
                     id = c.getLong(0),
                     depth = c.getInt(1),
-                    relType = c.getString(2),
-                    langCode = c.getString(3),
-                    eraLabel = c.getString(4),
-                    lemma = c.getString(5),
+                    relType = c.getString(2).orEmpty(),
+                    langCode = c.getString(3).orEmpty(),
+                    eraLabel = c.getString(4).orEmpty(),
+                    lemma = c.getString(5).orEmpty(),
                     gloss = c.getString(6),
                     wordId = if (c.isNull(7)) null else c.getLong(7),
                 )

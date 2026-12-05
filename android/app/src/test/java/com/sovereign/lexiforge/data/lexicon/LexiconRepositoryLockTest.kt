@@ -1,8 +1,6 @@
 package com.sovereign.lexiforge.data.lexicon
 
 import android.content.Context
-import android.database.Cursor
-import android.database.sqlite.SQLiteDatabase
 import io.mockk.*
 import org.junit.Assert.*
 import org.junit.Rule
@@ -19,8 +17,8 @@ class LexiconRepositoryLockTest {
     @Test fun `invalidate waits for a query cursor to finish`() {
         temporary.newFile("lexicon.db")
         val context = mockk<Context>()
-        val database = mockk<SQLiteDatabase>(relaxed = true)
-        val cursor = mockk<Cursor>(relaxed = true)
+        val database = mockk<LexiconDatabase>(relaxed = true)
+        val cursor = mockk<LexiconCursor>(relaxed = true)
         val reading = CountDownLatch(1)
         val finishReading = CountDownLatch(1)
         val invalidating = CountDownLatch(1)
@@ -32,11 +30,9 @@ class LexiconRepositoryLockTest {
             check(finishReading.await(5, TimeUnit.SECONDS))
             false
         }
-        mockkStatic(SQLiteDatabase::class)
-        every { SQLiteDatabase.openDatabase(any<String>(), any(), any<Int>()) } returns database
         val executor = Executors.newFixedThreadPool(2)
         try {
-            val repository = LexiconRepository(context)
+            val repository = LexiconRepository(context) { database }
             val query = executor.submit { repository.readMeta() }
             assertTrue(reading.await(5, TimeUnit.SECONDS))
             val close = executor.submit { invalidating.countDown(); repository.invalidate() }
@@ -51,7 +47,6 @@ class LexiconRepositoryLockTest {
         } finally {
             finishReading.countDown()
             executor.shutdownNow()
-            unmockkStatic(SQLiteDatabase::class)
         }
     }
 }

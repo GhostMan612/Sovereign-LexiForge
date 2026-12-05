@@ -27,6 +27,8 @@ android {
             cmake {
                 cppFlags += "-std=c++17"
                 arguments += "-DANDROID_STL=c++_shared"
+                // NDK r27: align every app/llama shared library, not only bundled SQLite.
+                arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
             }
         }
 
@@ -81,6 +83,9 @@ dependencies {
     implementation("androidx.room:room-runtime:$roomVersion")
     implementation("androidx.room:room-ktx:$roomVersion")
     ksp("androidx.room:room-compiler:$roomVersion")
+
+    // Lexicon only: OEM SQLite often omits FTS5. Room's studio.db keeps its own driver.
+    implementation("androidx.sqlite:sqlite-bundled:2.6.2")
 
     // Coroutines & JSON
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
