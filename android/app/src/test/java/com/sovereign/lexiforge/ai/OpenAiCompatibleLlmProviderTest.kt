@@ -67,7 +67,12 @@ class OpenAiCompatibleLlmProviderTest {
         MockWebServer().use { server ->
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest) =
-                    MockResponse().setBodyDelay(30, TimeUnit.SECONDS).setBody(CHAT_RESPONSE)
+                    // Delay the HEADERS too, not just the body: MockWebServer sends
+                    // headers immediately, so without this the response can resume
+                    // the coroutine before the test thread cancels it, and the
+                    // cancel then races (or never fires) instead of deterministically
+                    // cancelling the in-flight call.
+                    MockResponse().setHeadersDelay(30, TimeUnit.SECONDS).setBodyDelay(30, TimeUnit.SECONDS).setBody(CHAT_RESPONSE)
             }
             server.start()
             val cancelled = CompletableDeferred<IOException>()
