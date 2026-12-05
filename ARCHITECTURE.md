@@ -39,6 +39,15 @@ flowchart TB
 - **`lexicon.db` (Read-Only SQLite)**: Pre-compiled on desktop and copied atomically into `context.filesDir/lexicon.db` (upgradable via `LexiconDownloadManager` or `etl/push_lexicon.py`). Opened strictly `OPEN_READONLY` behind synchronized initialization in `LexiconRepository`.
 - **`studio.db` (Read-Write Room)**: Stores `mind_maps`, `map_nodes`, `map_edges`, and `lyric_lines`. Uses `@Upsert` on `mind_maps` so saving map metadata never triggers foreign-key cascade deletes on child nodes or lyrics.
 
+#### Lexicon journal mode: DELETE by design (audit m22, 2026-12-04)
+The lexicon asset stays in **DELETE journal mode, read-only, with no WAL / `busy_timeout` pragmas** — benign by design, not an oversight. Verified at `main` @ `1f23eed`:
+- The app opens the lexicon strictly read-only: `SQLiteDatabase.openDatabase(..., SQLiteDatabase.OPEN_READONLY)` (`LexiconRepository.kt:26`); candidate files are validated through the same read-only open (`validateDatabaseFile`, `:190-195`).
+- The ETL builds the asset in a single-writer batch process and explicitly finishes in DELETE mode: `PRAGMA journal_mode = DELETE` in `finalize_db` (`etl/build_lexicon.py:837`), before `ANALYZE`/`VACUUM`. (The build uses `journal_mode = MEMORY` mid-build for speed, `:864` — the shipped file is DELETE.)
+- There is no concurrent reader/writer contention to resolve, so WAL buys nothing and `busy_timeout` has nothing to time out on.
+- `replaceDatabase()` (`LexiconRepository.kt:202-240`) swaps only `lexicon.db` ↔ `lexicon.db.bak` and rolls back by moving the `.bak` back; it never moves or deletes `-wal`/`-shm` sidecars. Switching the asset to WAL would orphan those sidecars on swap and on rollback.
+- **Rule:** do not add pragmas to the lexicon connects "for completeness". `busy_timeout=5000` belongs in exactly two places, *if* they ever need it: (a) the ETL build connection, if a future build ever writes from more than one process (it does not today); (b) the Room `studio.db` connection, if Mind Map writes ever collide with reads — verify before adding.
+- Correction to the audit's wording: the finding said "no foreign-key pragmas on any connect", but the ETL build connection *does* enable them — `etl/schema.sql:1` sets `PRAGMA foreign_keys = ON`, and the build executes `schema.sql` (`etl/build_lexicon.py:865`). The app's read-only opens do not set it, and do not need to: the app never writes to the lexicon. Future audits should cite this note instead of re-filing m22.
+
 ### 2. Native `llama.cpp` JNI Layer (`android/app/src/main/cpp/`)
 - Targets **`arm64-v8a` only** (NDK 27, CMake 3.22, pinned `llama.cpp` `v1.0.0-b12359-b1b770d` via CMake `FetchContent`).
 - Packages `liblexiforge_llama.so`, `libllama.so`, `libggml*.so`, and `libc++_shared.so` directly inside the APK.
