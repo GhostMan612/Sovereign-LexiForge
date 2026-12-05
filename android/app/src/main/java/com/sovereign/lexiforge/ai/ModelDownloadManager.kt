@@ -47,6 +47,17 @@ class ModelDownloadManager internal constructor(
             ?.forEach { it.delete() }
     }
 
+    // Restored 2026-12-04: PR-A (m2) deleted this as dead at 581c27a, but PR-G
+    // (#16, merged first) wires it into the splash readiness gate
+    // (SplashOverlay.checkSplashReadiness). It is the live path for listing
+    // installed GGUF models; do not delete without rewiring that call site.
+    fun installedModels(): List<Pair<String, Long>> =
+        modelDir.listFiles()
+            ?.filter { it.isFile && it.extension.equals("gguf", ignoreCase = true) }
+            ?.map { it.name to it.length() }
+            ?.sortedBy { it.first }
+            ?: emptyList()
+
     @Synchronized
     fun download(tier: GgufTier, requiredFreeMb: Long = tier.sizeMb + 250) {
         val freeMb = freeStorageMb(context.filesDir)
