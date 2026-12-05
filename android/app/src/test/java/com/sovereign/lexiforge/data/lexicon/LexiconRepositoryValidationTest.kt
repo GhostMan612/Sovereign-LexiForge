@@ -120,6 +120,17 @@ class LexiconRepositoryValidationTest {
         buildDb().use { LexiconRepository.validateOpenDatabase(it) }
     }
 
+    @Test fun `WAL-mode DB fails validation`() {
+        // m24: a WAL-mode DB must never be installed or served, because the
+        // .bak rollback moves only the main file and would silently drop
+        // uncheckpointed -wal data.
+        buildDb(mutate = { it.execute("PRAGMA journal_mode=WAL") }).use { db ->
+            assertThrows(IllegalStateException::class.java) {
+                LexiconRepository.validateOpenDatabase(db)
+            }
+        }
+    }
+
     @Test fun `missing pie_roots table fails validation`() {
         buildDb(includePieRootsTable = false).use { db ->
             assertThrows(IllegalStateException::class.java) {

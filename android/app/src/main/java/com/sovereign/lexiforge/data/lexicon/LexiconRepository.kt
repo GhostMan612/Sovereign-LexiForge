@@ -45,6 +45,16 @@ class LexiconRepository internal constructor(
          */
         const val EXPECTED_SCHEMA_VERSION = "2"
         /**
+         * m24: the only journal mode the lexicon asset may use. The `.bak`
+         * rollback in [LexiconRepository.replaceDatabase] moves only the main
+         * DB file: a WAL-mode database keeps uncheckpointed data in its
+         * `-wal` sidecar, which is not moved with it, so restoring the
+         * `.bak` would silently drop that data. The asset stays
+         * DELETE-mode, read-only, by deliberate decision (wave-2 Spec 8 /
+         * m22); the mode itself is never changed here, only asserted.
+         */
+        const val EXPECTED_JOURNAL_MODE = "delete"
+        /**
          * Minimum `lexicon_fts` rows as a percentage of `words`.
          * Shipped v0.2.0-alpha slim measures 100% (175,679/175,679, re-queried
          * read-only from release-check/lexicon.db, 2026-12-04); the 90% floor
@@ -90,6 +100,20 @@ class LexiconRepository internal constructor(
                 check(cursor.moveToFirst() && cursor.getString(0) == "ok" && !cursor.moveToNext()) {
                     "$source lexicon failed SQLite quick_check"
                 }
+            }
+            // m24: the `.bak` rollback in replaceDatabase() moves only the
+            // main DB file, so a WAL-mode database would silently lose its
+            // uncheckpointed `-wal` data on rollback. The asset stays
+            // DELETE-mode by deliberate decision (wave-2 Spec 8 / m22), so
+            // anything else fails the gate here, before it can be installed
+            // or served. Reading PRAGMA journal_mode on a read-only handle
+            // reports the mode without changing it.
+            val journalMode = database.rawQuery("PRAGMA journal_mode", null).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+            check(journalMode == EXPECTED_JOURNAL_MODE) {
+                "$source lexicon has unsupported journal_mode: ${journalMode ?: "unknown"} " +
+                    "(expected $EXPECTED_JOURNAL_MODE; .bak rollback is only safe in DELETE mode)"
             }
             val presentTables = mutableSetOf<String>()
             database.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table'", null).use { cursor ->
@@ -207,6 +231,17 @@ class LexiconRepository internal constructor(
         require(candidate.exists() && candidate.length() > 0L) { "Candidate lexicon file is missing or empty" }
         val dbFile = File(context.filesDir, "lexicon.db")
         val backupFile = File(context.filesDir, "lexicon.db.bak")
+        // m24: the .bak rollback below moves only the main DB file. A
+        // WAL-mode database keeps uncheckpointed data in its -wal sidecar,
+        // which is not moved with it, so restoring the .bak would silently
+        // drop that data. Fail loudly here, before touching anything, if
+        // either side is not DELETE-mode: the installed DB (whose .bak
+        // restore the rollback relies on) and the candidate (whose future
+        // rollbacks would rely on it).
+        if (dbFile.exists()) {
+            requireDeleteJournalMode(dbFile, "Installed")
+        }
+        requireDeleteJournalMode(candidate, "Candidate")
         invalidateLocked()
         backupFile.delete()
         val hadExisting = dbFile.exists()
@@ -239,6 +274,35 @@ class LexiconRepository internal constructor(
                 db = runCatching { openReadOnly(dbFile) }.getOrNull()
             }
             throw error
+        }
+    }
+
+    /**
+     * m24: reads `PRAGMA journal_mode` on [file] without changing it (the
+     * handle is read-only) and returns the mode, or null if it cannot be
+     * read. A missing/unreadable mode is treated as unknown by callers, so
+     * a failure to read fails closed rather than assuming DELETE.
+     */
+    private fun readJournalMode(file: File): String? =
+        runCatching {
+            openReadOnly(file).use { database ->
+                database.rawQuery("PRAGMA journal_mode", null).use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+            }
+        }.getOrNull()
+
+    /**
+     * m24: fails loudly unless [file] is a DELETE-mode database. Used by
+     * [replaceDatabase] before any file is moved, because the .bak rollback
+     * is only safe in DELETE mode; see [EXPECTED_JOURNAL_MODE]. The mode
+     * itself is never changed.
+     */
+    private fun requireDeleteJournalMode(file: File, label: String) {
+        val mode = readJournalMode(file)
+        check(mode == EXPECTED_JOURNAL_MODE) {
+            "$label lexicon has journal_mode ${mode ?: "unknown"}, expected $EXPECTED_JOURNAL_MODE; " +
+                "refusing to swap because the .bak rollback is only safe in DELETE mode"
         }
     }
 
@@ -350,6 +414,15 @@ class LexiconRepository internal constructor(
         val backupFile = File(context.filesDir, "lexicon.db.bak")
         if (!dbFile.exists() && backupFile.exists()) {
             runCatching { moveAtomically(backupFile, dbFile) }
+            // m24: a .bak written before the journal-mode guard (or by any
+            // other path) may be WAL-mode; serving it would leave the next
+            // swap without a safe rollback, and replaceDatabase() would
+            // refuse to swap it at all. Discard it so the bundled asset
+            // reinstalls below instead of serving an un-updatable DB.
+            if (dbFile.exists() && readJournalMode(dbFile) != EXPECTED_JOURNAL_MODE) {
+                Log.w("LexiconRepository", "Restored lexicon.db.bak is not DELETE journal mode; discarding it")
+                runCatching { dbFile.delete() }
+            }
         }
         if (!dbFile.exists()) {
             // Copy to a temp file first so a failed copy is never mistaken for a valid DB.

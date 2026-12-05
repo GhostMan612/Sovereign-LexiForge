@@ -334,6 +334,56 @@ class LexiconDownloadManagerTest {
         repo.invalidate()
     }
 
+    private fun setWalJournalMode(file: File) {
+        DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}").use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("PRAGMA journal_mode=WAL")
+            }
+        }
+    }
+
+    @Test fun `replaceDatabase refuses WAL-mode candidate and leaves installed DB untouched`() {
+        // m24: the swap must fail before any file is moved, so the installed
+        // DELETE-mode DB keeps serving and the candidate is not consumed.
+        val filesDir = temporary.newFolder("files_wal_candidate")
+        createLexiconDb(File(filesDir, "lexicon.db"), tag = "original-good")
+        val candidate = temporary.newFile("cand_wal.db")
+        createLexiconDb(candidate, tag = "wal-candidate")
+        setWalJournalMode(candidate)
+
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+        assertEquals("original-good", repo.readMeta()["profile"])
+
+        assertThrows(IllegalStateException::class.java) {
+            repo.replaceDatabase(candidate)
+        }
+        assertEquals("original-good", repo.readMeta()["profile"])
+        assertTrue(candidate.exists())
+        assertFalse(File(filesDir, "lexicon.db.bak").exists())
+        repo.invalidate()
+    }
+
+    @Test fun `replaceDatabase refuses WAL-mode installed DB and leaves it untouched`() {
+        // m24: a WAL-mode installed DB has no safe .bak rollback (its -wal
+        // sidecar would not be moved), so the swap must not run at all.
+        val filesDir = temporary.newFolder("files_wal_installed")
+        val installed = File(filesDir, "lexicon.db")
+        createLexiconDb(installed, tag = "original-good")
+        setWalJournalMode(installed)
+        val candidate = temporary.newFile("cand_good.db")
+        createLexiconDb(candidate, tag = "replacement")
+
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+        assertThrows(IllegalStateException::class.java) {
+            repo.replaceDatabase(candidate)
+        }
+        assertTrue(installed.exists())
+        assertTrue(candidate.exists())
+        assertFalse(File(filesDir, "lexicon.db.bak").exists())
+        assertEquals("original-good", repo.readMeta()["profile"])
+        repo.invalidate()
+    }
+
     @Test fun `reverseSearch ranks petrichor ahead of earlier-rowid distractor`() {
         val filesDir = temporary.newFolder("files_fts")
         val dbFile = File(filesDir, "lexicon.db")

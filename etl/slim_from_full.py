@@ -14,6 +14,54 @@ from build_lexicon import apply_mobile_slim, finalize_db
 
 HERE = Path(__file__).resolve().parent
 
+SQLITE_MAGIC = b"SQLite format 3\x00"
+EXPECTED_JOURNAL_MODE = "delete"
+
+
+def require_delete_journal_mode(path: Path) -> str:
+    """Fail loudly unless `path` is a valid SQLite DB in DELETE journal mode.
+
+    `shutil.copyfile` copies only the main DB file: a WAL-mode database
+    keeps uncheckpointed data in its `-wal` sidecar, which would be left
+    behind, so the copy would silently lose data. The lexicon asset stays
+    DELETE-mode, read-only, by deliberate decision (wave-2 Spec 8 / m22,
+    audit m24) — the mode is asserted here, never changed. Returns the
+    journal mode (`"delete"`).
+
+    The mode is read from the file header (bytes 18-19, the documented
+    file-format read/write versions: 1 = rollback/DELETE, 2 = WAL) rather
+    than via `PRAGMA journal_mode`, because opening a WAL database — even
+    read-only — creates `-wal`/`-shm` sidecars next to it, the very files
+    this guard protects against dropping.
+    """
+    path = Path(path)
+    with path.open("rb") as handle:
+        header = handle.read(20)
+    if header[: len(SQLITE_MAGIC)] != SQLITE_MAGIC:
+        raise SystemExit(f"Not a SQLite database: {path}")
+    if len(header) < 20:
+        raise SystemExit(f"Truncated SQLite header: {path}")
+    versions = header[18:20]
+    if versions == b"\x02\x02":
+        raise SystemExit(
+            f"Refusing to copy {path}: journal_mode is 'wal', expected "
+            f"'{EXPECTED_JOURNAL_MODE}' — copying only the main file would "
+            "silently drop uncheckpointed -wal data"
+        )
+    if versions != b"\x01\x01":
+        raise SystemExit(
+            f"Refusing to copy {path}: unknown journal-mode bytes {versions!r} "
+            f"(expected rollback/DELETE)"
+        )
+    wal_sidecar = path.with_name(path.name + "-wal")
+    if wal_sidecar.exists():
+        raise SystemExit(
+            f"Refusing to copy {path}: unexpected {wal_sidecar.name} sidecar — "
+            "a DELETE-mode database has no -wal file, so this copy would "
+            "silently drop uncheckpointed data"
+        )
+    return EXPECTED_JOURNAL_MODE
+
 
 def main() -> None:
     parser = argparse.ArgumentParser()
@@ -25,6 +73,10 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    # m24: copyfile() copies only the main file, so the source must be
+    # DELETE-mode (and have no -wal sidecar) or the slim DB silently loses
+    # uncheckpointed data. Fail before copying, not after.
+    require_delete_journal_mode(args.full)
     shutil.copyfile(args.full, args.out)
     conn = sqlite3.connect(args.out)
     apply_mobile_slim(conn, extra_words=tuple(args.keep_word))
