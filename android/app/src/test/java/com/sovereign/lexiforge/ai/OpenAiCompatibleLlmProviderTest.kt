@@ -2,11 +2,10 @@ package com.sovereign.lexiforge.ai
 
 import java.io.File
 import java.io.IOException
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.Call
@@ -65,55 +64,72 @@ class OpenAiCompatibleLlmProviderTest {
 
     @Test fun `M4 cancelling the turn cancels the in-flight HTTP call`() = runBlocking {
         MockWebServer().use { server ->
+            val requestReceived = CompletableDeferred<RecordedRequest>()
+            val releaseResponse = CountDownLatch(1)
             server.dispatcher = object : Dispatcher() {
-                override fun dispatch(request: RecordedRequest) =
-                    // Delay the HEADERS too, not just the body: MockWebServer sends
-                    // headers immediately, so without this the response can resume
-                    // the coroutine before the test thread cancels it, and the
-                    // cancel then races (or never fires) instead of deterministically
-                    // cancelling the in-flight call.
-                    // Keep both delays at 2 s: long enough for the test thread to
-                    // observe the request and cancel (it polls every 25 ms), but
-                    // short enough that the dispatcher's sleeping thread exits
-                    // well inside MockWebServer shutdown's 5 s awaitTermination
-                    // window — a 30 s delay made shutdown() throw IOException
-                    // ("Gave up waiting for executor to terminate") at `use` exit.
-                    MockResponse().setHeadersDelay(2, TimeUnit.SECONDS).setBodyDelay(2, TimeUnit.SECONDS).setBody(CHAT_RESPONSE)
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    requestReceived.complete(request)
+                    // Keep headers and body unsent until assertions finish, without
+                    // racing a fixed delay. Always release this gate in finally so
+                    // MockWebServer can shut down even when an assertion fails.
+                    releaseResponse.await()
+                    return MockResponse().setBody(CHAT_RESPONSE)
+                }
             }
             server.start()
-            val cancelled = CompletableDeferred<IOException>()
+            val callStarted = CompletableDeferred<Call>()
+            val callCanceled = CompletableDeferred<Call>()
+            val callFailed = CompletableDeferred<Call>()
             val client = OkHttpClient.Builder()
                 .eventListener(object : EventListener() {
+                    override fun callStart(call: Call) {
+                        callStarted.complete(call)
+                    }
+
+                    override fun canceled(call: Call) {
+                        callCanceled.complete(call)
+                    }
+
                     override fun callFailed(call: Call, ioe: IOException) {
-                        cancelled.complete(ioe)
+                        callFailed.complete(call)
                     }
                 })
                 .build()
+            val provider = OpenAiCompatibleLlmProvider(
+                baseUrl = server.url("/v1").toString(),
+                client = client,
+            )
+            val deferred = async { provider.complete("Compose a hook", "{}", emptyList()) }
             try {
-                val provider = OpenAiCompatibleLlmProvider(
-                    baseUrl = server.url("/v1").toString(),
-                    client = client,
-                )
-                val deferred = async { provider.complete("Compose a hook", "{}", emptyList()) }
-                withTimeout(10_000) { while (server.requestCount == 0) delay(25) }
+                val call = withTimeout(10_000) { callStarted.await() }
+                val request = withTimeout(10_000) { requestReceived.await() }
+                assertEquals("POST", request.method)
+                assertEquals("/v1/chat/completions", request.path)
+                assertTrue("turn must still be awaiting the response", deferred.isActive)
+                assertFalse("HTTP call must not already be canceled", call.isCanceled())
+                assertFalse("HTTP call must not already have failed", callFailed.isCompleted)
+
                 deferred.cancel()
-                val failure = withTimeout(10_000) { cancelled.await() }
-                assertTrue(failure.message?.contains("Canceled", ignoreCase = true) == true)
+                // Socket-close IOException wording varies by platform. Instead
+                // require cancellation and failure of the very same OkHttp Call.
+                withTimeout(10_000) {
+                    assertSame(call, callCanceled.await())
+                    assertTrue("coroutine cancellation must cancel the HTTP call", call.isCanceled())
+                    assertSame(call, callFailed.await())
+                    deferred.join()
+                }
+                assertTrue(deferred.isCancelled)
                 try {
                     deferred.await()
                     fail("expected the cancelled turn to abort")
                 } catch (e: CancellationException) {
                     // Expected: the caller sees cancellation.
-                } catch (e: IOException) {
-                    // Also acceptable: OkHttp's onFailure can win the race against
-                    // the coroutine cancellation delivery, so the caller may see
-                    // the bare "Canceled" IOException instead of
-                    // CancellationException. Either way the in-flight call was
-                    // aborted — proven by the callFailed assertion above — and the
-                    // turn terminated promptly instead of hanging on the 30 s body.
-                    assertTrue(e.message?.contains("Canceled", ignoreCase = true) == true)
                 }
             } finally {
+                deferred.cancel()
+                client.dispatcher.cancelAll()
+                releaseResponse.countDown()
+                client.connectionPool.evictAll()
                 client.dispatcher.executorService.shutdown()
             }
         }
