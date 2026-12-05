@@ -24,6 +24,16 @@ class FastPathRouterTest {
     private val voice = mockk<VoiceOutputEngine>(relaxed = true)
     private val router = FastPathRouter(lexicon, voice)
 
+    // M9: captures the pin/open side effects instead of the app wiring, so
+    // the tests prove the intents fire the callbacks (and nothing else).
+    private val pinned = mutableListOf<String>()
+    private val opened = mutableListOf<Pair<String, NavigationTarget>>()
+    private val actionRouter = FastPathRouter(
+        lexicon, voice,
+        onPinWord = { pinned += it },
+        onOpenWord = { word, target -> opened += word to target },
+    )
+
     @Test fun `remember I persists a preference offline before rhyme detection without speaking twice`() {
         val directory = File(temporary.root, "persona")
         val store = PersonaMemoryStore(directory)
@@ -158,5 +168,112 @@ class FastPathRouterTest {
         assertEquals("", turn?.spokenReply)
         verify(exactly = 1) { voice.soundItOut(listOf("melancholy")) }
         verify(exactly = 0) { voice.soundItOut(emptyList()) }
+    }
+
+    // -- M9: pin_to_mindmap -------------------------------------------------
+
+    @Test
+    fun `pin to mind map pins the named word and confirms it`() {
+        val turn = actionRouter.tryHandle("pin melancholy to my mind map")
+        assertEquals("Pinned melancholy to your mind map.", turn?.spokenReply)
+        assertEquals(listOf("melancholy"), turn?.suggestedWords)
+        assertEquals(listOf("pin_to_mindmap(melancholy)"), turn?.toolEvents)
+        assertEquals(listOf("melancholy"), pinned)
+        assertTrue(opened.isEmpty())
+    }
+
+    @Test
+    fun `pin this to the mind map pins the on-screen word`() {
+        val turn = actionRouter.tryHandle("pin this to the mind map", "melancholy")
+        assertEquals("Pinned melancholy to your mind map.", turn?.spokenReply)
+        assertEquals(listOf("melancholy"), pinned)
+    }
+
+    @Test
+    fun `pin the mind map with no word and no on-screen word falls through`() {
+        assertNull(actionRouter.tryHandle("pin the mind map"))
+        assertTrue(pinned.isEmpty())
+    }
+
+    // -- M9: open_word ------------------------------------------------------
+
+    @Test
+    fun `open command navigates to the dossier`() {
+        val turn = actionRouter.tryHandle("open melancholy")
+        assertEquals("Opened the dossier for melancholy.", turn?.spokenReply)
+        assertEquals(listOf("melancholy"), turn?.suggestedWords)
+        assertEquals(listOf("open_word(melancholy -> DOSSIER)"), turn?.toolEvents)
+        assertEquals(listOf("melancholy" to NavigationTarget.DOSSIER), opened)
+        assertTrue(pinned.isEmpty())
+    }
+
+    @Test
+    fun `show me the root map navigates to the root map`() {
+        val turn = actionRouter.tryHandle("show me the root map for melancholy")
+        assertEquals("Opened the root map for melancholy.", turn?.spokenReply)
+        assertEquals(listOf("melancholy" to NavigationTarget.ROOT_MAP), opened)
+    }
+
+    @Test
+    fun `show me the dossier for this resolves to the on-screen word`() {
+        val turn = actionRouter.tryHandle("show me the dossier for this", "melancholy")
+        assertEquals("Opened the dossier for melancholy.", turn?.spokenReply)
+        assertEquals(listOf("melancholy" to NavigationTarget.DOSSIER), opened)
+    }
+
+    @Test
+    fun `open this resolves to the on-screen word`() {
+        val turn = actionRouter.tryHandle("open this", "melancholy")
+        assertEquals("Opened the dossier for melancholy.", turn?.spokenReply)
+        assertEquals(listOf("melancholy" to NavigationTarget.DOSSIER), opened)
+    }
+
+    // -- M9: reverse_search -------------------------------------------------
+
+    @Test
+    fun `what smells like rain reverse-searches and returns matches as reply and chips`() {
+        every { lexicon.reverseSearch(any(), any()) } returns listOf(
+            1L to "petrichor",
+            2L to "rain",
+            3L to "drizzle",
+        )
+        val turn = router.tryHandle("what smells like rain")
+        assertEquals("Top matches for \"smell of rain\": petrichor, rain, drizzle.", turn?.spokenReply)
+        assertEquals(listOf("petrichor", "rain", "drizzle"), turn?.suggestedWords)
+        assertEquals(listOf("reverse_search(smell of rain)"), turn?.toolEvents)
+        verify { lexicon.reverseSearch("smell of rain", any()) }
+    }
+
+    @Test
+    fun `what word means phrasing reverse-searches instead of defining the trailing word`() {
+        every { lexicon.reverseSearch(any(), any()) } returns listOf(1L to "sorrowful")
+        val turn = router.tryHandle("what word means a deep sadness")
+        assertEquals("Top matches for \"a deep sadness\": sorrowful.", turn?.spokenReply)
+        verify { lexicon.reverseSearch("a deep sadness", any()) }
+        verify(exactly = 0) { lexicon.lookupDossier(any()) }
+    }
+
+    @Test
+    fun `describe phrasing reverse-searches the description`() {
+        every { lexicon.reverseSearch(any(), any()) } returns listOf(1L to "acrophobia")
+        val turn = router.tryHandle("describe: a fear of heights")
+        assertEquals("Top matches for \"a fear of heights\": acrophobia.", turn?.spokenReply)
+        verify { lexicon.reverseSearch("a fear of heights", any()) }
+    }
+
+    @Test
+    fun `reverse search with no matches says so without chips`() {
+        every { lexicon.reverseSearch(any(), any()) } returns emptyList()
+        val turn = router.tryHandle("what smells like rain")
+        assertEquals("No words found for \"smell of rain\" in lexicon.", turn?.spokenReply)
+        assertEquals(emptyList<String>(), turn?.suggestedWords)
+    }
+
+    @Test
+    fun `what does X mean still defines and is not stolen by reverse search`() {
+        every { lexicon.lookupDossier("melancholy") } returns melancholy()
+        val turn = router.tryHandle("what does melancholy mean")
+        assertEquals("melancholy: a gloomy mood", turn?.spokenReply)
+        verify(exactly = 0) { lexicon.reverseSearch(any(), any()) }
     }
 }
