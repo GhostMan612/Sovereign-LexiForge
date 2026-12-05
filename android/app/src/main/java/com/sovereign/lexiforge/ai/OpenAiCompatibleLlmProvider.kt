@@ -1,6 +1,9 @@
 package com.sovereign.lexiforge.ai
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -51,22 +54,31 @@ class OpenAiCompatibleLlmProvider(
         // Enqueue + invokeOnCancellation cancels the call when the turn is
         // cancelled (new turn, Home, orb dismiss).
         val call = client.newCall(request)
-        val response = suspendCancellableCoroutine { cont ->
-            cont.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    if (cont.isActive) cont.resumeWithException(e)
-                }
+        try {
+            val response = suspendCancellableCoroutine { cont ->
+                cont.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
 
-                override fun onResponse(call: Call, response: Response) {
-                    cont.resume(response)
-                }
-            })
-        }
-        response.use { httpResponse ->
-            val payload = httpResponse.body?.string().orEmpty()
-            if (!httpResponse.isSuccessful) error("LLM HTTP ${httpResponse.code}: ${payload.take(300)}")
-            parseResponse(payload)
+                    override fun onResponse(call: Call, response: Response) {
+                        cont.resume(response)
+                    }
+                })
+            }
+            response.use { httpResponse ->
+                val payload = httpResponse.body?.string().orEmpty()
+                if (!httpResponse.isSuccessful) error("LLM HTTP ${httpResponse.code}: ${payload.take(300)}")
+                parseResponse(payload)
+            }
+        } catch (e: IOException) {
+            // M4: OkHttp's onFailure can win the race against the coroutine
+            // cancellation delivery, so a cancelled turn would otherwise
+            // surface a bare "Canceled" IOException instead of cancellation.
+            // A cancelled turn must observe CancellationException.
+            if (!currentCoroutineContext().isActive) throw CancellationException("LLM request cancelled", e)
+            throw e
         }
     }
 
