@@ -40,6 +40,33 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+/**
+ * Swaps the active [LlmProvider] without ever closing the retired one on the
+ * caller's thread: a GGUF close can block on the native generation mutex for
+ * seconds, which must never stall the Compose main thread.
+ */
+internal class ProviderSwapper(private val scope: CoroutineScope) {
+    @Volatile
+    var active: LlmProvider? = null
+        private set
+
+    fun swapTo(next: LlmProvider) {
+        val retired = active
+        active = next
+        if (retired != null && retired !== next) {
+            scope.launch(Dispatchers.IO) { runCatching { retired.close() } }
+        }
+    }
+
+    fun closeActive() {
+        val retired = active
+        active = null
+        if (retired != null) {
+            scope.launch(Dispatchers.IO) { runCatching { retired.close() } }
+        }
+    }
+}
+
 class LexiForgeApp : Application() {
     lateinit var lexiconRepo: LexiconRepository
     lateinit var studioDb: StudioDatabase
@@ -64,10 +91,14 @@ class LexiForgeApp : Application() {
     private val _engineBusy = MutableStateFlow(false)
     val engineBusy: StateFlow<Boolean> = _engineBusy.asStateFlow()
 
-    private var activeProvider: LlmProvider? = null
+    /** Set by the UI layer so [configureAi] can cancel an in-flight voice turn. */
+    @Volatile
+    var voiceTurnCanceller: (() -> Unit)? = null
 
     /** Application lifetime scope for fire-and-forget fast-path side effects (M9 pin). */
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val providerSwapper = ProviderSwapper(appScope)
 
     override fun onCreate() {
         super.onCreate()
@@ -113,8 +144,9 @@ class LexiForgeApp : Application() {
             voiceOutput,
             personaStore,
             onPinWord = { word ->
-                appScope.launch {
-                    runCatching { tools.execute(ToolCall("pin_to_mindmap", mapOf("word" to word))) }
+                runCatching {
+                    tools.execute(ToolCall("pin_to_mindmap", mapOf("word" to word)))
+                    Unit
                 }
             },
             onOpenWord = onOpenWord,
@@ -128,7 +160,10 @@ class LexiForgeApp : Application() {
 
     /** Rebuilds the LLM provider live from persisted settings, no rebuild required. */
     fun configureAi(config: AiConfig) {
-        activeProvider?.close()
+        // Stop any turn still running against the old provider, then swap the
+        // reference immediately; the retired provider closes on IO (its GGUF
+        // close can block on the native generation mutex).
+        voiceTurnCanceller?.invoke()
         _engineBusy.value = false
         val provider = when (config.engineMode) {
             AiEngineMode.CLOUD_AI -> OpenAiCompatibleLlmProvider(
@@ -149,7 +184,7 @@ class LexiForgeApp : Application() {
             )
             AiEngineMode.OFFLINE_FAST_PATH -> StubOfflineLlmProvider()
         }
-        activeProvider = provider
+        providerSwapper.swapTo(provider)
         orchestrator = AiOrchestrator(
             fastPathRouter = fastPath,
             toolRegistry = tools,
@@ -169,7 +204,7 @@ class LexiForgeApp : Application() {
     }
 
     override fun onTerminate() {
-        activeProvider?.close()
+        providerSwapper.closeActive()
         appScope.cancel()
         voiceInput.release()
         voiceOutput.release()

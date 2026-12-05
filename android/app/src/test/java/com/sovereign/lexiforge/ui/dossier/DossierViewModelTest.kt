@@ -129,6 +129,8 @@ class DossierViewModelTest {
                 // Bound suffix morpheme -> excluded from Word-of-the-Day pool despite very low freq_rank.
                 st.execute("INSERT INTO words VALUES (8, '-long', '-long', 'suffix', '/lɔːŋ/', 'long', 1, '1', 10, 'Old English', 'From long.')")
 
+                st.execute("INSERT INTO db_meta VALUES ('word_count', '8')")
+                st.execute("INSERT INTO db_meta VALUES ('schema_version', '2')")
                 st.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (1, 0, 'Warm and friendly.')")
                 st.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (2, 0, 'Easily broken or damaged.')")
                 st.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (3, 0, 'Keeping careful watch.')")
@@ -154,6 +156,7 @@ class DossierViewModelTest {
             assertEquals("cordial", vmDay0.uiState.value.word)
             assertEquals("cordial", vmDay0.uiState.value.dossier?.lemma)
             assertNull(vmDay0.uiState.value.error)
+            assertEquals(8, vmDay0.uiState.value.starterSeedWords)
 
             // Next epoch day rotates deterministically: 20002 % 3 == 1 -> fragile.
             val vmDay1 = DossierViewModel(app, repo, testDispatcher, epochDayProvider = { 20_002L })
@@ -238,6 +241,7 @@ class DossierViewModelTest {
         try {
             val app = mockk<Application>(relaxed = true)
             val voiceOutput = mockk<VoiceOutputEngine>(relaxed = true)
+            every { voiceOutput.ttsError } returns kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
             var autoRead = true
             val vm = DossierViewModel(
                 application = app,
@@ -281,5 +285,20 @@ class DossierViewModelTest {
         } finally {
             repo.invalidate()
         }
+    }
+
+    @Test fun `lexicon read failure is distinct from word not found`() = runTest(testDispatcher) {
+        val repo = mockk<LexiconRepository>()
+        every { repo.wordOfTheDay(any()) } returns "cordial"
+        every { repo.lookupDossier(any()) } throws RuntimeException("no such column: freq_rank")
+        every { repo.starterSeedWordCount() } returns null
+        val app = mockk<Application>(relaxed = true)
+        val vm = DossierViewModel(app, repo, testDispatcher, epochDayProvider = { 20_001L })
+        advanceUntilIdle()
+        val error = vm.uiState.value.error.orEmpty()
+        assertTrue(error.contains("Lexicon couldn't be read"))
+        assertTrue(error.contains("no such column"))
+        assertFalse(error.contains("was not found"))
+        assertNull(vm.uiState.value.dossier)
     }
 }

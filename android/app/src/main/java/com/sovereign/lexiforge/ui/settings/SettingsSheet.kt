@@ -80,10 +80,12 @@ fun SettingsSheet(
 ) {
     val scope = rememberCoroutineScope()
     var meta by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var progress by remember { mutableFloatStateOf(0f) }
-    var downloading by remember { mutableStateOf(false) }
-    var downloadingTier by remember { mutableStateOf<LexiconTier?>(null) }
-    var downloadError by remember { mutableStateOf<String?>(null) }
+    // App-scoped download state: closing this sheet does not cancel the job.
+    val lexDownloadState by app.lexiconDownloadManager.state.collectAsStateWithLifecycle()
+    val downloading = lexDownloadState is com.sovereign.lexiforge.data.lexicon.LexiconDownloadState.Downloading
+    val downloadingTier = (lexDownloadState as? com.sovereign.lexiforge.data.lexicon.LexiconDownloadState.Downloading)?.tier
+    val progress = (lexDownloadState as? com.sovereign.lexiforge.data.lexicon.LexiconDownloadState.Downloading)?.progress ?: 0f
+    val downloadError = (lexDownloadState as? com.sovereign.lexiforge.data.lexicon.LexiconDownloadState.Failed)?.message
     var config by remember { mutableStateOf(app.settings.load()) }
     var draftBaseUrl by remember { mutableStateOf(config.baseUrl) }
     var draftModel by remember { mutableStateOf(config.model) }
@@ -110,6 +112,12 @@ fun SettingsSheet(
     }
 
     LaunchedEffect(Unit) { refreshMeta() }
+    LaunchedEffect(lexDownloadState) {
+        if (lexDownloadState is com.sovereign.lexiforge.data.lexicon.LexiconDownloadState.Done) {
+            app.lexiconDownloadManager.consumeDone()
+            refreshMeta()
+        }
+    }
     LaunchedEffect(Unit, downloadState) {
         ggufModels.clear()
         ggufModels.addAll(LocalGgufLlmProvider(app).modelInfo())
@@ -120,6 +128,8 @@ fun SettingsSheet(
             config = config.copy(selectedGgufFile = done.file.name)
             selectedTier = GgufTier.fromFileName(done.file.name) ?: selectedTier
             app.configureAi(app.settings.load())
+            // One-shot: reopening Settings must never replay this completion.
+            app.modelDownloadManager.consumeDone()
         }
     }
 
@@ -181,22 +191,7 @@ fun SettingsSheet(
                     Text("built: ${meta["built_at"] ?: "bundled seed"}", color = InkMuted)
                     Spacer(Modifier.height(12.dp))
                     fun startLexiconDownload(tier: LexiconTier) {
-                        downloading = true
-                        downloadingTier = tier
-                        downloadError = null
-                        progress = 0f
-                        scope.launch {
-                            val result = app.lexiconDownloadManager.downloadLexicon(tier) { value ->
-                                scope.launch(Dispatchers.Main) { progress = value }
-                            }
-                            downloading = false
-                            downloadingTier = null
-                            result.onSuccess {
-                                refreshMeta()
-                            }.onFailure { error ->
-                                downloadError = error.message ?: "download failed"
-                            }
-                        }
+                        app.lexiconDownloadManager.downloadAsync(tier)
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(

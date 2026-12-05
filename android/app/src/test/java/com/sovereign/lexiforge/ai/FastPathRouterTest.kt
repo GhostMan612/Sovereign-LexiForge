@@ -30,7 +30,7 @@ class FastPathRouterTest {
     private val opened = mutableListOf<Pair<String, NavigationTarget>>()
     private val actionRouter = FastPathRouter(
         lexicon, voice,
-        onPinWord = { pinned += it },
+        onPinWord = { word -> pinned += word; Result.success(Unit) },
         onOpenWord = { word, target -> opened += word to target },
     )
 
@@ -180,6 +180,18 @@ class FastPathRouterTest {
         assertEquals(listOf("pin_to_mindmap(melancholy)"), turn?.toolEvents)
         assertEquals(listOf("melancholy"), pinned)
         assertTrue(opened.isEmpty())
+    }
+
+    @Test
+    fun `pin failure is reported instead of falsely confirming success`() {
+        val failingRouter = FastPathRouter(
+            lexicon, voice,
+            onPinWord = { Result.failure(IllegalStateException("db full")) },
+        )
+        val turn = failingRouter.tryHandle("pin melancholy to my mind map")
+        assertEquals("I couldn't pin melancholy to your mind map. Please try again.", turn?.spokenReply)
+        assertEquals(emptyList<String>(), turn?.suggestedWords)
+        assertEquals(listOf("pin_to_mindmap_failed(melancholy)"), turn?.toolEvents)
     }
 
     @Test

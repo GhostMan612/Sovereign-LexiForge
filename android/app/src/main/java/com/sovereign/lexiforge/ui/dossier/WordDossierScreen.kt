@@ -75,6 +75,7 @@ fun WordDossierScreen(
     onOpenRootMap: (String) -> Unit,
     voiceOutput: VoiceOutputEngine,
     soundscape: SoundscapeManager,
+    onOpenSettings: () -> Unit = {},
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
     val isSpeaking by voiceOutput.isSpeaking.collectAsStateWithLifecycle()
@@ -140,6 +141,27 @@ fun WordDossierScreen(
         Spacer(Modifier.height(12.dp))
         if (state.isLoading) Text("Loading…", color = InkMuted, fontSize = 13.sp)
         state.error?.let { Text(it, color = DoubletCoral, fontSize = 13.sp) }
+        state.ttsError?.let { Text(it, color = DoubletCoral, fontSize = 13.sp) }
+        state.starterSeedWords?.let { words ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = SlateSurface),
+                border = BorderStroke(1.dp, HairlineBorder),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(12.dp)) {
+                    Text(
+                        "$words-word starter lexicon — Download Slim (175k) or Full (933k) in Settings",
+                        color = LivingGold,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(onClick = onOpenSettings) { Text("Open Settings") }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
 
         if (state.dossier == null) {
             Spacer(Modifier.height(8.dp))

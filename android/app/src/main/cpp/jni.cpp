@@ -1,5 +1,7 @@
 #include <jni.h>
 #include <android/log.h>
+#include <sys/stat.h>
+#include <atomic>
 #include <chrono>
 #include <string>
 #include <vector>
@@ -18,6 +20,8 @@ using Clock = std::chrono::steady_clock;
 
 struct Engine {
     std::string path;
+    long long file_size = 0;
+    long long file_mtime = 0;
     llama_model * model = nullptr;
     const llama_vocab * vocab = nullptr;
     llama_context * ctx = nullptr;
@@ -31,6 +35,20 @@ struct Engine {
 std::mutex g_mutex;
 Engine g_engine;
 bool g_backend = false;
+// Set by nativeClose before it takes g_mutex, so a generation holding the
+// mutex notices promptly instead of running to its deadline.
+std::atomic<bool> g_cancel_requested{false};
+
+void stat_file(const std::string & path, long long & size, long long & mtime) {
+    struct stat st {};
+    if (::stat(path.c_str(), &st) == 0) {
+        size = static_cast<long long>(st.st_size);
+        mtime = static_cast<long long>(st.st_mtime);
+    } else {
+        size = 0;
+        mtime = 0;
+    }
+}
 
 long long elapsed_ms(Clock::time_point start) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
@@ -55,7 +73,11 @@ bool ensure_engine(const std::string & path, int n_ctx, int n_threads) {
         llama_backend_init();
         g_backend = true;
     }
-    if (g_engine.model && g_engine.path == path && g_engine.ctx_size == n_ctx) {
+    long long file_size = 0;
+    long long file_mtime = 0;
+    stat_file(path, file_size, file_mtime);
+    if (g_engine.model && g_engine.path == path && g_engine.ctx_size == n_ctx &&
+        g_engine.file_size == file_size && g_engine.file_mtime == file_mtime) {
         llama_set_n_threads(g_engine.ctx, n_threads, n_threads);
         return true;
     }
@@ -85,6 +107,8 @@ bool ensure_engine(const std::string & path, int n_ctx, int n_threads) {
     llama_sampler_chain_add(chain, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
 
     g_engine.path = path;
+    g_engine.file_size = file_size;
+    g_engine.file_mtime = file_mtime;
     g_engine.model = model;
     g_engine.vocab = llama_model_get_vocab(model);
     g_engine.ctx = ctx;
@@ -175,6 +199,7 @@ Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeGenerateWithPrefix(
     jint maxTokens) {
 
     std::lock_guard<std::mutex> lock(g_mutex);
+    g_cancel_requested.store(false);
     const std::string path = string_from(env, jModelPath);
     if (env->ExceptionCheck()) return nullptr;
     const std::string system_prefix = string_from(env, jSystemPrefix);
@@ -266,9 +291,18 @@ Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeGenerateWithPrefix(
     const auto gen_start = Clock::now();
     int generated = 0;
     int pos = prefix_len + suffix_len;
+    bool cancelled = false;
+    bool deadline_hit = false;
+    bool decode_failed = false;
     for (int i = 0; i < maxTokens; ++i) {
+        if (g_cancel_requested.load()) {
+            LOGW("generation cancelled after %d tokens", generated);
+            cancelled = true;
+            break;
+        }
         if (elapsed_ms(gen_start) >= MAX_GENERATION_MS) {
             LOGW("generation deadline hit after %d tokens", generated);
+            deadline_hit = true;
             break;
         }
         llama_token id = llama_sampler_sample(g_engine.sampler, g_engine.ctx, -1);
@@ -279,7 +313,7 @@ Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeGenerateWithPrefix(
         if (written < 0) {
             std::vector<char> large_piece(static_cast<size_t>(-written));
             const int size = llama_token_to_piece(g_engine.vocab, id, large_piece.data(), -written, 0, true);
-            if (size < 0) break;
+            if (size < 0) { decode_failed = true; break; }
             output.append(large_piece.data(), static_cast<size_t>(size));
         } else {
             output.append(piece, static_cast<size_t>(written));
@@ -293,9 +327,15 @@ Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeGenerateWithPrefix(
         if (!decode_tokens(&id, 1, pos++)) {
             LOGW("generation decode failed at pos %d", pos - 1);
             clear_context();
+            decode_failed = true;
             break;
         }
     }
+
+    // Partial output must never masquerade as a complete answer.
+    if (cancelled) return jstring_from(env, "GGUF_CANCELLED");
+    if (deadline_hit) return jstring_from(env, "GGUF_DEADLINE");
+    if (decode_failed) return jstring_from(env, "GGUF_DECODE_FAILED");
 
     const auto gen_ms = elapsed_ms(gen_start);
     const double tok_per_sec = gen_ms > 0 ? generated * 1000.0 / gen_ms : 0.0;
@@ -305,6 +345,10 @@ Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeGenerateWithPrefix(
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeClose(JNIEnv * /* env */, jclass /* clazz */) {
+    // Signal first: a generation holding g_mutex polls this flag per token and
+    // breaks out, releasing the mutex so the close below can proceed.
+    g_cancel_requested.store(true);
     std::lock_guard<std::mutex> lock(g_mutex);
     release_engine();
+    g_cancel_requested.store(false);
 }

@@ -67,6 +67,32 @@ class LexiconRepository internal constructor(
          * (106,872/107,393).
          */
         private const val MIN_SYLLABLE_COVERAGE_PERCENT = 85
+        /** Word counts below this are the bundled starter seed, not a full lexicon. */
+        const val STARTER_SEED_MAX_WORDS = 999L
+
+        fun isStarterSeedWordCount(wordCount: Long?): Boolean =
+            wordCount != null && wordCount in 1..STARTER_SEED_MAX_WORDS
+
+        /**
+         * Exact column sets for the core tables (from `etl/schema.sql`), checked via
+         * `PRAGMA table_info` so a same-version asset that renames/drops a queried
+         * column fails validation instead of passing splash and dying at query time.
+         */
+        val REQUIRED_COLUMNS: Map<String, Set<String>> = mapOf(
+            "words" to setOf(
+                "id", "lemma", "lemma_lower", "pos", "ipa", "syllable_text",
+                "syllable_count", "stress_pattern", "freq_rank", "first_era",
+                "etymology_summary",
+            ),
+            "senses" to setOf("id", "word_id", "sense_order", "definition", "tags", "example"),
+            "phonetics" to setOf(
+                "id", "word_id", "pron_variant", "arpabet", "rhyme_key_primary",
+                "rhyme_key_tail", "vowel_skeleton", "tail_vowels", "consonant_tail", "onset",
+            ),
+            "ontology_edges" to setOf("src_word_id", "dst_word_id", "rel_type", "source"),
+            "etymology_nodes" to setOf("id", "lang_code", "era_label", "lemma", "gloss", "word_id"),
+            "etymology_edges" to setOf("child_id", "parent_id", "rel_type"),
+        )
         val REQUIRED_TABLES: Set<String> = setOf(
             "db_meta",
             "words",
@@ -132,6 +158,22 @@ class LexiconRepository internal constructor(
             check(missing.isEmpty()) {
                 "$source lexicon is missing required tables: ${missing.sorted().joinToString(", ")}"
             }
+            // Column fingerprint: table presence alone would let a renamed/dropped
+            // queried column pass and then fail silently at query time.
+            for ((table, expectedColumns) in REQUIRED_COLUMNS) {
+                val actualColumns = mutableSetOf<String>()
+                database.rawQuery("PRAGMA table_info('$table')", null).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        cursor.getString(1)?.let { actualColumns += it }
+                    }
+                }
+                check(actualColumns == expectedColumns) {
+                    val missingColumns = (expectedColumns - actualColumns).sorted()
+                    val extraColumns = (actualColumns - expectedColumns).sorted()
+                    "$source lexicon table $table columns mismatch: " +
+                        "missing=$missingColumns extra=$extraColumns"
+                }
+            }
             val schemaVersion = database.rawQuery(
                 "SELECT value FROM db_meta WHERE key = 'schema_version'",
                 null,
@@ -168,7 +210,7 @@ class LexiconRepository internal constructor(
             // a non-empty gloss and the source etymology node id).
             val pieRoots = singleLong(database, "SELECT COUNT(*) FROM pie_roots")
             check(pieRoots > 0L) {
-                "Downloaded lexicon has no pie_roots rows"
+                "$source lexicon has no pie_roots rows"
             }
             val badPieRoots = singleLong(
                 database,
@@ -176,12 +218,12 @@ class LexiconRepository internal constructor(
                     "WHERE core_meaning IS NULL OR TRIM(core_meaning) = '' OR etym_node_id IS NULL",
             )
             check(badPieRoots == 0L) {
-                "Downloaded lexicon has $badPieRoots pie_roots rows with missing core_meaning or etym_node_id"
+                "$source lexicon has $badPieRoots pie_roots rows with missing core_meaning or etym_node_id"
             }
             if (fts5) {
                 val ftsRows = singleLong(database, "SELECT COUNT(*) FROM lexicon_fts")
                 check(ftsRows * 100L >= actualWords * MIN_FTS_PERCENT_OF_WORDS) {
-                    "Downloaded lexicon FTS index under-populated: $ftsRows rows for $actualWords words"
+                    "$source lexicon FTS index under-populated: $ftsRows rows for $actualWords words"
                 }
             }
             val wordsWithPhonetics = singleLong(
@@ -189,7 +231,7 @@ class LexiconRepository internal constructor(
                 "SELECT COUNT(DISTINCT word_id) FROM phonetics",
             )
             check(wordsWithPhonetics > 0L) {
-                "Downloaded lexicon has no phonetics rows, so syllable coverage cannot be checked"
+                "$source lexicon has no phonetics rows, so syllable coverage cannot be checked"
             }
             val syllabified = singleLong(
                 database,
@@ -198,7 +240,7 @@ class LexiconRepository internal constructor(
                     "AND EXISTS (SELECT 1 FROM phonetics p WHERE p.word_id = w.id)",
             )
             check(syllabified * 100L >= wordsWithPhonetics * MIN_SYLLABLE_COVERAGE_PERCENT) {
-                "Downloaded lexicon syllable coverage too low: " +
+                "$source lexicon syllable coverage too low: " +
                     "$syllabified/$wordsWithPhonetics words with phonetics have syllable_text"
             }
         }
@@ -357,6 +399,12 @@ class LexiconRepository internal constructor(
         }
     }
 
+    /** Declared word count when the installed DB is the bundled starter seed, else null. */
+    fun starterSeedWordCount(): Long? {
+        val declared = readMeta()["word_count"]?.toLongOrNull()
+        return declared?.takeIf { isStarterSeedWordCount(it) }
+    }
+
     /**
      * Deterministic daily pick over frequent lowercase alphabetic content words with both
      * syllable_text and etymology_summary populated, bounded by primary key id so cold launch
@@ -446,30 +494,49 @@ class LexiconRepository internal constructor(
                 runCatching { dbFile.delete() }
             }
         }
-        if (!dbFile.exists()) {
-            // Copy to a temp file first so a failed copy is never mistaken for a valid DB.
-            val tmp = File(context.filesDir, "lexicon.db.tmp")
-            runCatching {
-                context.assets.open("lexicon.db").use { input ->
-                    tmp.outputStream().use { output -> input.copyTo(output) }
-                }
-                // Validate the bundled copy with the same gate as a downloaded asset
-                // (M11) before it is ever served: a stale or wrong-schema asset must
-                // fail startup, not silently become the lexicon. Validating the temp
-                // file keeps a rejected copy from ever landing as lexicon.db.
-                openReadOnly(tmp).use { candidate ->
-                    validateOpenDatabase(candidate, source = "Bundled")
-                }
-                if (!tmp.renameTo(dbFile)) error("Could not move lexicon.db into place")
-            }.onFailure { error ->
-                Log.w("LexiconRepository", "Bundled lexicon asset could not be installed", error)
-                tmp.delete()
-                return null
-            }
+        if (!dbFile.exists() && !installBundledSeed(dbFile)) return null
+        val opened = runCatching {
+            openReadOnly(dbFile)
+        }.getOrNull()
+        if (opened != null) {
+            db = opened
+            return opened
         }
+        // An installed file that no longer opens (truncated/corrupt) must not be
+        // served forever as a permanent failure: quarantine it for inspection and
+        // reinstall the bundled seed cleanly, once.
+        Log.w("LexiconRepository", "Installed lexicon could not be opened; quarantining and reinstalling bundled seed")
+        runCatching { moveAtomically(dbFile, File(context.filesDir, "lexicon.db.bad")) }
+        if (!installBundledSeed(dbFile)) return null
         return runCatching {
             openReadOnly(dbFile)
         }.getOrNull().also { db = it }
+    }
+
+    /** Copies + validates the bundled asset via a synced temp file. Caller holds no lock contract beyond @Synchronized ensureOpen. */
+    private fun installBundledSeed(dbFile: File): Boolean {
+        // Copy to a temp file first so a failed copy is never mistaken for a valid DB.
+        val tmp = File(context.filesDir, "lexicon.db.tmp")
+        return runCatching {
+            context.assets.open("lexicon.db").use { input ->
+                tmp.outputStream().use { output ->
+                    input.copyTo(output)
+                    output.fd.sync()
+                }
+            }
+            // Validate the bundled copy with the same gate as a downloaded asset
+            // (M11) before it is ever served: a stale or wrong-schema asset must
+            // fail startup, not silently become the lexicon. Validating the temp
+            // file keeps a rejected copy from ever landing as lexicon.db.
+            openReadOnly(tmp).use { candidate ->
+                validateOpenDatabase(candidate, source = "Bundled")
+            }
+            if (!tmp.renameTo(dbFile)) error("Could not move lexicon.db into place")
+            true
+        }.onFailure { error ->
+            Log.w("LexiconRepository", "Bundled lexicon asset could not be installed", error)
+            tmp.delete()
+        }.getOrDefault(false)
     }
 
     fun reverseSearch(query: String, limit: Int = 15): List<Pair<Long, String>> {
@@ -764,7 +831,11 @@ class LexiconRepository internal constructor(
                 )
             }
         }
-        return out
+        // Converging DAGs can reach the same ancestor at several depths; keep the
+        // shallowest occurrence so UI lists keyed by node id never see duplicates.
+        return out.groupBy { it.id }.values
+            .map { nodes -> nodes.minByOrNull { it.depth }!! }
+            .sortedWith(compareBy<EtymologyNode>({ it.depth }, { it.id }))
         }
     }
 

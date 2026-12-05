@@ -61,6 +61,10 @@ class DossierViewModel internal constructor(
         val relation: String = "SYN",
         val isLoading: Boolean = false,
         val error: String? = null,
+        /** Non-null when the installed lexicon is the bundled starter seed. */
+        val starterSeedWords: Int? = null,
+        /** Latest TTS failure (locale/focus), shown instead of silently swallowing taps. */
+        val ttsError: String? = null,
     )
 
     private val _uiState = MutableStateFlow(UiState())
@@ -70,6 +74,13 @@ class DossierViewModel internal constructor(
     private var loadJob: Job? = null
 
     init {
+        voiceOutput?.let { output ->
+            viewModelScope.launch {
+                output.ttsError.collect { message ->
+                    _uiState.update { it.copy(ttsError = message) }
+                }
+            }
+        }
         loadWordOfTheDay()
         viewModelScope.launch {
             _query.debounce(200L)
@@ -128,15 +139,25 @@ class DossierViewModel internal constructor(
         }
     }
 
+    private suspend fun currentStarterSeedWords(): Int? = try {
+        withContext(ioDispatcher) { lexicon.starterSeedWordCount()?.toInt() }
+    } catch (error: kotlinx.coroutines.CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        null
+    }
+
     private fun loadWordOfTheDay() {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, isWordOfTheDay = true, error = null, reverseMatches = emptyList()) }
-            val daily = withContext(ioDispatcher) {
-                runCatching { lexicon.wordOfTheDay(epochDayProvider()) }.getOrNull()
-            }
-            ensureActive()
-            if (daily.isNullOrBlank()) {
+            val dailyOutcome = try {
+                withContext(ioDispatcher) { lexicon.wordOfTheDay(epochDayProvider()) }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                ensureActive()
+                val seedWords = currentStarterSeedWords()
                 _uiState.update {
                     it.copy(
                         isLoading = false,
@@ -145,12 +166,30 @@ class DossierViewModel internal constructor(
                         rhymes = emptyList(),
                         ontology = emptyList(),
                         reverseMatches = emptyList(),
+                        starterSeedWords = seedWords,
+                        error = "Lexicon couldn't be read (${error.message ?: "unknown error"}). Re-download it in Settings.",
+                    )
+                }
+                return@launch
+            }
+            ensureActive()
+            if (dailyOutcome.isNullOrBlank()) {
+                val seedWords = currentStarterSeedWords()
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        isWordOfTheDay = true,
+                        dossier = null,
+                        rhymes = emptyList(),
+                        ontology = emptyList(),
+                        reverseMatches = emptyList(),
+                        starterSeedWords = seedWords,
                         error = null,
                     )
                 }
                 return@launch
             }
-            loadDossierIntoState(daily, isWordOfTheDay = true, triggerAutoRead = false)
+            loadDossierIntoState(dailyOutcome, isWordOfTheDay = true, triggerAutoRead = false)
         }
     }
 
@@ -167,8 +206,35 @@ class DossierViewModel internal constructor(
         isWordOfTheDay: Boolean,
         triggerAutoRead: Boolean,
     ) {
-        val dossier = withContext(ioDispatcher) { runCatching { lexicon.lookupDossier(word) }.getOrNull() }
+        // A DB/schema failure must never masquerade as "word not found": keep the
+        // exception path distinct from a genuine miss (null result).
+        var dossier: WordDossier? = null
+        var lookupFailure: Exception? = null
+        try {
+            dossier = withContext(ioDispatcher) { lexicon.lookupDossier(word) }
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            lookupFailure = error
+        }
         kotlin.coroutines.coroutineContext.ensureActive()
+        if (lookupFailure != null) {
+            val seedWords = currentStarterSeedWords()
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    word = word,
+                    isWordOfTheDay = isWordOfTheDay,
+                    dossier = null,
+                    rhymes = emptyList(),
+                    ontology = emptyList(),
+                    reverseMatches = emptyList(),
+                    starterSeedWords = seedWords,
+                    error = "Lexicon couldn't be read (${lookupFailure.message ?: "unknown error"}). Re-download it in Settings.",
+                )
+            }
+            return
+        }
         if (dossier == null) {
             // No exact lemma match. The search box advertises reverse-describe,
             // so fall back to reverseSearch for typed queries (never for Word of
@@ -185,6 +251,7 @@ class DossierViewModel internal constructor(
                 }
             }
             kotlin.coroutines.coroutineContext.ensureActive()
+            val seedWords = currentStarterSeedWords()
             _uiState.update {
                 it.copy(
                     isLoading = false,
@@ -193,6 +260,7 @@ class DossierViewModel internal constructor(
                     dossier = null,
                     rhymes = emptyList(),
                     ontology = emptyList(),
+                    starterSeedWords = seedWords,
                     reverseMatches = matches.map { it.second },
                     // When reverse matches exist the chips carry the answer;
                     // only a total miss keeps the "not found" error.
@@ -211,6 +279,7 @@ class DossierViewModel internal constructor(
             runCatching { lexicon.getOntology(dossier.id, relation) }.getOrDefault(emptyList())
         }
         kotlin.coroutines.coroutineContext.ensureActive()
+        val seedWords = currentStarterSeedWords()
         _uiState.update {
             it.copy(
                 isLoading = false,
@@ -219,6 +288,7 @@ class DossierViewModel internal constructor(
                 dossier = dossier,
                 rhymes = rhymes,
                 ontology = ontology,
+                starterSeedWords = seedWords,
                 reverseMatches = emptyList(),
                 error = null,
             )

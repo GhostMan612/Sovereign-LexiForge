@@ -8,6 +8,7 @@ tileable parchment-grain texture. All shapes are hand-authored vector paths in
 the manifest's Obsidian Ink / Living Gold palette.
 """
 import json
+import sys
 from pathlib import Path
 
 from PIL import Image
@@ -119,6 +120,15 @@ def write_grain(size: int = 256) -> None:
 
 
 def main() -> None:
+    if "--force-legacy-procedural" not in sys.argv:
+        print(
+            "generate_visual_assets.py is archived: the shipped assets (PR #45) are "
+            "master-owned and this generator would overwrite the adaptive launcher "
+            "icon and era crests with legacy procedural art. Nothing was written.\n"
+            "Re-run with --force-legacy-procedural only if you intentionally want the "
+            "old procedural vault regenerated."
+        )
+        return
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     DRAWABLE.mkdir(parents=True, exist_ok=True)
     MIPMAP.mkdir(parents=True, exist_ok=True)

@@ -131,9 +131,13 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
     fun submitText(text: String, activeWord: String? = this.activeWord) {
         if (text.isBlank()) return
         awaitingSpeechCompletion = false
+        // A typed/hint turn must not race a still-live microphone turn.
+        voiceInput.stopListening()
         voiceOutput.stop()
         app.soundscape.playVoiceWake()
-        _uiState.update { it.copy(transcript = text, reply = "", error = null, requiresModelSetup = false) }
+        _uiState.update {
+            it.copy(transcript = text, reply = "", error = null, requiresModelSetup = false, isListening = false)
+        }
         handleUtterance(text, activeWord)
     }
 

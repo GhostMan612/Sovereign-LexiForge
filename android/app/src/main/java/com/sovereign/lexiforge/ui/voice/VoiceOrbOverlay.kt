@@ -43,6 +43,7 @@ fun VoiceOrbOverlay(
     onWordPicked: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onHintPicked: (String) -> Unit = {},
+    ttsError: String? = null,
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = SlateSurface),
@@ -83,6 +84,7 @@ fun VoiceOrbOverlay(
                 Spacer(Modifier.height(6.dp))
                 Text(state.error, color = DoubletCoral)
             }
+            ttsError?.let { Spacer(Modifier.height(6.dp)); Text(it, color = DoubletCoral) }
             if (state.requiresModelSetup) {
                 OutlinedButton(onClick = onOpenSettings) { Text("Open Settings") }
             }

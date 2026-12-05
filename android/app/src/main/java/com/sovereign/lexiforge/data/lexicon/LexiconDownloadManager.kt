@@ -3,8 +3,15 @@ package com.sovereign.lexiforge.data.lexicon
 import android.content.Context
 import com.sovereign.lexiforge.ai.DeviceSpecInspector
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -56,6 +63,15 @@ enum class LexiconTier(
     )
 }
 
+/** App-scoped lexicon download progress, so sheet/splash dismissal never kills a job. */
+sealed interface LexiconDownloadState {
+    data object Idle : LexiconDownloadState
+    data class Downloading(val tier: LexiconTier, val progress: Float) : LexiconDownloadState
+    data class Done(val tier: LexiconTier, val file: File) : LexiconDownloadState
+    data object Cancelled : LexiconDownloadState
+    data class Failed(val message: String) : LexiconDownloadState
+}
+
 /**
  * Downloads either the mobile-slim or full offline lexicon from GitHub Release assets,
  * verifies free storage, byte length, SHA-256 digest, gzip integrity, and SQLite schema,
@@ -77,6 +93,7 @@ class LexiconDownloadManager(
             .getOrElse { dir.usableSpace / (1024L * 1024L) }
     },
     private val tierSpecs: Map<LexiconTier, LexiconSourceSpec> = emptyMap(),
+    private val downloadScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
     companion object {
         const val DEFAULT_SLIM_ASSET_URL =
@@ -95,6 +112,31 @@ class LexiconDownloadManager(
     }
 
     private val downloadLock = Mutex()
+
+    private val _state = MutableStateFlow<LexiconDownloadState>(LexiconDownloadState.Idle)
+    val state: StateFlow<LexiconDownloadState> = _state.asStateFlow()
+
+    /** Starts a download on the app-scoped job; survives sheet dismissal and rotation. */
+    fun downloadAsync(tier: LexiconTier): Job = downloadScope.launch {
+        _state.value = LexiconDownloadState.Downloading(tier, 0f)
+        try {
+            val result = downloadLexicon(tier) { progress ->
+                _state.value = LexiconDownloadState.Downloading(tier, progress)
+            }
+            _state.value = result.fold(
+                onSuccess = { LexiconDownloadState.Done(tier, it) },
+                onFailure = { LexiconDownloadState.Failed(it.message ?: "download failed") },
+            )
+        } catch (error: CancellationException) {
+            _state.value = LexiconDownloadState.Cancelled
+            throw error
+        }
+    }
+
+    /** One-shot: clears a terminal [LexiconDownloadState.Done] so reopening UI never replays it. */
+    fun consumeDone() {
+        if (_state.value is LexiconDownloadState.Done) _state.value = LexiconDownloadState.Idle
+    }
 
     init {
         File(context.filesDir, "lexicon.db.gz.download").delete()

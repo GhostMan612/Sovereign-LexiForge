@@ -14,6 +14,7 @@ import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
+import java.util.Locale
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AndroidVoiceOutputEngineTest {
@@ -246,6 +247,36 @@ class AndroidVoiceOutputEngineTest {
         runCurrent()
         assertFalse(engine.isSpeaking.value)
         verify { focus.acquire(); focus.release() }
+    }
+
+    @Test fun `locale fallback skips missing US and default data and uses English`() = runTest {
+        every { tts.setLanguage(any()) } answers {
+            when (firstArg<Locale>()) {
+                Locale.US -> TextToSpeech.LANG_MISSING_DATA
+                Locale.ENGLISH -> TextToSpeech.LANG_AVAILABLE
+                else -> TextToSpeech.LANG_NOT_SUPPORTED
+            }
+        }
+        every { tts.availableLanguages } returns emptySet<Locale>()
+        val engine = engine(ready = false)
+        initialize(TextToSpeech.SUCCESS)
+        runCurrent()
+        assertNull(engine.ttsError.value)
+        engine.speakNormal("hello")
+        runCurrent()
+        assertEquals(listOf("hello"), spoken.map { it.second })
+    }
+
+    @Test fun `no usable TTS language surfaces ttsError instead of silently dropping speech`() = runTest {
+        every { tts.setLanguage(any()) } returns TextToSpeech.LANG_MISSING_DATA
+        every { tts.availableLanguages } returns emptySet<Locale>()
+        val engine = engine(ready = false)
+        initialize(TextToSpeech.SUCCESS)
+        runCurrent()
+        assertTrue(engine.ttsError.value.orEmpty().contains("Voice output unavailable"))
+        engine.speakNormal("hello")
+        runCurrent()
+        assertTrue(spoken.isEmpty())
     }
 
     @Test fun `speakCadence with only blank lines speaks nothing and acquires no focus`() = runTest {

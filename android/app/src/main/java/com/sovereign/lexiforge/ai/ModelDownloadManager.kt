@@ -30,6 +30,7 @@ class ModelDownloadManager internal constructor(
     private val client: OkHttpClient = defaultClient(),
     private val freeStorageMb: (File) -> Long = DeviceSpecInspector::freeStorageMb,
     private val expectedBytesForTier: (GgufTier) -> Long = { it.expectedBytes },
+    private val expectedSha256ForTier: (GgufTier) -> String? = { it.expectedSha256 },
 ) {
     constructor(context: Context) : this(context, defaultClient())
 
@@ -37,6 +38,7 @@ class ModelDownloadManager internal constructor(
     val state: StateFlow<DownloadState> = _state.asStateFlow()
 
     @Volatile private var currentCall: Call? = null
+    @Volatile private var currentTargetName: String? = null
 
     val modelDir: File get() = File(context.filesDir, "models").apply { mkdirs() }
 
@@ -72,6 +74,7 @@ class ModelDownloadManager internal constructor(
         // Each call owns its temp file, so late cancellation cannot delete a newer download.
         val temporary = File.createTempFile("${tier.fileName}.", ".tmp", modelDir)
         val target = File(modelDir, tier.fileName)
+        currentTargetName = tier.fileName
         val tierBytes = expectedBytesForTier(tier)
         _state.value = DownloadState.Downloading(tier, 0L, tierBytes)
 
@@ -97,7 +100,14 @@ class ModelDownloadManager internal constructor(
                         return
                     }
                     val declaredLength = body.contentLength()
-                    val expected = if (declaredLength > 0L) declaredLength else tierBytes
+                    // The pin wins: a mismatched Content-Length is a hard failure,
+                    // never a new expected size supplied by the server itself.
+                    if (declaredLength > 0L && declaredLength != tierBytes) {
+                        temporary.delete()
+                        publish(call, DownloadState.Failed("Unexpected Content-Length: $declaredLength, expected $tierBytes"))
+                        return
+                    }
+                    val expected = tierBytes
                     val buffer = ByteArray(128 * 1024)
                     var copied = 0L
                     try {
@@ -120,6 +130,9 @@ class ModelDownloadManager internal constructor(
                         }
                         DownloadIntegrity.requireLength(copied, expected)
                         DownloadIntegrity.validateGguf(temporary, expected)
+                        expectedSha256ForTier(tier)?.let { sha ->
+                            DownloadIntegrity.requireSha256(temporary, sha)
+                        }
                         synchronized(this@ModelDownloadManager) {
                         if (currentCall !== call || call.isCanceled()) {
                             temporary.delete()
@@ -137,6 +150,7 @@ class ModelDownloadManager internal constructor(
                         }
                         _state.value = DownloadState.Done(target)
                         currentCall = null
+                        currentTargetName = null
                         }
                     } catch (error: Exception) {
                         temporary.delete()
@@ -152,7 +166,16 @@ class ModelDownloadManager internal constructor(
     }
 
     private fun publish(call: Call, state: DownloadState) = synchronized(this) {
-        if (currentCall === call) _state.value = state
+        if (currentCall === call) {
+            _state.value = state
+            if (state !is DownloadState.Downloading) currentTargetName = null
+        }
+    }
+
+    /** One-shot: clears a terminal [DownloadState.Done] so reopening Settings never replays it. */
+    @Synchronized
+    fun consumeDone() {
+        if (_state.value is DownloadState.Done) _state.value = DownloadState.Idle
     }
 
     @Synchronized
@@ -165,6 +188,14 @@ class ModelDownloadManager internal constructor(
     @Synchronized
     fun delete(fileName: String): Boolean {
         require(File(fileName).name == fileName && !fileName.contains('\\')) { "Invalid model filename" }
+        // Deleting the in-flight target must cancel its download first, or the
+        // completion move would resurrect the just-deleted file.
+        if (currentTargetName == fileName) {
+            currentCall?.cancel()
+            currentCall = null
+            currentTargetName = null
+            _state.value = DownloadState.Cancelled
+        }
         val removed = File(modelDir, fileName).takeIf { it.exists() }?.delete() ?: false
         if (removed) _state.value = DownloadState.Idle
         return removed

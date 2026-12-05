@@ -95,10 +95,10 @@ class LocalGgufLlmProvider(
                 }
                 onDebugLog?.invoke("prompt_budget input_tokens=${prepared.inputTokens} reserved_output=$DEFAULT_MAX_TOKENS n_ctx=$nCtx shortened=${prepared.shortened}")
                 // M4: bail before the blocking native call if the turn was
-                // cancelled during prompt budgeting. The native call itself
-                // cannot be interrupted — there is no JNI stop flag yet
-                // (Spec 6, wave 2) — so the check after it stops a stale
-                // result being parsed and spoken.
+                // cancelled during prompt budgeting. In-flight native generation
+                // polls the JNI cancel flag (set by nativeClose) per token and
+                // returns GGUF_CANCELLED; the check after the call additionally
+                // stops a stale result being parsed and spoken.
                 ensureActive()
                 val raw = nativeGenerateWithPrefix(
                     modelPath,
