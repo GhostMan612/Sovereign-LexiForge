@@ -38,6 +38,16 @@ sealed class VoiceIntent {
     data class Antonyms(override val word: String) : VoiceIntent()
     data class SoundOut(override val word: String) : VoiceIntent()
     data class Pronounce(override val word: String) : VoiceIntent()
+    /** Pin [word] onto the active mind map (M9: was LLM-only). */
+    data class PinToMindMap(override val word: String) : VoiceIntent()
+    /** Navigate to [word]'s dossier, or its root map when [target] says so (M9: was LLM-only). */
+    data class OpenWord(override val word: String, val target: NavigationTarget = NavigationTarget.DOSSIER) : VoiceIntent()
+    /**
+     * Reverse-dictionary search. [word] holds the description phrase, not a
+     * lemma (e.g. "smell of rain"), passed verbatim to [LexiconRepository.reverseSearch].
+     * M9: was LLM-only.
+     */
+    data class ReverseSearch(override val word: String) : VoiceIntent()
 }
 
 /** "from Middle English malencolie, from Old French melancolie". */
@@ -55,11 +65,18 @@ internal fun formatEtymologyChain(nodes: List<EtymologyNode>): String =
  * mean", "synonyms for melancholy", "sound out melancholy". A bare "this" /
  * "that" / "it" (or a missing word) resolves to [activeWord], the lemma open
  * on screen. Anything unrecognised returns null so the LLM path can try.
+ *
+ * Pin/open delegate to the same execution paths the LLM tools use: [onPinWord]
+ * is wired to [LexiconToolRegistry.execute] for `pin_to_mindmap` and
+ * [onOpenWord] is the same navigation callback the registry receives, so
+ * there is exactly one pin path and one navigation path in the app.
  */
 class FastPathRouter(
     private val lexicon: LexiconRepository,
     private val voiceOutput: VoiceOutputEngine,
     private val personaStore: PersonaMemoryStore? = null,
+    private val onPinWord: (String) -> Unit = {},
+    private val onOpenWord: (String, NavigationTarget) -> Unit = { _, _ -> Unit },
 ) {
     fun tryHandle(utterance: String, activeWord: String? = null): AssistantTurn? {
         // Must precede rhyme/root/definition detection: those words can occur inside a preference.
@@ -85,12 +102,21 @@ class FastPathRouter(
             is VoiceIntent.Antonyms -> handleOntology(intent.word, "ANT")
             is VoiceIntent.SoundOut -> handleSoundOut(intent.word, soundOut = true)
             is VoiceIntent.Pronounce -> handleSoundOut(intent.word, soundOut = false)
+            is VoiceIntent.PinToMindMap -> handlePin(intent.word)
+            is VoiceIntent.OpenWord -> handleOpen(intent.word, intent.target)
+            is VoiceIntent.ReverseSearch -> handleReverseSearch(intent.word)
         }
     }
 
     /** Strict intent matchers, tried in order. Shared with [detectTargetWord]. */
     fun detectIntent(utterance: String, activeWord: String?): VoiceIntent? {
         val clean = normalize(utterance)
+        // M9 action intents first: "open the root map" contains "root", which
+        // would otherwise read as an etymology question, and "what is a word
+        // for ..." would otherwise read as a definition of the trailing word.
+        pinIntent(clean, activeWord)?.let { return it }
+        openIntent(clean, activeWord)?.let { return it }
+        reverseIntent(clean)?.let { return it }
         rhymeIntent(clean, activeWord)?.let { return it }
         etymologyIntent(clean, activeWord)?.let { return it }
         ontologyIntent(clean, activeWord)?.let { return it }
@@ -197,6 +223,53 @@ class FastPathRouter(
         )
     }
 
+    /**
+     * M9: pins through [onPinWord], which the app wires to the same
+     * `pin_to_mindmap` execution the LLM tool uses
+     * ([LexiconToolRegistry.execute] → `StudioDao.pinWord`), so there is no
+     * second pin path. The tool pins any word without a lexicon lookup, and
+     * so does this handler.
+     */
+    private fun handlePin(word: String): AssistantTurn {
+        onPinWord(word)
+        return AssistantTurn(
+            "Pinned $word to your mind map.",
+            suggestedWords = listOf(word),
+            toolEvents = listOf("pin_to_mindmap($word)"),
+        )
+    }
+
+    /** M9: navigates through [onOpenWord], the same callback the LLM `open_word` tool uses. */
+    private fun handleOpen(word: String, target: NavigationTarget): AssistantTurn {
+        onOpenWord(word, target)
+        val where = if (target == NavigationTarget.ROOT_MAP) "the root map for $word" else "the dossier for $word"
+        return AssistantTurn(
+            "Opened $where.",
+            suggestedWords = listOf(word),
+            toolEvents = listOf("open_word($word -> $target)"),
+        )
+    }
+
+    /**
+     * M9: reverse-dictionary search over definitions, mirroring the LLM
+     * `reverse_search` tool result (comma-joined lemmas from
+     * [LexiconRepository.reverseSearch]) in the same reply/chip shape as
+     * [handleRhymes]: top 5 spoken, top 12 as tappable chips. Chips are
+     * lexicon-grounded by construction — every hit is a real lemma.
+     */
+    private fun handleReverseSearch(query: String): AssistantTurn {
+        val hits = lexicon.reverseSearch(query)
+            .map { it.second }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+        val reply = if (hits.isEmpty()) "No words found for \"$query\" in lexicon."
+        else "Top matches for \"$query\": ${hits.take(5).joinToString(", ")}."
+        return AssistantTurn(
+            reply,
+            suggestedWords = hits.take(12),
+            toolEvents = listOf("reverse_search($query)"),
+        )
+    }
+
     private fun handleSoundOut(word: String, soundOut: Boolean): AssistantTurn {
         val dossier = lexicon.lookupDossier(word)
         val syls = dossier?.syllableText?.split("·")?.filter { it.isNotBlank() }
@@ -215,6 +288,62 @@ class FastPathRouter(
                 toolEvents = listOf("sound_it_out($word)"),
             )
         }
+    }
+
+    // -- M9 intent matchers -------------------------------------------------
+
+    private fun pinIntent(clean: String, activeWord: String?): VoiceIntent.PinToMindMap? {
+        if (!clean.contains("mind map") && !clean.contains("mindmap") && !clean.contains("mind-map")) return null
+        val verb = when {
+            Regex("""\bpin\b""").containsMatchIn(clean) -> "pin"
+            Regex("""\badd\b""").containsMatchIn(clean) -> "add"
+            else -> return null
+        }
+        // Word named right after the verb ("pin melancholy ..."); a bare
+        // "pin the mind map" / "pin this ..." falls back to the on-screen word.
+        val word = wordImmediatelyAfter(clean, verb, activeWord)
+            ?.takeUnless { it == "mind" || it == "map" }
+            ?: activeWord
+        return word?.let { VoiceIntent.PinToMindMap(it) }
+    }
+
+    private fun openIntent(clean: String, activeWord: String?): VoiceIntent.OpenWord? {
+        val mentionsRootMap = clean.contains("root map") || clean.contains("rootmap") || clean.contains("root-map")
+        val mentionsDossier = clean.contains("dossier")
+        if (mentionsRootMap || mentionsDossier) {
+            // "show me the dossier for melancholy" / "open the root map for this" /
+            // "melancholy's dossier" / "show me the dossier" (on-screen word).
+            val target = if (mentionsRootMap) NavigationTarget.ROOT_MAP else NavigationTarget.DOSSIER
+            wordAfter(clean, listOf("for"))?.let { return VoiceIntent.OpenWord(it, target) }
+            wordBefore(clean, listOf("dossier", "root"))?.let { return VoiceIntent.OpenWord(it, target) }
+            if (clean.contains("this") || clean.contains("that") || clean.contains("it")) {
+                activeWord?.let { return VoiceIntent.OpenWord(it, target) }
+            }
+            return activeWord?.let { VoiceIntent.OpenWord(it, target) }
+        }
+        if (clean.startsWith("open ") || clean.contains(" open ")) {
+            wordImmediatelyAfter(clean, "open", activeWord)?.let {
+                return VoiceIntent.OpenWord(it, NavigationTarget.DOSSIER)
+            }
+            if (clean.contains("this") || clean.contains("that") || clean.contains("it")) {
+                activeWord?.let { return VoiceIntent.OpenWord(it, NavigationTarget.DOSSIER) }
+            }
+            return activeWord?.let { VoiceIntent.OpenWord(it, NavigationTarget.DOSSIER) }
+        }
+        return null
+    }
+
+    private fun reverseIntent(clean: String): VoiceIntent.ReverseSearch? {
+        // "what word means a deep sadness" / "what's a word for feeling blue" /
+        // "what smells like rain" / "describe: a fear of heights". Runs before
+        // defineIntent: "what is a word for ..." is a reverse search, not a
+        // definition of the trailing word.
+        for ((pattern, queryOf) in REVERSE_PATTERNS) {
+            val match = pattern.find(clean) ?: continue
+            val query = queryOf(match.groupValues[1]).trim()
+            if (query.isNotBlank()) return VoiceIntent.ReverseSearch(query)
+        }
+        return null
     }
 
     // -- intent matchers ----------------------------------------------------
@@ -303,6 +432,16 @@ class FastPathRouter(
 
     // -- word extraction ----------------------------------------------------
 
+    /** First content word directly after [marker] ("open melancholy"); pronouns resolve to [activeWord]. */
+    private fun wordImmediatelyAfter(clean: String, marker: String, activeWord: String?): String? {
+        val match = Regex("""\b${Regex.escape(marker)}\b""").find(clean) ?: return null
+        for (token in tokenize(clean.substring(match.range.last + 1))) {
+            if (token in FILLERS || token == "up") continue
+            return resolveWord(token, activeWord)
+        }
+        return null
+    }
+
     /** First content word after the earliest of [markers]; pronouns resolve to [activeWord]. */
     private fun wordAfter(clean: String, markers: List<String>): String? {
         var best: MatchResult? = null
@@ -358,6 +497,25 @@ class FastPathRouter(
             clean.contains("where did")
 
     companion object {
+        /**
+         * Reverse-dictionary triggers, each mapping its capture to the query
+         * handed to [LexiconRepository.reverseSearch]. "what smells like X"
+         * normalises to "smell of X": the FTS query ANDs every token and
+         * definitions say "smell", not "smells", so the raw phrasing would
+         * miss — "smell of rain" is the shape proven to rank petrichor first
+         * (LexiconDownloadManagerTest).
+         */
+        private val REVERSE_PATTERNS: List<Pair<Regex, (String) -> String>> = listOf(
+            Regex("""^what(?:'s| is)\s+a word for\s+(.+)""") to { it },
+            Regex("""^what(?:'s| is)\s+a word that means\s+(.+)""") to { it },
+            Regex("""^what word means\s+(.+)""") to { it },
+            Regex("""^which word means\s+(.+)""") to { it },
+            Regex("""^what word describes\s+(.+)""") to { it },
+            Regex("""^what smells? like\s+(.+)""") to { "smell of $it" },
+            Regex("""^what smells? of\s+(.+)""") to { "smell of $it" },
+            Regex("""^describe[:\s]+(.+)""") to { it },
+        )
+
         /** Words skipped when scanning for a target after a marker. */
         private val FILLERS = setOf("the", "a", "an", "word", "words")
 

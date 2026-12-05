@@ -14,8 +14,10 @@ import com.sovereign.lexiforge.ai.ModelDownloadManager
 import com.sovereign.lexiforge.ai.LocalGgufLlmProvider
 import com.sovereign.lexiforge.ai.LexiconToolRegistry
 import com.sovereign.lexiforge.ai.NavigationEvent
+import com.sovereign.lexiforge.ai.NavigationTarget
 import com.sovereign.lexiforge.ai.OpenAiCompatibleLlmProvider
 import com.sovereign.lexiforge.ai.StubOfflineLlmProvider
+import com.sovereign.lexiforge.ai.ToolCall
 import com.sovereign.lexiforge.ai.ToolContextBudget
 import com.sovereign.lexiforge.ai.PersonaMemoryStore
 import com.sovereign.lexiforge.ai.PersonaTelemetry
@@ -26,12 +28,17 @@ import com.sovereign.lexiforge.voice.AndroidVoiceInputEngine
 import com.sovereign.lexiforge.voice.AndroidVoiceOutputEngine
 import com.sovereign.lexiforge.voice.SoundscapeManager
 import com.sovereign.lexiforge.voice.MetronomeEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 class LexiForgeApp : Application() {
     lateinit var lexiconRepo: LexiconRepository
@@ -59,6 +66,9 @@ class LexiForgeApp : Application() {
 
     private var activeProvider: LlmProvider? = null
 
+    /** Application lifetime scope for fire-and-forget fast-path side effects (M9 pin). */
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
         lexiconRepo = LexiconRepository(this)
@@ -77,20 +87,37 @@ class LexiForgeApp : Application() {
         })
         lexiconDownloadManager = LexiconDownloadManager(this, lexiconRepo)
 
-        fastPath = FastPathRouter(lexiconRepo, voiceOutput, personaStore)
+        // M9: one navigation callback shared by the LLM `open_word` tool and
+        // the fast-path open intent, so there is a single navigation path.
+        val onOpenWord: (String, NavigationTarget) -> Unit = { word, target ->
+            _navigationEvents.tryEmit(NavigationEvent(word, target))
+        }
         tools = LexiconToolRegistry(
             lexicon = lexiconRepo,
             studioDao = studioDb.studioDao(),
             voiceOutput = voiceOutput,
-            onOpenWord = { word, target ->
-                _navigationEvents.tryEmit(NavigationEvent(word, target))
-            },
+            onOpenWord = onOpenWord,
             etymologyBudgetChars = if (deviceSpec.recommendedNctx <= 1024) {
                 LexiconToolRegistry.LITE_ETYMOLOGY_BUDGET_CHARS
             } else {
                 LexiconToolRegistry.FULL_ETYMOLOGY_BUDGET_CHARS
             },
             personaStore = personaStore,
+        )
+        // M9: fast-path pin/open reuse the LLM tools' execution paths — pin
+        // delegates to the registry's own `pin_to_mindmap` execute (same
+        // StudioDao.pinWord call, same default map/branch), open reuses the
+        // navigation callback above. No second pin or navigation path.
+        fastPath = FastPathRouter(
+            lexiconRepo,
+            voiceOutput,
+            personaStore,
+            onPinWord = { word ->
+                appScope.launch {
+                    runCatching { tools.execute(ToolCall("pin_to_mindmap", mapOf("word" to word))) }
+                }
+            },
+            onOpenWord = onOpenWord,
         )
 
         val config = settings.load()
@@ -143,6 +170,7 @@ class LexiForgeApp : Application() {
 
     override fun onTerminate() {
         activeProvider?.close()
+        appScope.cancel()
         voiceInput.release()
         voiceOutput.release()
         metronome.release()
