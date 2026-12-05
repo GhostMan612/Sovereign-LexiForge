@@ -72,7 +72,13 @@ class OpenAiCompatibleLlmProviderTest {
                     // the coroutine before the test thread cancels it, and the
                     // cancel then races (or never fires) instead of deterministically
                     // cancelling the in-flight call.
-                    MockResponse().setHeadersDelay(30, TimeUnit.SECONDS).setBodyDelay(30, TimeUnit.SECONDS).setBody(CHAT_RESPONSE)
+                    // Keep both delays at 2 s: long enough for the test thread to
+                    // observe the request and cancel (it polls every 25 ms), but
+                    // short enough that the dispatcher's sleeping thread exits
+                    // well inside MockWebServer shutdown's 5 s awaitTermination
+                    // window — a 30 s delay made shutdown() throw IOException
+                    // ("Gave up waiting for executor to terminate") at `use` exit.
+                    MockResponse().setHeadersDelay(2, TimeUnit.SECONDS).setBodyDelay(2, TimeUnit.SECONDS).setBody(CHAT_RESPONSE)
             }
             server.start()
             val cancelled = CompletableDeferred<IOException>()
