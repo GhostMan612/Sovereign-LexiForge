@@ -579,6 +579,55 @@ class LexiconDownloadManagerTest {
         }
     }
 
+    @Test fun `starter seed classification is by declared word count`() {
+        assertTrue(LexiconRepository.isStarterSeedWordCount(68L))
+        assertTrue(LexiconRepository.isStarterSeedWordCount(999L))
+        assertFalse(LexiconRepository.isStarterSeedWordCount(1000L))
+        assertFalse(LexiconRepository.isStarterSeedWordCount(175679L))
+        assertFalse(LexiconRepository.isStarterSeedWordCount(null))
+        assertFalse(LexiconRepository.isStarterSeedWordCount(0L))
+    }
+
+    @Test fun `column fingerprint rejects a same-version DB missing a queried column`() {
+        val file = File(temporary.newFolder(), "lexicon.db")
+        createLexiconDb(file)
+        DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}").use { conn ->
+            conn.createStatement().use { it.execute("ALTER TABLE words DROP COLUMN freq_rank") }
+        }
+        val repo = LexiconRepository(mockContext(file.parentFile!!), jdbcSqliteOpener())
+        try {
+            val error = assertThrows(IllegalStateException::class.java) {
+                repo.validateDatabaseFile(file)
+            }
+            assertTrue(error.message.orEmpty().contains("columns mismatch"))
+            assertTrue(error.message.orEmpty().contains("freq_rank"))
+        } finally {
+            repo.invalidate()
+        }
+    }
+
+    @Test fun `traceEtymology deduplicates converging ancestors by id keeping shallowest depth`() {
+        val filesDir = temporary.newFolder()
+        File(filesDir, "lexicon.db").createNewFile()
+        val rows = listOf(
+            arrayOf<Any?>(9L, 3, "inh", "ine-pro", "PIE", "root-deep", null, null),
+            arrayOf<Any?>(5L, 2, "inh", "gem-pro", "Proto-Germanic", "mid", null, null),
+            arrayOf<Any?>(9L, 1, "inh", "ine-pro", "PIE", "root-deep", null, null),
+        )
+        val db = mockk<LexiconDatabase>(relaxed = true)
+        every { db.isOpen } returns true
+        every { db.rawQuery(any(), any()) } answers { materializedCursor(rows) }
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val repo = LexiconRepository(context) { db }
+        try {
+            val nodes = repo.traceEtymology(42L)
+            assertEquals(listOf(9L, 5L), nodes.map { it.id })
+            assertEquals(listOf(1, 2), nodes.map { it.depth })
+        } finally {
+            repo.invalidate()
+        }
+    }
+
     @Test fun `empty input and nonpositive limits do not produce broad reverse-search results`() {
         val file = createReverseSearchDb()
         val repo = LexiconRepository(mockContext(file.parentFile!!), jdbcSqliteOpener(fts5Support = false))

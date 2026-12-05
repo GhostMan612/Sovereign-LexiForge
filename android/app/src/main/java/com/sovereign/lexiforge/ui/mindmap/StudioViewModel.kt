@@ -236,7 +236,8 @@ class StudioViewModel internal constructor(
                 val count = countSyllables(text)
                 ensureActive()
                 _uiState.update { it.copy(syllableCount = count.total, estimatedWords = count.estimatedWords) }
-                val lines = text.lines().filter { it.isNotBlank() }.mapIndexed { index, line ->
+                // Preserve blank lines: they are verse/stanza breaks, not noise.
+                val lines = text.lines().mapIndexed { index, line ->
                         LyricLineEntity(
                             mapId = mapId,
                             lineOrder = index,

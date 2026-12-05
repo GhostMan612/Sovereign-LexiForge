@@ -237,6 +237,13 @@ private class AndroidSpeechFocus(context: Context) : SpeechFocus {
     }
 }
 
+/** First candidate the TTS engine accepts (not missing-data / not-supported), else null. */
+internal fun selectTtsLocale(candidates: List<Locale>, probe: (Locale) -> Int): Locale? =
+    candidates.firstOrNull { locale ->
+        val result = probe(locale)
+        result != TextToSpeech.LANG_MISSING_DATA && result != TextToSpeech.LANG_NOT_SUPPORTED
+    }
+
 class AndroidVoiceOutputEngine internal constructor(
     private val soundscape: SoundscapeManager,
     private val focus: SpeechFocus,
@@ -262,6 +269,8 @@ class AndroidVoiceOutputEngine internal constructor(
     override val activeBeatIndex: StateFlow<Int> = _activeBeatIndex
     private val _isSpeaking = MutableStateFlow(false)
     override val isSpeaking: StateFlow<Boolean> = _isSpeaking
+    private val _ttsError = MutableStateFlow<String?>(null)
+    override val ttsError: StateFlow<String?> = _ttsError
     private val pending = ArrayDeque<() -> Unit>()
     private var ttsReady = false
     private var initializationFailed = false
@@ -275,11 +284,24 @@ class AndroidVoiceOutputEngine internal constructor(
         focus.onLoss = { engineScope.launch { stop() } }
         tts = ttsFactory { status ->
             if (status == TextToSpeech.SUCCESS && ::tts.isInitialized) {
-                val languageResult = tts.setLanguage(Locale.US)
-                ttsReady = languageResult != TextToSpeech.LANG_MISSING_DATA &&
-                    languageResult != TextToSpeech.LANG_NOT_SUPPORTED
+                val available = runCatching { tts.availableLanguages }
+                    .getOrNull()
+                    ?.sortedBy { it.toLanguageTag() }
+                    ?.firstOrNull()
+                val candidates = listOfNotNull(Locale.US, Locale.getDefault(), Locale.ENGLISH, available)
+                    .distinct()
+                val chosen = selectTtsLocale(candidates) { locale -> tts.setLanguage(locale) }
+                ttsReady = chosen != null
+                if (!ttsReady) {
+                    _ttsError.value =
+                        "Voice output unavailable: no usable English text-to-speech language on this device. " +
+                            "Install speech data in Android Settings > Accessibility > Text-to-speech output."
+                } else {
+                    _ttsError.value = null
+                }
             } else {
                 ttsReady = false
+                _ttsError.value = "Voice output unavailable: text-to-speech failed to initialize."
             }
             initializationFailed = !ttsReady
             if (ttsReady) drainPending() else clearPending()
@@ -341,6 +363,11 @@ class AndroidVoiceOutputEngine internal constructor(
     private fun requestFocus(): Boolean {
         val granted = focus.acquire()
         if (BuildConfig.DEBUG) Log.d("LexiForgeFlow", "speech audio focus granted=$granted")
+        if (!granted) {
+            _ttsError.value = "Audio is being used by another app right now; speech was skipped."
+        } else if (ttsReady) {
+            _ttsError.value = null
+        }
         return granted
     }
 

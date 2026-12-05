@@ -1,5 +1,6 @@
 package com.sovereign.lexiforge.voice
 
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 enum class SpeakMode { NORMAL, SOUND_IT_OUT, CADENCE }
@@ -16,6 +17,9 @@ interface VoiceOutputEngine {
     val activeSyllableIndex: StateFlow<Int>
     val activeBeatIndex: StateFlow<Int>
     val isSpeaking: StateFlow<Boolean>
+    /** Latest speech failure (no TTS language, focus denied); null when speech is healthy. */
+    val ttsError: StateFlow<String?>
+        get() = MutableStateFlow<String?>(null)
     fun speakNormal(text: String)
     fun soundItOut(syllables: List<String>)
     fun speakCadence(lines: String)

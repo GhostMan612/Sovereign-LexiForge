@@ -41,6 +41,10 @@ class ModelDownloadManagerTest {
             }
             .build()
 
+    private fun sha256Hex(bytes: ByteArray): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+
     private fun awaitTerminal(manager: ModelDownloadManager): DownloadState = runBlocking {
         withTimeout(5_000L) {
             manager.state.first { it is DownloadState.Done || it is DownloadState.Failed || it is DownloadState.Cancelled }
@@ -62,6 +66,7 @@ class ModelDownloadManagerTest {
             client = mockClient(corruptBytes, contentLength = corruptBytes.size.toLong()),
             freeStorageMb = { 10_000L },
             expectedBytesForTier = { corruptBytes.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(corruptBytes) },
         )
 
         manager.download(GgufTier.LITE, requiredFreeMb = 1)
@@ -83,6 +88,7 @@ class ModelDownloadManagerTest {
             client = mockClient(truncated, contentLength = -1L),
             freeStorageMb = { 10_000L },
             expectedBytesForTier = { fullValid.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(fullValid) },
         )
         failingManager.download(GgufTier.LITE, requiredFreeMb = 1)
         assertTrue(awaitTerminal(failingManager) is DownloadState.Failed)
@@ -94,6 +100,7 @@ class ModelDownloadManagerTest {
             client = mockClient(fullValid, contentLength = -1L),
             freeStorageMb = { 10_000L },
             expectedBytesForTier = { fullValid.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(fullValid) },
         )
         okManager.download(GgufTier.LITE, requiredFreeMb = 1)
         val terminal = awaitTerminal(okManager)
@@ -101,5 +108,41 @@ class ModelDownloadManagerTest {
         val installed = File(filesDir, "models/${GgufTier.LITE.fileName}")
         assertTrue(installed.exists())
         assertArrayEquals(fullValid, installed.readBytes())
+
+        // Done is one-shot: consuming it returns the manager to Idle.
+        okManager.consumeDone()
+        assertTrue(okManager.state.value is DownloadState.Idle)
+    }
+
+    @Test fun `mismatched Content-Length is rejected against pinned tier bytes`() {
+        val filesDir = temporary.newFolder("model_bad_len")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val valid = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 40)
+        val manager = ModelDownloadManager(
+            context = context,
+            client = mockClient(valid, contentLength = valid.size + 10L),
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { valid.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(valid) },
+        )
+        manager.download(GgufTier.LITE, requiredFreeMb = 1)
+        assertTrue(awaitTerminal(manager) is DownloadState.Failed)
+        assertFalse(File(filesDir, "models/${GgufTier.LITE.fileName}").exists())
+    }
+
+    @Test fun `wrong SHA-256 is rejected even with correct size and header`() {
+        val filesDir = temporary.newFolder("model_bad_sha")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val valid = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 40)
+        val manager = ModelDownloadManager(
+            context = context,
+            client = mockClient(valid, contentLength = valid.size.toLong()),
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { valid.size.toLong() },
+            expectedSha256ForTier = { "0".repeat(64) },
+        )
+        manager.download(GgufTier.LITE, requiredFreeMb = 1)
+        assertTrue(awaitTerminal(manager) is DownloadState.Failed)
+        assertFalse(File(filesDir, "models/${GgufTier.LITE.fileName}").exists())
     }
 }

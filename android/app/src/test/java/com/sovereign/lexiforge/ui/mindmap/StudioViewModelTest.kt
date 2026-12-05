@@ -12,6 +12,7 @@ import com.sovereign.lexiforge.voice.MetronomeEngine
 import com.sovereign.lexiforge.voice.SoundscapeManager
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.slot
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -412,6 +413,18 @@ class StudioViewModelTest {
         vm.syncActiveWord("melancholy")
         advanceUntilIdle()
         coVerify(exactly = 1) { dao.pinWord(1, "melancholy", "rhyme") }
+    }
+
+    @Test fun `lyric save preserves blank verse-break lines`() = runTest(dispatcher) {
+        val vm = vm()
+        advanceUntilIdle()
+        vm.onLyricsChange("one\n\nthree")
+        advanceTimeBy(300L)
+        advanceUntilIdle()
+        val captured = slot<List<LyricLineEntity>>()
+        coVerify(exactly = 1) { dao.replaceLyrics(1, capture(captured)) }
+        assertEquals(listOf("one", "", "three"), captured.captured.map { it.text })
+        assertEquals(listOf(0, 1, 2), captured.captured.map { it.lineOrder })
     }
 
     @Test fun `a new lemma seeds again after every node is deleted`() = runTest(dispatcher) {

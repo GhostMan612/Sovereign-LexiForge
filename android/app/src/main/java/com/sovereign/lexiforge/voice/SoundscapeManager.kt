@@ -3,6 +3,7 @@ package com.sovereign.lexiforge.voice
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.SoundPool
+import com.sovereign.lexiforge.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,13 +44,22 @@ class SoundscapeManager(private val context: Context) {
     private val _sfxEnabled = MutableStateFlow(true)
     val sfxEnabled: StateFlow<Boolean> = _sfxEnabled.asStateFlow()
 
+    // Static resource map (no reflection): R8/resource shrinking can never
+    // silently strip a cue that is looked up by string name at runtime.
+    private val rawSounds: Map<String, Int> = mapOf(
+        "sfx_word_open" to R.raw.sfx_word_open,
+        "sfx_node_bloom" to R.raw.sfx_node_bloom,
+        "sfx_pin_snap" to R.raw.sfx_pin_snap,
+        "sfx_syllable_tick" to R.raw.sfx_syllable_tick,
+        "sfx_voice_wake" to R.raw.sfx_voice_wake,
+        "sfx_voice_done" to R.raw.sfx_voice_done,
+    )
+
     private fun playRaw(name: String, rate: Float = 1.0f, volume: Float = 0.7f, queueIfLoading: Boolean = true) {
         synchronized(soundLock) {
         if (released || !_sfxEnabled.value) return
-        val soundId = loaded.getOrPut(name) {
-            val resId = context.resources.getIdentifier(name, "raw", context.packageName)
-            if (resId == 0) 0 else pool.load(context, resId, 1)
-        }
+        val resId = rawSounds[name] ?: return
+        val soundId = loaded[name] ?: pool.load(context, resId, 1).also { if (it != 0) loaded[name] = it }
         if (soundId != 0) {
             if (soundId in ready) pool.play(soundId, volume, volume, 1, 0, rate)
             else if (queueIfLoading) pending[soundId] = rate to volume

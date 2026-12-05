@@ -35,6 +35,19 @@ interface StudioDao {
         require(label.isNotBlank()) { "Cannot pin an empty word" }
         if (getMap(mapId) == null) upsertMap(MindMapEntity(id = mapId, title = "LexiForge Studio"))
         val seed = getSeedNode(mapId)
+        // Idempotent pin: re-pinning an existing word selects/keeps its node
+        // (and ensures its seed edge) instead of piling up duplicates.
+        val existing = getNodeByLabel(mapId, label)
+        if (existing != null) {
+            if (seed != null && seed.id != existing.id &&
+                getEdge(mapId, seed.id, existing.id) == null
+            ) {
+                upsertEdge(
+                    MapEdgeEntity(mapId = mapId, srcNodeId = seed.id, dstNodeId = existing.id, edgeType = branchType, label = label),
+                )
+            }
+            return
+        }
         val id = upsertNode(
             MapNodeEntity(
                 mapId = mapId, label = label,
@@ -64,6 +77,12 @@ interface StudioDao {
 
     @Query("SELECT * FROM map_nodes WHERE mapId = :mapId AND nodeType = 'seed' ORDER BY id ASC LIMIT 1")
     suspend fun getSeedNode(mapId: Long): MapNodeEntity?
+
+    @Query("SELECT * FROM map_nodes WHERE mapId = :mapId AND label = :label ORDER BY id ASC LIMIT 1")
+    suspend fun getNodeByLabel(mapId: Long, label: String): MapNodeEntity?
+
+    @Query("SELECT * FROM map_edges WHERE mapId = :mapId AND srcNodeId = :srcNodeId AND dstNodeId = :dstNodeId LIMIT 1")
+    suspend fun getEdge(mapId: Long, srcNodeId: Long, dstNodeId: Long): MapEdgeEntity?
 
     @Query("SELECT * FROM map_nodes WHERE mapId = :mapId")
     fun observeNodes(mapId: Long): Flow<List<MapNodeEntity>>

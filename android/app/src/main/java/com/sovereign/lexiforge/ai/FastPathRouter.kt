@@ -1,5 +1,7 @@
 package com.sovereign.lexiforge.ai
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import java.util.Locale
 
 import com.sovereign.lexiforge.data.lexicon.EtymologyNode
@@ -75,7 +77,7 @@ class FastPathRouter(
     private val lexicon: LexiconRepository,
     private val voiceOutput: VoiceOutputEngine,
     private val personaStore: PersonaMemoryStore? = null,
-    private val onPinWord: (String) -> Unit = {},
+    private val onPinWord: suspend (String) -> Result<Unit> = { Result.success(Unit) },
     private val onOpenWord: (String, NavigationTarget) -> Unit = { _, _ -> Unit },
 ) {
     fun tryHandle(utterance: String, activeWord: String? = null): AssistantTurn? {
@@ -231,11 +233,30 @@ class FastPathRouter(
      * so does this handler.
      */
     private fun handlePin(word: String): AssistantTurn {
-        onPinWord(word)
-        return AssistantTurn(
-            "Pinned $word to your mind map.",
-            suggestedWords = listOf(word),
-            toolEvents = listOf("pin_to_mindmap($word)"),
+        // tryHandle is synchronous (called from the orchestrator's IO turn), so
+        // bridge the suspending pin with runBlocking and only confirm success
+        // after the Room write has committed.
+        val result = try {
+            runBlocking { onPinWord(word) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+        return result.fold(
+            onSuccess = {
+                AssistantTurn(
+                    "Pinned $word to your mind map.",
+                    suggestedWords = listOf(word),
+                    toolEvents = listOf("pin_to_mindmap($word)"),
+                )
+            },
+            onFailure = {
+                AssistantTurn(
+                    "I couldn't pin $word to your mind map. Please try again.",
+                    toolEvents = listOf("pin_to_mindmap_failed($word)"),
+                )
+            },
         )
     }
 

@@ -35,6 +35,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
@@ -178,6 +179,7 @@ fun LexiForgeRoot(
     val voiceState by voiceVm.uiState.collectAsStateWithLifecycle()
     val dossierState by dossierVm.uiState.collectAsStateWithLifecycle()
     val speaking by app.voiceOutput.isSpeaking.collectAsStateWithLifecycle()
+    val ttsError by app.voiceOutput.ttsError.collectAsStateWithLifecycle()
 
     val orbTransition = rememberInfiniteTransition(label = "voice-orb")
     val halo by orbTransition.animateFloat(
@@ -213,6 +215,20 @@ fun LexiForgeRoot(
         studioVm.syncActiveWord(dossierState.dossier?.lemma)
     }
 
+    // Dismissing the orb must stop the mic and any in-flight turn, not just hide it.
+    fun closeVoiceOrb() {
+        voiceVm.stopAll()
+        voiceOpen = false
+    }
+
+    // Lets LexiForgeApp.configureAi() cancel an active turn when the provider swaps.
+    LaunchedEffect(voiceVm) {
+        app.voiceTurnCanceller = { voiceVm.stopAll() }
+    }
+    DisposableEffect(voiceVm) {
+        onDispose { app.voiceTurnCanceller = null }
+    }
+
     val activity = LocalContext.current as? Activity
     LaunchedEffect(Unit) {
         if (BuildConfig.DEBUG) {
@@ -238,6 +254,7 @@ fun LexiForgeRoot(
     Scaffold(
         containerColor = ObsidianBg,
         bottomBar = {
+            if (!showSplash) {
             NavigationBar(containerColor = SlateSurface) {
                 NavigationBarItem(
                     selected = activeTab == LexiTab.DOSSIER,
@@ -258,8 +275,10 @@ fun LexiForgeRoot(
                     label = { Text("Mind Map") },
                 )
             }
+            }
         },
         floatingActionButton = {
+            if (!showSplash) {
             Box(contentAlignment = Alignment.Center) {
                 Canvas(Modifier.size(78.dp)) {
                     val center = Offset(size.width / 2f, size.height / 2f)
@@ -275,11 +294,12 @@ fun LexiForgeRoot(
                     }
                 }
                 FloatingActionButton(
-                    onClick = { voiceOpen = !voiceOpen },
+                    onClick = { if (voiceOpen) closeVoiceOrb() else voiceOpen = true },
                     containerColor = SlantViolet,
                 ) {
                     Icon(Icons.Rounded.AutoAwesome, contentDescription = "AI Voice Orb")
                 }
+            }
             }
         },
     ) { padding ->
@@ -305,6 +325,7 @@ fun LexiForgeRoot(
                     },
                     voiceOutput = app.voiceOutput,
                     soundscape = app.soundscape,
+                    onOpenSettings = { settingsOpen = true },
                 )
                 LexiTab.ETYMOLOGY -> EtymologyMapScreen(
                     vm = etymologyVm,
@@ -323,18 +344,20 @@ fun LexiForgeRoot(
             }
             }
 
-            Row(Modifier.align(Alignment.TopEnd).padding(6.dp)) {
-                IconButton(onClick = { settingsOpen = true }) {
-                    Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+            if (!showSplash) {
+                Row(Modifier.align(Alignment.TopEnd).padding(6.dp)) {
+                    IconButton(onClick = { settingsOpen = true }) {
+                        Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                    }
                 }
             }
 
-            if (voiceOpen) {
+            if (voiceOpen && !showSplash) {
                 VoiceOrbOverlay(
                     state = voiceState,
                     onListen = onListen,
                     onStop = voiceVm::stopListening,
-                    onDismiss = { voiceOpen = false },
+                    onDismiss = { closeVoiceOrb() },
                     onWordPicked = {
                         dossierVm.selectWord(it)
                         activeTab = LexiTab.DOSSIER
@@ -342,9 +365,10 @@ fun LexiForgeRoot(
                     },
                     onHintPicked = { voiceVm.submitText(it) },
                     onOpenSettings = {
-                        voiceOpen = false
+                        closeVoiceOrb()
                         settingsOpen = true
                     },
+                    ttsError = ttsError,
                 )
             }
 

@@ -3,12 +3,32 @@ package com.sovereign.lexiforge.ai
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * Runs [first]; if the stored key is permanently invalidated/unrecoverable,
+ * runs [recover] (delete the broken alias) and retries exactly once via [second].
+ */
+internal fun <T> retryOnceAfterInvalidKey(
+    first: () -> T,
+    recover: () -> Unit,
+    second: () -> T,
+): T = try {
+    first()
+} catch (error: InvalidKeyException) {
+    recover()
+    second()
+} catch (error: UnrecoverableKeyException) {
+    recover()
+    second()
+}
 
 interface ApiKeyStore {
     fun hasStoredKey(): Boolean = false
@@ -38,13 +58,39 @@ class KeystoreApiKeyStore(context: Context) : ApiKeyStore {
         }.generateKey()
     }
 
+    private fun deleteAlias() {
+        runCatching {
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS)
+        }
+    }
+
+    private fun encryptCipher(): Cipher = retryOnceAfterInvalidKey(
+        first = { Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key(true)) } },
+        recover = { deleteAlias() },
+        second = { Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key(true)) } },
+    )
+
+    private fun decryptCipher(iv: ByteArray): Cipher = retryOnceAfterInvalidKey(
+        first = {
+            Cipher.getInstance("AES/GCM/NoPadding")
+                .apply { init(Cipher.DECRYPT_MODE, key(false), GCMParameterSpec(128, iv)) }
+        },
+        recover = { deleteAlias() },
+        second = {
+            // Fresh key: init succeeds; old ciphertext then fails authentication in
+            // doFinal, which callers surface as "re-enter your key" — but the alias
+            // is healed so saving the new key works (previously a permanent dead end).
+            Cipher.getInstance("AES/GCM/NoPadding")
+                .apply { init(Cipher.DECRYPT_MODE, key(true), GCMParameterSpec(128, iv)) }
+        },
+    )
+
     @Synchronized
     override fun read(): String {
         val encoded = prefs.getString("api_key_ciphertext", null) ?: return ""
         val parts = encoded.split(':', limit = 2)
         check(parts.size == 2) { "Invalid encrypted API key" }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(false), GCMParameterSpec(128, Base64.getDecoder().decode(parts[0])))
+        val cipher = decryptCipher(Base64.getDecoder().decode(parts[0]))
         return cipher.doFinal(Base64.getDecoder().decode(parts[1])).toString(Charsets.UTF_8)
     }
 
@@ -54,7 +100,7 @@ class KeystoreApiKeyStore(context: Context) : ApiKeyStore {
         if (value.isBlank()) {
             edit.remove("api_key_ciphertext")
         } else {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key(true)) }
+            val cipher = encryptCipher()
             val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
             val encoder = Base64.getEncoder()
             edit.putString("api_key_ciphertext", "${encoder.encodeToString(cipher.iv)}:${encoder.encodeToString(encrypted)}")

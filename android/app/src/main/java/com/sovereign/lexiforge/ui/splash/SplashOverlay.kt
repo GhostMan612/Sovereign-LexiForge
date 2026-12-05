@@ -4,6 +4,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -46,6 +48,8 @@ import com.sovereign.lexiforge.R
 import com.sovereign.lexiforge.ai.AiEngineMode
 import com.sovereign.lexiforge.ai.GgufTier
 import com.sovereign.lexiforge.ai.LocalGgufLlmProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.sovereign.lexiforge.data.lexicon.LexiconDownloadState
 import com.sovereign.lexiforge.data.lexicon.LexiconTier
 import com.sovereign.lexiforge.ui.theme.InkMuted
 import com.sovereign.lexiforge.ui.theme.LivingGold
@@ -59,6 +63,8 @@ import java.io.File
 /** Outcome of the splash readiness gate: lexicon (strict) + model for the configured mode. */
 internal sealed interface SplashReadiness {
     data object Ready : SplashReadiness
+    /** Valid but only the bundled starter seed: not "ready", yet exploration is allowed. */
+    data class StarterSeed(val wordCount: Long) : SplashReadiness
     data class Failed(val kind: FailureKind, val message: String) : SplashReadiness
 }
 
@@ -146,7 +152,12 @@ internal suspend fun checkSplashReadiness(app: LexiForgeApp): SplashReadiness {
     if (modelError != null) {
         return SplashReadiness.Failed(FailureKind.MODEL, modelError)
     }
-    return SplashReadiness.Ready
+    val starterWords = withContext(Dispatchers.IO) { app.lexiconRepo.starterSeedWordCount() }
+    return if (starterWords != null) {
+        SplashReadiness.StarterSeed(starterWords)
+    } else {
+        SplashReadiness.Ready
+    }
 }
 
 /**
@@ -179,24 +190,24 @@ fun SplashOverlay(
     var failureKind by rememberSaveable { mutableStateOf<String?>(null) }
     var failureMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var checking by remember { mutableStateOf(false) }
-    var downloading by remember { mutableStateOf(false) }
-    var downloadProgress by remember { mutableFloatStateOf(0f) }
-    var downloadError by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
+    var starterWords by rememberSaveable { mutableStateOf<Long?>(null) }
+    // App-scoped download: survives this overlay leaving composition.
+    val lexDownloadState by app.lexiconDownloadManager.state.collectAsStateWithLifecycle()
+    val downloading = lexDownloadState is LexiconDownloadState.Downloading
+    val downloadProgress = (lexDownloadState as? LexiconDownloadState.Downloading)?.progress ?: 0f
+    val downloadError = (lexDownloadState as? LexiconDownloadState.Failed)?.message
 
     fun startLexiconDownload() {
         if (downloading || checking) return
-        downloading = true
-        downloadProgress = 0f
-        downloadError = null
-        scope.launch {
-            val result = app.lexiconDownloadManager.downloadLexicon(LexiconTier.SLIM) { value ->
-                scope.launch(Dispatchers.Main) { downloadProgress = value }
-            }
-            downloading = false
+        app.lexiconDownloadManager.downloadAsync(LexiconTier.SLIM)
+    }
+
+    LaunchedEffect(lexDownloadState) {
+        if (lexDownloadState is LexiconDownloadState.Done) {
+            app.lexiconDownloadManager.consumeDone()
             // A successful download is already strictly validated and swapped
             // in by the download manager, so re-running the gate should pass.
-            result.onSuccess { attempt++ }.onFailure { downloadError = it.message ?: "Download failed." }
+            attempt++
         }
     }
 
@@ -210,10 +221,11 @@ fun SplashOverlay(
         // Download / Open Settings; the system splash must not hide it.
         onSplashGateEvaluated()
         when (result) {
-            SplashReadiness.Ready -> {
+            SplashReadiness.Ready, is SplashReadiness.StarterSeed -> {
                 failed = false
                 failureKind = null
                 failureMessage = null
+                starterWords = (result as? SplashReadiness.StarterSeed)?.wordCount
                 ready = true
                 checking = false
                 delay(450L)
@@ -231,7 +243,11 @@ fun SplashOverlay(
     }
 
     Box(
-        Modifier.fillMaxSize().background(ObsidianBg).alpha(alpha),
+        Modifier.fillMaxSize()
+            .background(ObsidianBg)
+            .alpha(alpha)
+            // Modal scrim: consume taps so nothing behind the splash is reachable.
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
         contentAlignment = Alignment.TopCenter,
     ) {
         // Asset Pack 13 title art behind the splash content; the ObsidianBg
@@ -314,7 +330,11 @@ fun SplashOverlay(
                 }
             } else {
                 Text(
-                    if (ready) "Offline lexicon ready" else "Preparing offline lexicon…",
+                    when {
+                        ready && starterWords != null -> "Starter lexicon ready ($starterWords words) — full lexicon in Settings"
+                        ready -> "Offline lexicon ready"
+                        else -> "Preparing offline lexicon…"
+                    },
                     color = InkMuted,
                     fontSize = 13.sp,
                 )
