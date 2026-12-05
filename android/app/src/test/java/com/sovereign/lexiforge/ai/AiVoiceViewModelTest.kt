@@ -9,7 +9,9 @@ import com.sovereign.lexiforge.voice.AndroidVoiceOutputEngine
 import com.sovereign.lexiforge.voice.SoundscapeManager
 import io.mockk.coEvery
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
+import io.mockk.runs
 import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -91,6 +93,7 @@ class AiVoiceViewModelTest {
     @Test fun `submitting a new utterance cancels the prior in-flight turn`() = runTest(testDispatcher) {
         val firstGate = CompletableDeferred<AssistantTurn>()
         val orchestrator = mockk<AiOrchestrator>()
+        every { orchestrator.cancelGeneration() } just runs
         coEvery { orchestrator.handleUserUtterance("first slow") } coAnswers { firstGate.await() }
         coEvery { orchestrator.handleUserUtterance("second fast") } returns AssistantTurn("Second reply")
 
@@ -132,6 +135,7 @@ class AiVoiceViewModelTest {
         val firstGate = CompletableDeferred<AssistantTurn>()
         val secondGate = CompletableDeferred<AssistantTurn>()
         val orchestrator = mockk<AiOrchestrator>()
+        every { orchestrator.cancelGeneration() } just runs
         coEvery { orchestrator.handleUserUtterance("first slow") } coAnswers { firstGate.await() }
         coEvery { orchestrator.handleUserUtterance("second fast") } coAnswers { secondGate.await() }
 
@@ -153,6 +157,7 @@ class AiVoiceViewModelTest {
     @Test fun `stopAll cancels active utterance and stops STT and TTS`() = runTest(testDispatcher) {
         val gate = CompletableDeferred<AssistantTurn>()
         val orchestrator = mockk<AiOrchestrator>()
+        every { orchestrator.cancelGeneration() } just runs
         coEvery { orchestrator.handleUserUtterance("pending") } coAnswers { gate.await() }
 
         val (app, voiceInput, voiceOutput) = buildApp(orchestrator)
@@ -169,4 +174,51 @@ class AiVoiceViewModelTest {
         verify(atLeast = 1) { voiceOutput.stop() }
         verify(exactly = 0) { voiceOutput.speakNormal(any()) }
     }
+
+    @Test fun `SW-K2 stopAll asks the orchestrator to cancel the in-flight native generation`() =
+        runTest(testDispatcher) {
+            val gate = CompletableDeferred<AssistantTurn>()
+            val orchestrator = mockk<AiOrchestrator>()
+            coEvery { orchestrator.handleUserUtterance("pending") } coAnswers { gate.await() }
+            every { orchestrator.cancelGeneration() } just runs
+
+            val (app, _, _) = buildApp(orchestrator)
+            val vm = AiVoiceViewModel(app).apply { ioDispatcher = testDispatcher }
+
+            vm.submitText("pending")
+            testDispatcher.scheduler.runCurrent()
+            vm.stopAll()
+            gate.complete(AssistantTurn("Should never speak"))
+            advanceUntilIdle()
+
+            verify(exactly = 1) { orchestrator.cancelGeneration() }
+            assertEquals("", vm.uiState.value.reply)
+        }
+
+    @Test fun `SW-K2 submitting a new utterance cancels the prior native generation`() =
+        runTest(testDispatcher) {
+            val firstGate = CompletableDeferred<AssistantTurn>()
+            val orchestrator = mockk<AiOrchestrator>()
+            coEvery { orchestrator.handleUserUtterance("first slow") } coAnswers { firstGate.await() }
+            coEvery { orchestrator.handleUserUtterance("second fast") } returns AssistantTurn("Second reply")
+            every { orchestrator.cancelGeneration() } just runs
+
+            val (app, _, voiceOutput) = buildApp(orchestrator)
+            val vm = AiVoiceViewModel(app).apply { ioDispatcher = testDispatcher }
+
+            vm.submitText("first slow")
+            testDispatcher.scheduler.runCurrent()
+            vm.submitText("second fast")
+            advanceUntilIdle()
+
+            // The supersede path stops the old turn's native decode, not just
+            // its coroutine — otherwise the new turn queues behind up to 30 s
+            // of unwanted decode.
+            verify(atLeast = 1) { orchestrator.cancelGeneration() }
+            firstGate.complete(AssistantTurn("Stale first reply"))
+            advanceUntilIdle()
+
+            assertEquals("Second reply", vm.uiState.value.reply)
+            verify(exactly = 0) { voiceOutput.speakNormal("Stale first reply") }
+        }
 }
