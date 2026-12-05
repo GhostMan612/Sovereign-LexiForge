@@ -159,7 +159,17 @@ internal suspend fun checkSplashReadiness(app: LexiForgeApp): SplashReadiness {
  * the failure on screen instead of restarting from "Preparing…".
  */
 @Composable
-fun SplashOverlay(app: LexiForgeApp, onDone: () -> Unit, onOpenSettings: () -> Unit) {
+fun SplashOverlay(
+    app: LexiForgeApp,
+    onDone: () -> Unit,
+    onOpenSettings: () -> Unit,
+    // M22: fired the moment the readiness gate below produces a verdict
+    // (Ready or Failed), so MainActivity's system-splash keep-condition
+    // releases and the system splash hands off to this overlay. It fires
+    // before the Ready fade below, so the overlay's own transition stays
+    // visible instead of playing behind the system splash.
+    onSplashGateEvaluated: () -> Unit,
+) {
     var alpha by remember { mutableFloatStateOf(1f) }
     var ready by rememberSaveable { mutableStateOf(false) }
     var failed by rememberSaveable { mutableStateOf(false) }
@@ -192,7 +202,12 @@ fun SplashOverlay(app: LexiForgeApp, onDone: () -> Unit, onOpenSettings: () -> U
         checking = true
         // A previous failure stays visible while the re-check runs, so a
         // rotation does not flash "Preparing…" over a known failure.
-        when (val result = checkSplashReadiness(app)) {
+        val result = checkSplashReadiness(app)
+        // M22: the verdict is in — release the system splash now, on Ready
+        // and on Failed alike. On failure this overlay shows Retry /
+        // Download / Open Settings; the system splash must not hide it.
+        onSplashGateEvaluated()
+        when (result) {
             SplashReadiness.Ready -> {
                 failed = false
                 failureKind = null
