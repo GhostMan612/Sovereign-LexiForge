@@ -100,11 +100,18 @@ class LexiconRepositoryBundledAssetTest {
                 st.execute("CREATE TABLE morphemes (id INTEGER PRIMARY KEY, form TEXT NOT NULL, kind TEXT NOT NULL, origin_lang TEXT, meaning TEXT)")
                 st.execute("CREATE TABLE word_morphemes (word_id INTEGER NOT NULL, morpheme_id INTEGER NOT NULL, position INTEGER NOT NULL)")
                 st.execute("CREATE TABLE doublet_pairs (word_id_a INTEGER NOT NULL, word_id_b INTEGER NOT NULL, shared_root_hint TEXT)")
+                // H's gate (PR #15) requires pie_roots + FTS + phonetics + syllable
+                // coverage, so the valid baseline models a shipped-shaped DB.
+                st.execute("CREATE TABLE pie_roots (id INTEGER PRIMARY KEY, root_lemma TEXT NOT NULL UNIQUE, core_meaning TEXT NOT NULL, notes TEXT, etym_node_id INTEGER REFERENCES etymology_nodes(id))")
                 st.execute("CREATE VIRTUAL TABLE lexicon_fts USING fts5(word_id UNINDEXED, lemma, definitions, tokenize = 'porter unicode61')")
                 st.execute("INSERT INTO db_meta VALUES ('schema_version', '2')")
                 st.execute("INSERT INTO db_meta VALUES ('word_count', '1')")
-                st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'melancholy', 'melancholy', 'noun', 46099)")
+                st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_text, syllable_count, freq_rank) VALUES (1, 'melancholy', 'melancholy', 'noun', 'mel·an·chol·y', 4, 46099)")
                 st.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (1, 0, 'A feeling of pensive sadness.')")
+                st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (1, 'ine-pro', 'Proto-Indo-European', '*ḱḗr', 'heart', NULL)")
+                st.execute("INSERT INTO pie_roots (id, root_lemma, core_meaning, etym_node_id) VALUES (1, '*ḱḗr', 'heart', 1)")
+                st.execute("INSERT INTO phonetics (id, word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset) VALUES (1, 1, 0, 'M EH1 L AH0 N K AA2 L IY0', 'AA L IY', 'AA L IY', 'EH AH AA IY', 'AA IY', 'L', 'M')")
+                st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (1, 'melancholy', 'A feeling of pensive sadness.')")
                 if (mutated) mutate(st)
             }
         }
