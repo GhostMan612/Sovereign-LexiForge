@@ -3,7 +3,11 @@
 # any other ETL behaviour between rebuilds.
 # Method: fresh venv, `pip install -r requirements.txt
 # -r requirements-dev.txt` from PyPI, then `pip freeze`; no versions were
-# guessed. The prescribed pytest venv (~/workspace/.venv-lexiforge-pytest)
+# guessed. Resolve against Python 3.11 (what CI runs) — a 3.12 venv resolves
+# newer versions CI cannot install (numpy 2.5.5 needs >=3.12; see
+# requirements-dev.txt). Verify with:
+#   pip install --dry-run --python-version 3.11 --only-binary=:all: \
+#       -r etl/requirements.txt -r etl/requirements-dev.txt
 # has none of these installed, so nothing there was pinned from; pytest
 # itself is pinned in requirements-dev.txt to 9.2.0, matching that venv.
 # To re-pin: repeat the fresh-venv install + freeze, and run the ETL suite.
