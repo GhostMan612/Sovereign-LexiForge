@@ -1,0 +1,47 @@
+{
+  "project": "Sovereign LexiForge",
+  "package_id": "com.sovereign.lexiforge",
+  "palette": {
+    "obsidian_bg": "#0B0D12",
+    "slate_surface": "#151923",
+    "living_gold": "#F2C14E",
+    "rhyme_cyan": "#38BDF8",
+    "slant_violet": "#A855F7"
+  },
+  "screens_and_backgrounds": {
+    "splash_title": "android/app/src/main/res/drawable-nodpi/bg_splash_title.webp",
+    "loading_transition": "android/app/src/main/res/drawable-nodpi/bg_loading_transition.webp",
+    "menu_settings": "android/app/src/main/res/drawable-nodpi/bg_menu_velvet_filigree.webp",
+    "optional_bg_1_parchment": "android/app/src/main/res/drawable-nodpi/bg_opt_obsidian_parchment.webp",
+    "optional_bg_2_cosmic_roots": "android/app/src/main/res/drawable-nodpi/bg_opt_cosmic_roots.webp",
+    "optional_bg_3_midnight_soundwave": "android/app/src/main/res/drawable-nodpi/bg_opt_midnight_soundwave.webp"
+  },
+  "icons": {
+    "emblem": "android/app/src/main/res/drawable-nodpi/ic_lexiforge_emblem.webp",
+    "adaptive_launcher": "android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
+    "era_crests": [
+      "crest_greek.xml",
+      "crest_latin.xml",
+      "crest_old_english.xml",
+      "crest_old_french.xml",
+      "crest_old_norse.xml",
+      "crest_pie.xml"
+    ]
+  },
+  "fonts": [
+    "inter_bold.otf",
+    "inter_medium.otf",
+    "inter_regular.otf",
+    "inter_semibold.otf",
+    "noto_sans_mono_bold.ttf",
+    "noto_sans_mono_regular.ttf",
+    "noto_serif_bold.ttf",
+    "noto_serif_bold_italic.ttf",
+    "noto_serif_italic.ttf",
+    "noto_serif_regular.ttf"
+  ],
+  "play_store": [
+    "play_store/play_store_icon_512x512.png",
+    "play_store/play_store_feature_graphic_1024x500.png"
+  ]
+}

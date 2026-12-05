@@ -1,7 +1,9 @@
 package com.sovereign.lexiforge.ui.settings
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -43,11 +45,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.sovereign.lexiforge.LexiForgeApp
+import com.sovereign.lexiforge.R
 import com.sovereign.lexiforge.ai.AiEngineMode
 import com.sovereign.lexiforge.ai.DeviceSpecInspector
 import com.sovereign.lexiforge.ai.DownloadState
@@ -56,6 +61,7 @@ import com.sovereign.lexiforge.ai.LocalGgufLlmProvider
 import com.sovereign.lexiforge.ai.PersonaFile
 import com.sovereign.lexiforge.ai.PersonaMemoryStore
 import com.sovereign.lexiforge.data.lexicon.LexiconTier
+import com.sovereign.lexiforge.ui.theme.AppBackgroundTheme
 import com.sovereign.lexiforge.ui.theme.HairlineBorder
 import com.sovereign.lexiforge.ui.theme.InkMuted
 import com.sovereign.lexiforge.ui.theme.LivingGold
@@ -67,7 +73,11 @@ import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
+fun SettingsSheet(
+    app: LexiForgeApp,
+    onDismiss: () -> Unit,
+    onBackgroundThemeChanged: (AppBackgroundTheme) -> Unit = {},
+) {
     val scope = rememberCoroutineScope()
     var meta by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var progress by remember { mutableFloatStateOf(0f) }
@@ -90,6 +100,7 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
             config.selectedGgufFile?.let { GgufTier.fromFileName(it) } ?: spec.tier,
         )
     }
+    var selectedBackground by remember { mutableStateOf(app.settings.loadBackgroundTheme()) }
 
     fun refreshMeta() {
         scope.launch {
@@ -142,10 +153,21 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = ObsidianBg) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        // Asset Pack 13 menu/settings art behind the sheet content; the
+        // ObsidianBg container colour above stays as the base underneath it.
+        Box(Modifier.fillMaxWidth()) {
+            Image(
+                painter = painterResource(R.drawable.bg_menu_velvet_filigree),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                // matchParentSize so the background tracks the sheet content
+                // height instead of forcing the sheet to full height.
+                modifier = Modifier.matchParentSize(),
+            )
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             Text("Settings", color = LivingGold, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
             MindAndSoulEditor(app.personaStore)
 
@@ -409,7 +431,38 @@ fun SettingsSheet(app: LexiForgeApp, onDismiss: () -> Unit) {
                 }
             }
 
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = androidx.compose.foundation.BorderStroke(1.dp, HairlineBorder)) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("Appearance", color = LivingGold, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Background behind the main screens. Pure Obsidian is the plain dark background.",
+                        color = InkMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        AppBackgroundTheme.entries.forEach { theme ->
+                            FilterChip(
+                                selected = selectedBackground == theme,
+                                onClick = {
+                                    selectedBackground = theme
+                                    app.settings.saveBackgroundTheme(theme)
+                                    onBackgroundThemeChanged(theme)
+                                },
+                                label = { Text(theme.label, maxLines = 1, softWrap = false) },
+                            )
+                        }
+                    }
+                }
+            }
+
             Spacer(Modifier.height(24.dp))
+            }
         }
     }
 }

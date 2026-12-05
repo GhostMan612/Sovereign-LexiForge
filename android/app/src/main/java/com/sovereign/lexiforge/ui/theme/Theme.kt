@@ -1,6 +1,7 @@
 package com.sovereign.lexiforge.ui.theme
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
@@ -28,7 +29,33 @@ private val LexiColorScheme = darkColorScheme(
     outline = HairlineBorder,
 )
 
+/**
+ * Asset Pack 13 font mapping: LexiSans (Inter) is the default body
+ * face, LexiSerif (Noto Serif) carries display/headline/title text,
+ * LexiMono (Noto Sans Mono) is for IPA, syllables and technical text
+ * (applied directly at those call sites — see WordDossierScreen).
+ */
+private val LexiTypography = with(Typography()) {
+    Typography(
+        displayLarge = displayLarge.copy(fontFamily = LexiSerifFamily),
+        displayMedium = displayMedium.copy(fontFamily = LexiSerifFamily),
+        displaySmall = displaySmall.copy(fontFamily = LexiSerifFamily),
+        headlineLarge = headlineLarge.copy(fontFamily = LexiSerifFamily),
+        headlineMedium = headlineMedium.copy(fontFamily = LexiSerifFamily),
+        headlineSmall = headlineSmall.copy(fontFamily = LexiSerifFamily),
+        titleLarge = titleLarge.copy(fontFamily = LexiSerifFamily),
+        titleMedium = titleMedium.copy(fontFamily = LexiSerifFamily),
+        titleSmall = titleSmall.copy(fontFamily = LexiSerifFamily),
+        bodyLarge = bodyLarge.copy(fontFamily = LexiSansFamily),
+        bodyMedium = bodyMedium.copy(fontFamily = LexiSansFamily),
+        bodySmall = bodySmall.copy(fontFamily = LexiSansFamily),
+        labelLarge = labelLarge.copy(fontFamily = LexiSansFamily),
+        labelMedium = labelMedium.copy(fontFamily = LexiSansFamily),
+        labelSmall = labelSmall.copy(fontFamily = LexiSansFamily),
+    )
+}
+
 @Composable
 fun SovereignLexiForgeTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = LexiColorScheme, content = content)
+    MaterialTheme(colorScheme = LexiColorScheme, typography = LexiTypography, content = content)
 }
