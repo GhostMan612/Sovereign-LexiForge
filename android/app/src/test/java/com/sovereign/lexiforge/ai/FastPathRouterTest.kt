@@ -245,6 +245,20 @@ class FastPathRouterTest {
     }
 
     @Test
+    fun `what's the word for the smell of rain reverse-searches instead of defining smell`() {
+        every { lexicon.reverseSearch(any(), any()) } returns listOf(
+            1L to "petrichor",
+            2L to "rain",
+        )
+        val turn = router.tryHandle("what's the word for the smell of rain")
+        assertEquals("Top matches for \"the smell of rain\": petrichor, rain.", turn?.spokenReply)
+        assertEquals(listOf("petrichor", "rain"), turn?.suggestedWords)
+        assertEquals(listOf("reverse_search(the smell of rain)"), turn?.toolEvents)
+        verify { lexicon.reverseSearch("the smell of rain", any()) }
+        verify(exactly = 0) { lexicon.lookupDossier(any()) }
+    }
+
+    @Test
     fun `what word means phrasing reverse-searches instead of defining the trailing word`() {
         every { lexicon.reverseSearch(any(), any()) } returns listOf(1L to "sorrowful")
         val turn = router.tryHandle("what word means a deep sadness")

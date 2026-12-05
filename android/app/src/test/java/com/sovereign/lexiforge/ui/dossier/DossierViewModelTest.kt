@@ -2,8 +2,8 @@ package com.sovereign.lexiforge.ui.dossier
 
 import android.app.Application
 import android.content.Context
-import android.database.Cursor
-import android.database.sqlite.SQLiteDatabase
+import com.sovereign.lexiforge.data.lexicon.LexiconCursor
+import com.sovereign.lexiforge.data.lexicon.LexiconDatabase
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
 import io.mockk.every
@@ -43,10 +43,10 @@ class DossierViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun jdbcSqliteOpener(): (File) -> SQLiteDatabase = { file ->
+    private fun jdbcSqliteOpener(): (File) -> LexiconDatabase = { file ->
         val connection = DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}")
         var open = true
-        val db = mockk<SQLiteDatabase>(relaxed = true)
+        val db = mockk<LexiconDatabase>(relaxed = true)
         every { db.isOpen } answers { open }
         every { db.close() } answers {
             open = false
@@ -70,9 +70,9 @@ class DossierViewModelTest {
         db
     }
 
-    private fun materializedCursor(rows: List<Array<Any?>>): Cursor {
+    private fun materializedCursor(rows: List<Array<Any?>>): LexiconCursor {
         var index = -1
-        val cursor = mockk<Cursor>(relaxed = true)
+        val cursor = mockk<LexiconCursor>(relaxed = true)
         every { cursor.moveToFirst() } answers {
             if (rows.isEmpty()) false else {
                 index = 0

@@ -1,8 +1,6 @@
 package com.sovereign.lexiforge.data.lexicon
 
 import android.content.Context
-import android.database.Cursor
-import android.database.sqlite.SQLiteDatabase
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
@@ -22,11 +20,13 @@ class LexiconDownloadManagerTest {
     @get:Rule val temporary = TemporaryFolder()
 
     private fun jdbcSqliteOpener(
+        fts5Support: Boolean? = null,
+        onQuery: (String, Array<String>?) -> Unit = { _, _ -> },
         failSmokeQueryForFile: ((File, String) -> Boolean)? = null,
-    ): (File) -> SQLiteDatabase = { file ->
+    ): (File) -> LexiconDatabase = { file ->
         val connection = DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}")
         var open = true
-        val db = mockk<SQLiteDatabase>(relaxed = true)
+        val db = mockk<LexiconDatabase>(relaxed = true)
         every { db.isOpen } answers { open }
         every { db.close() } answers {
             open = false
@@ -35,6 +35,13 @@ class LexiconDownloadManagerTest {
         every { db.rawQuery(any(), any()) } answers {
             val sql = firstArg<String>()
             val args = secondArg<Array<String>?>()
+            onQuery(sql, args)
+            if (sql == "SELECT sqlite_compileoption_used('ENABLE_FTS5')" && fts5Support != null) {
+                return@answers materializedCursor(listOf(arrayOf(if (fts5Support) 1L else 0L)))
+            }
+            if (fts5Support == false && (sql.contains("lexicon_fts") || sql == "PRAGMA quick_check")) {
+                error("An FTS-incapable connection must not query the virtual table or global quick_check")
+            }
             if (failSmokeQueryForFile?.invoke(file, sql) == true) {
                 error("Simulated smoke-query failure")
             }
@@ -53,9 +60,9 @@ class LexiconDownloadManagerTest {
         db
     }
 
-    private fun materializedCursor(rows: List<Array<Any?>>): Cursor {
+    private fun materializedCursor(rows: List<Array<Any?>>): LexiconCursor {
         var index = -1
-        val cursor = mockk<Cursor>(relaxed = true)
+        val cursor = mockk<LexiconCursor>(relaxed = true)
         every { cursor.moveToFirst() } answers {
             if (rows.isEmpty()) false else {
                 index = 0
@@ -406,6 +413,182 @@ class LexiconDownloadManagerTest {
         assertTrue("Expected hits for 'smell of rain'", hits.isNotEmpty())
         assertEquals(4L to "petrichor", hits.first())
         repo.invalidate()
+    }
+
+    private fun createReverseSearchDb(): File {
+        val file = File(temporary.newFolder(), "lexicon.db")
+        createLexiconDb(file, includeWords = false, wordCountMeta = "4")
+        DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}").use { connection ->
+            connection.createStatement().use { statement ->
+                statement.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'onding', 'onding', 'noun', 80000)")
+                statement.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (2, 'smell', 'smell', 'noun', 35100)")
+                statement.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (3, 'scent', 'scent', 'noun', 41800)")
+                statement.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (4, 'petrichor', 'petrichor', 'noun', 64000)")
+                statement.execute("INSERT INTO ontology_edges VALUES (2, 3, 'SYN', 'wikt')")
+                val definitions = listOf(
+                    "Breathing; smelling. A heavy continuous fall of rain.",
+                    "A sensation perceived by the nose.",
+                    "A distinctive aroma.",
+                    "The distinctive scent accompanying the first rain after dry weather.",
+                )
+                connection.prepareStatement("INSERT INTO senses (word_id, sense_order, definition) VALUES (?, 0, ?)").use { insert ->
+                    definitions.forEachIndexed { index, definition ->
+                        insert.setInt(1, index + 1)
+                        insert.setString(2, definition)
+                        insert.executeUpdate()
+                    }
+                }
+                statement.execute(
+                    """INSERT INTO lexicon_fts (word_id, lemma, definitions)
+                       SELECT w.id, w.lemma, s.definition FROM words w JOIN senses s ON s.word_id = w.id""",
+                )
+            }
+        }
+        return file
+    }
+
+    @Test fun `capability probe on the real FTS5 connection enables materialized BM25 and ranks petrichor first`() {
+        val file = createReverseSearchDb()
+        val queries = mutableListOf<String>()
+        val repo = LexiconRepository(
+            mockContext(file.parentFile!!),
+            jdbcSqliteOpener(onQuery = { sql, _ -> queries += sql }),
+        )
+        try {
+            assertTrue(repo.hasFts5Support())
+            assertEquals(4L to "petrichor", repo.reverseSearch("smell rain").first())
+            assertTrue(queries.any { it.contains("bm25(lexicon_fts)") && it.contains("LIMIT ?") })
+            assertFalse(queries.any { it.contains("LOWER(s.definition) LIKE") })
+        } finally {
+            repo.invalidate()
+        }
+    }
+
+    @Test fun `FTS unavailable uses parameterized senses LIKE with synonym groups and frequency ranking`() {
+        val file = createReverseSearchDb()
+        val queries = mutableListOf<Pair<String, List<String>>>()
+        val repo = LexiconRepository(
+            mockContext(file.parentFile!!),
+            jdbcSqliteOpener(fts5Support = false, onQuery = { sql, args -> queries += sql to args.orEmpty().toList() }),
+        )
+        try {
+            assertFalse(repo.hasFts5Support())
+            assertEquals(4L to "petrichor", repo.reverseSearch("smell rain", limit = 5).first())
+            val fallback = queries.single { it.first.contains("LOWER(s.definition) LIKE") }
+            assertTrue(fallback.first.contains("freq_rank"))
+            assertTrue(fallback.second.containsAll(listOf("%smell%", "%scent%", "%rain%", "5")))
+            assertFalse(queries.any { it.first.contains("lexicon_fts") })
+        } finally {
+            repo.invalidate()
+        }
+    }
+
+    @Test fun `LIKE fallback treats wildcard tokens literally and binds them outside SQL`() {
+        val file = createReverseSearchDb()
+        val queries = mutableListOf<Pair<String, List<String>>>()
+        val repo = LexiconRepository(
+            mockContext(file.parentFile!!),
+            jdbcSqliteOpener(fts5Support = false, onQuery = { sql, args -> queries += sql to args.orEmpty().toList() }),
+        )
+        try {
+            assertTrue(repo.reverseSearch("smell% rain").isEmpty())
+            val fallback = queries.single { it.first.contains("LOWER(s.definition) LIKE") }
+            assertFalse(fallback.first.contains("smell%"))
+            assertTrue(fallback.second.contains("%smell\\%%"))
+        } finally {
+            repo.invalidate()
+        }
+    }
+
+    @Test fun `failed capability probe falls back without crashing`() {
+        val file = createReverseSearchDb()
+        val repo = LexiconRepository(
+            mockContext(file.parentFile!!),
+            jdbcSqliteOpener { _, sql -> sql.contains("sqlite_compileoption_used") },
+        )
+        try {
+            assertFalse(repo.hasFts5Support())
+            assertEquals("petrichor", repo.reverseSearch("smell rain").first().second)
+        } finally {
+            repo.invalidate()
+        }
+    }
+
+    @Test fun `stale positive FTS capability still recovers through LIKE if MATCH fails`() {
+        val file = createReverseSearchDb()
+        val repo = LexiconRepository(
+            mockContext(file.parentFile!!),
+            jdbcSqliteOpener { _, sql -> sql.contains("bm25(lexicon_fts)") },
+        )
+        try {
+            assertTrue(repo.hasFts5Support())
+            assertEquals("petrichor", repo.reverseSearch("smell rain").first().second)
+        } finally {
+            repo.invalidate()
+        }
+    }
+
+    @Test fun `unavailable FTS module cannot block validation of a real FTS-containing lexicon`() {
+        val file = File(temporary.newFolder(), "lexicon.db")
+        createLexiconDb(file)
+        val queries = mutableListOf<String>()
+        val repo = LexiconRepository(
+            mockContext(file.parentFile!!),
+            jdbcSqliteOpener(fts5Support = false, onQuery = { sql, _ -> queries += sql }),
+        )
+        try {
+            repo.validateDatabaseFile(file)
+            assertFalse(repo.hasFts5Support())
+            assertTrue(queries.contains("PRAGMA quick_check('words')"))
+            assertTrue(queries.contains("PRAGMA quick_check('senses')"))
+            assertFalse(queries.contains("PRAGMA quick_check"))
+            assertFalse(queries.any { it.contains("lexicon_fts") })
+        } finally {
+            repo.invalidate()
+        }
+    }
+
+    @Test fun `download manager quick_check validates and installs a real FTS5 virtual table`() = runTest {
+        val filesDir = temporary.newFolder()
+        createLexiconDb(File(filesDir, "lexicon.db"), tag = "before")
+        val candidate = temporary.newFile("real-fts5.db")
+        createLexiconDb(candidate, tag = "fts5-download")
+        val gzip = gzipFileBytes(candidate)
+        val queries = mutableListOf<String>()
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener(onQuery = { sql, _ -> queries += sql }))
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setBody(Buffer().write(gzip)))
+                val manager = LexiconDownloadManager(
+                    context = mockContext(filesDir),
+                    repository = repo,
+                    freeStorageMb = { 2000 },
+                    tierSpecs = mapOf(LexiconTier.SLIM to LexiconSourceSpec(
+                        server.url("/fts5.db.gz").toString(), gzip.size.toLong(), sha256(gzip), 600,
+                    )),
+                )
+                val result = manager.downloadLexicon(LexiconTier.SLIM)
+                assertTrue("Expected FTS5 download success: ${result.exceptionOrNull()}", result.isSuccess)
+            }
+            assertTrue(queries.count { it == "PRAGMA quick_check" } >= 2)
+            assertEquals("fts5-download", repo.readMeta()["profile"])
+            assertTrue(repo.hasFts5Support())
+            assertEquals("vigilant", repo.reverseSearch("watchful alert").first().second)
+        } finally {
+            repo.invalidate()
+        }
+    }
+
+    @Test fun `empty input and nonpositive limits do not produce broad reverse-search results`() {
+        val file = createReverseSearchDb()
+        val repo = LexiconRepository(mockContext(file.parentFile!!), jdbcSqliteOpener(fts5Support = false))
+        try {
+            assertTrue(repo.reverseSearch("  ").isEmpty())
+            assertTrue(repo.reverseSearch("rain", limit = 0).isEmpty())
+            assertTrue(repo.reverseSearch("rain", limit = -1).isEmpty())
+        } finally {
+            repo.invalidate()
+        }
     }
 
     @Test fun `downloadLexicon routes SLIM and FULL tiers to their pinned URLs and hashes`() = runTest {

@@ -167,6 +167,8 @@ class LexiconDownloadManager(
                     checkActive = { jobContext.ensureActive() },
                 )
                 compressedTemp.delete()
+                // The repository opens this with the same bundled FTS5 driver used
+                // at startup; never validate a release DB with the OEM SQLite.
                 repository.validateDatabaseFile(temporary)
                 onProgress(0.99f)
                 coroutineContext.ensureActive()

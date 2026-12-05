@@ -506,7 +506,7 @@ class FastPathRouter(
          * (LexiconDownloadManagerTest).
          */
         private val REVERSE_PATTERNS: List<Pair<Regex, (String) -> String>> = listOf(
-            Regex("""^what(?:'s| is)\s+a word for\s+(.+)""") to { it },
+            Regex("""^what(?:'s| is)\s+(?:a|the) word for\s+(.+)""") to { it },
             Regex("""^what(?:'s| is)\s+a word that means\s+(.+)""") to { it },
             Regex("""^what word means\s+(.+)""") to { it },
             Regex("""^which word means\s+(.+)""") to { it },

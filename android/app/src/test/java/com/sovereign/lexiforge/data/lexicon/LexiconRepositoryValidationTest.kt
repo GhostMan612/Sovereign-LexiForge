@@ -1,7 +1,5 @@
 package com.sovereign.lexiforge.data.lexicon
 
-import android.database.Cursor
-import android.database.sqlite.SQLiteDatabase
 import io.mockk.every
 import io.mockk.mockk
 import org.junit.Assert.assertThrows
@@ -16,15 +14,15 @@ import java.sql.DriverManager
  * `pie_roots` presence + row integrity, FTS population, and syllable coverage.
  * Thresholds under test: FTS rows >= 90% of words, syllable coverage >= 85% of
  * words with phonetics (the ETL's own documented target, build_lexicon.py:387).
- * Uses the same JDBC-backed SQLiteDatabase mock as LexiconRepositoryDedupeTest.
+ * Uses the same JDBC-backed lexicon query boundary as LexiconRepositoryDedupeTest.
  */
 class LexiconRepositoryValidationTest {
     @get:Rule val temporary = TemporaryFolder()
 
-    private fun jdbcSqliteOpener(): (File) -> SQLiteDatabase = { file ->
+    private fun jdbcSqliteOpener(): (File) -> LexiconDatabase = { file ->
         val connection = DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}")
         var open = true
-        val db = mockk<SQLiteDatabase>(relaxed = true)
+        val db = mockk<LexiconDatabase>(relaxed = true)
         every { db.isOpen } answers { open }
         every { db.close() } answers {
             open = false
@@ -48,9 +46,9 @@ class LexiconRepositoryValidationTest {
         db
     }
 
-    private fun materializedCursor(rows: List<Array<Any?>>): Cursor {
+    private fun materializedCursor(rows: List<Array<Any?>>): LexiconCursor {
         var index = -1
-        val cursor = mockk<Cursor>(relaxed = true)
+        val cursor = mockk<LexiconCursor>(relaxed = true)
         every { cursor.moveToFirst() } answers {
             if (rows.isEmpty()) false else {
                 index = 0
@@ -80,7 +78,7 @@ class LexiconRepositoryValidationTest {
     private fun buildDb(
         includePieRootsTable: Boolean = true,
         mutate: (java.sql.Statement) -> Unit = {},
-    ): SQLiteDatabase {
+    ): LexiconDatabase {
         val dbFile = File(temporary.newFolder(), "lexicon.db")
         DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}").use { conn ->
             conn.createStatement().use { st ->
