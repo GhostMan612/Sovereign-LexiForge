@@ -2,6 +2,7 @@ package com.sovereign.lexiforge.data.lexicon
 
 import android.content.Context
 import android.util.Log
+import com.sovereign.lexiforge.util.PerfTrace
 import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
@@ -571,9 +572,17 @@ class LexiconRepository internal constructor(
      * `lexicon.db.bad` with the starter seed restored, and the event is
      * recorded for the UI via [peekQuarantineNotice] instead of failing
      * silently behind the generic starter-seed banner.
+     *
+     * PF-1 (PF-M1): timed as one `LexiForge.lexicon.open` slice — the
+     * first-run asset copy + validation is the expensive case, and this is
+     * where it shows up in Perfetto.
      */
     @Synchronized
-    private fun ensureOpen(): LexiconDatabase? {
+    private fun ensureOpen(): LexiconDatabase? =
+        PerfTrace.section("LexiForge.lexicon.open") { ensureOpenLocked() }
+
+    @Synchronized
+    private fun ensureOpenLocked(): LexiconDatabase? {
         if (db?.isOpen == true) return db
         val dbFile = File(context.filesDir, "lexicon.db")
         val backupFile = File(context.filesDir, "lexicon.db.bak")

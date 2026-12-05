@@ -8,6 +8,7 @@ import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.lexicon.OntologyNeighbor
 import com.sovereign.lexiforge.data.lexicon.RhymeMatch
 import com.sovereign.lexiforge.data.lexicon.WordDossier
+import com.sovereign.lexiforge.util.PerfTrace
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -235,10 +236,17 @@ class DossierViewModel internal constructor(
     ) {
         // A DB/schema failure must never masquerade as "word not found": keep the
         // exception path distinct from a genuine miss (null result).
+        // PF-1 (PF-M1): the dossier render path is three IO-bound repo calls
+        // (lookup, rhymes, ontology) plus the reverse-search fallback; each
+        // gets its own slice so Perfetto shows which leg a slow render is in.
         var dossier: WordDossier? = null
         var lookupFailure: Exception? = null
         try {
-            dossier = withContext(ioDispatcher) { lexicon.lookupDossier(word) }
+            dossier = withContext(ioDispatcher) {
+                PerfTrace.sectionSuspend("LexiForge.dossier.lookup") {
+                    lexicon.lookupDossier(word)
+                }
+            }
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -278,13 +286,15 @@ class DossierViewModel internal constructor(
                 emptyList()
             } else {
                 withContext(ioDispatcher) {
-                    try {
-                        lexicon.reverseSearch(word, limit = REVERSE_MATCH_LIMIT)
-                    } catch (error: kotlinx.coroutines.CancellationException) {
-                        throw error
-                    } catch (error: Exception) {
-                        reverseFailure = error
-                        emptyList()
+                    PerfTrace.sectionSuspend("LexiForge.dossier.reverseSearch") {
+                        try {
+                            lexicon.reverseSearch(word, limit = REVERSE_MATCH_LIMIT)
+                        } catch (error: kotlinx.coroutines.CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            reverseFailure = error
+                            emptyList()
+                        }
                     }
                 }
             }
@@ -322,23 +332,27 @@ class DossierViewModel internal constructor(
         var rhymesFailure: Exception? = null
         var ontologyFailure: Exception? = null
         val rhymes = withContext(ioDispatcher) {
-            try {
-                lexicon.findRhymes(dossier.lemma, syllables = dossier.syllableCount, limit = 24)
-            } catch (error: kotlinx.coroutines.CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                rhymesFailure = error
-                emptyList()
+            PerfTrace.sectionSuspend("LexiForge.dossier.rhymes") {
+                try {
+                    lexicon.findRhymes(dossier.lemma, syllables = dossier.syllableCount, limit = 24)
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    rhymesFailure = error
+                    emptyList()
+                }
             }
         }
         val ontology = withContext(ioDispatcher) {
-            try {
-                lexicon.getOntology(dossier.id, relation)
-            } catch (error: kotlinx.coroutines.CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                ontologyFailure = error
-                emptyList()
+            PerfTrace.sectionSuspend("LexiForge.dossier.ontology") {
+                try {
+                    lexicon.getOntology(dossier.id, relation)
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    ontologyFailure = error
+                    emptyList()
+                }
             }
         }
         kotlin.coroutines.coroutineContext.ensureActive()

@@ -83,6 +83,7 @@ import com.sovereign.lexiforge.ui.theme.SlateSurface
 import com.sovereign.lexiforge.ui.theme.SlantViolet
 import com.sovereign.lexiforge.voice.SoundscapeManager
 import com.sovereign.lexiforge.ui.components.ExpandableSectionCard
+import com.sovereign.lexiforge.util.PerfTrace
 import kotlin.math.roundToInt
 
 @Composable
@@ -145,10 +146,16 @@ fun MindMapStudioScreen(
                 Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp))
                     .pointerInput(Unit) {
                         detectTransformGestures { centroid, drag, zoom, _ ->
-                            if (draggingId == null) {
-                                val nextScale = (scale * zoom).coerceIn(0.25f, 2f)
-                                pan = centroid - (centroid - pan) * (nextScale / scale) + drag
-                                scale = nextScale
+                            // PF-1 (PF-M1): one slice per pan/zoom gesture
+                            // event, so Perfetto shows the per-frame cost of
+                            // the gesture path (G1-1's drawWithCache
+                            // invalidation is measured here, fixed in Q1).
+                            PerfTrace.section("LexiForge.mindmap.gesture") {
+                                if (draggingId == null) {
+                                    val nextScale = (scale * zoom).coerceIn(0.25f, 2f)
+                                    pan = centroid - (centroid - pan) * (nextScale / scale) + drag
+                                    scale = nextScale
+                                }
                             }
                         }
                     },
@@ -230,8 +237,13 @@ fun MindMapStudioScreen(
                                         dragDelta = Offset.Zero
                                     },
                                     onDrag = { change, amount ->
-                                        change.consume()
-                                        dragDelta += amount
+                                        // PF-1 (PF-M1): node-drag slice, same
+                                        // gesture-path measurement as the
+                                        // pan/zoom slice above.
+                                        PerfTrace.section("LexiForge.mindmap.nodeDrag") {
+                                            change.consume()
+                                            dragDelta += amount
+                                        }
                                     },
                                     onDragEnd = {
                                         val next = dragOrigin + dragDelta / scale

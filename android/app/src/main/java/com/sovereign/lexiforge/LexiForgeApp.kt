@@ -1,7 +1,9 @@
 package com.sovereign.lexiforge
 
 import android.app.Application
+import android.os.SystemClock
 import android.util.Log
+import com.sovereign.lexiforge.util.PerfTrace
 import com.sovereign.lexiforge.ai.AiConfig
 import com.sovereign.lexiforge.ai.AiEngineMode
 import com.sovereign.lexiforge.ai.AiOrchestrator
@@ -113,6 +115,11 @@ class LexiForgeApp : Application() {
     @Volatile
     var voiceTurnCanceller: (() -> Unit)? = null
 
+    companion object {
+        /** P1-m8, folded into PF-M1: onCreate budget, checked in debug only. */
+        private const val STARTUP_ON_CREATE_BUDGET_MS = 100L
+    }
+
     /** Application lifetime scope for fire-and-forget fast-path side effects (M9 pin). */
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -120,6 +127,20 @@ class LexiForgeApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        val startedAt = SystemClock.elapsedRealtime()
+        // PF-1 (PF-M1): the whole startup sequence as one trace slice, so
+        // Perfetto shows where cold start actually goes.
+        PerfTrace.section("LexiForge.startup.onCreate") { initApp() }
+        val elapsedMs = SystemClock.elapsedRealtime() - startedAt
+        // P1-m8, folded into PF-M1: the slice above is the measurement; this
+        // debug-only log makes an overrun visible in logcat with no profiler.
+        if (BuildConfig.DEBUG && elapsedMs > STARTUP_ON_CREATE_BUDGET_MS) {
+            Log.w("LexiForgeStartup", "onCreate took ${elapsedMs}ms (budget ${STARTUP_ON_CREATE_BUDGET_MS}ms)")
+        }
+    }
+
+    /** Startup wiring, split out so onCreate() can time it as one slice. */
+    private fun initApp() {
         lexiconRepo = LexiconRepository(this)
         studioDb = StudioDatabase.getInstance(this)
         soundscape = SoundscapeManager(this)
