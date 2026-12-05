@@ -101,6 +101,7 @@ fun SettingsSheet(
         )
     }
     var selectedBackground by remember { mutableStateOf(app.settings.loadBackgroundTheme()) }
+    var showFontLicenses by rememberSaveable { mutableStateOf(false) }
 
     fun refreshMeta() {
         scope.launch {
@@ -458,12 +459,16 @@ fun SettingsSheet(
                             )
                         }
                     }
+                    TextButton(onClick = { showFontLicenses = true }) { Text("Font licenses") }
                 }
             }
 
             Spacer(Modifier.height(24.dp))
             }
         }
+    }
+    if (showFontLicenses) {
+        FontLicensesDialog(onDismiss = { showFontLicenses = false })
     }
 }
 

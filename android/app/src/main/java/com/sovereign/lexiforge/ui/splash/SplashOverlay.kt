@@ -4,6 +4,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -230,7 +232,7 @@ fun SplashOverlay(
 
     Box(
         Modifier.fillMaxSize().background(ObsidianBg).alpha(alpha),
-        contentAlignment = Alignment.Center,
+        contentAlignment = Alignment.TopCenter,
     ) {
         // Asset Pack 13 title art behind the splash content; the ObsidianBg
         // above stays as the base colour underneath it.
@@ -241,16 +243,26 @@ fun SplashOverlay(
             modifier = Modifier.fillMaxSize(),
         )
         Column(
-            modifier = Modifier.padding(horizontal = 32.dp),
+            // The supplied tree artwork reserves its dark upper area for the title.
+            // Scroll on short/landscape screens so failure actions remain reachable.
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = 32.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Image(
-                painter = painterResource(R.drawable.emblem_lexiforge_crest),
+                painter = painterResource(R.drawable.ic_lexiforge_emblem),
                 contentDescription = "LexiForge crest",
-                modifier = Modifier.size(148.dp),
+                modifier = Modifier.size(96.dp),
             )
             Spacer(Modifier.height(18.dp))
-            Text("Sovereign LexiForge", color = LivingGold, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Text(
+                "Sovereign LexiForge",
+                color = LivingGold,
+                style = MaterialTheme.typography.headlineSmall,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
             Spacer(Modifier.height(8.dp))
             if (failed) {
                 Text(
