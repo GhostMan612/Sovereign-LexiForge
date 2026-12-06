@@ -89,7 +89,13 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     // Room (User Studio DB: studio.db)
-    val roomVersion = "2.6.1"
+    // PB-P1 fallback (CI run 47698306540): Room 2.6.1's KSP compiler fails
+    // under KSP 2.2.10 (`:app:kspDebugKotlin`, `unexpected jvm signature V`).
+    // 2.8.5 is the latest stable 2.x (Sep 2026); 2.8.0 raised the library
+    // minSdk to 23, harmless against this app's minSdk 26. room-ktx is an
+    // empty artifact since 2.7 (merged into room-runtime); the line is kept
+    // so the diff stays a one-line version bump.
+    val roomVersion = "2.8.5"
     implementation("androidx.room:room-runtime:$roomVersion")
     implementation("androidx.room:room-ktx:$roomVersion")
     ksp("androidx.room:room-compiler:$roomVersion")
