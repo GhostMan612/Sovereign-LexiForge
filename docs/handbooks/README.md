@@ -155,3 +155,13 @@ Fit here: Pack 2 (OE-M1 — 14,017 exact-duplicate phonetics rows, 10.8% of the 
 
 Working notes (tuned to this repo): `~/workspace/research_notes/osint-entity-gedcom-master-handbook-notes.md` (574 lines, v1.1) on Phoenix's side.
 
+## Offline Document Publishing Complete 10-Pack Masterbook
+
+- `offline_document_publishing_complete_masterbook_3_h06h.pdf` — Offline Document Publishing Complete 10-Pack Masterbook, all 10 packs, 21 pp (Print Fundamentals & PDF; EPUB & Reflowable Formats; Typography & Layout; Images & Vector Graphics; Interactive Documents & Forms; Accessibility & Metadata; Document Automation & Templating; Offline Reading & Storage; Print Production & Prepress; Master Index & Visual Gallery)
+
+Fit here: Pack 1 (PDF generation — the dossier export target), Pack 2 (EPUB — the second export target), Pack 3 (typography — the 10 OFL fonts wired into Theme.kt), Pack 8 (offline reading — the lexicon asset itself), Pack 9 (print production — the release .gz pipeline). Caveat: the book's Pack 9 is print-shop prepress, not software release — the fit is the release pipeline, not the press. Verified repo facts: zero document-export surface in the app (the 21 raw share|export|pdf|epub grep hits are all false positives); the seed asset is self-consistent (68 words / 74 senses, schema_version '2', word_count '68', built_at '2026-12-02T00:19:03Z' — CORRECTS the Dec-1 deep audit's "67 words, 73 senses" record); the 6 background webps are 768×1376 px (~128 DPI at 6×9") — screen-only.
+
+Decisions for Glenn: DP-D1–D6 (incl. D6 export adoption — product decision, not a defect; first export: single-word dossier PDF, then EPUB, then a Root Map vector re-draw — NEVER a Canvas screenshot).
+
+Working notes (tuned to this repo): `~/workspace/research_notes/offline-document-publishing-master-handbook-notes.md` (382 lines) on Phoenix's side.
+
