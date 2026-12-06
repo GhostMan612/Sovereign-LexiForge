@@ -271,7 +271,7 @@ class LexiconRepositoryDedupeTest {
         val chain = repo.traceEtymology(1L)
         // The guard blocks the re-walk to 100: 101 @ depth 1, 102 @ depth 2,
         // and the (102 -> 100) edge is refused because 100 is already in path.
-        assertEquals(listOf(101L, 102L), chain.map { it.id }.sortedBy { it.depth })
+        assertEquals(listOf(101L, 102L), chain.sortedBy { it.depth }.map { it.id })
         assertEquals(2, chain.map { it.id }.toSet().size)
 
         // Downward from the root of the same cycle: 102 carries word 2, 101
