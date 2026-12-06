@@ -14,7 +14,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -44,8 +43,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -64,12 +61,13 @@ import com.sovereign.lexiforge.ui.mindmap.StudioViewModel
 import com.sovereign.lexiforge.ui.settings.SettingsSheet
 import com.sovereign.lexiforge.ui.splash.SplashOverlay
 import com.sovereign.lexiforge.ui.theme.AppBackgroundTheme
-import com.sovereign.lexiforge.ui.theme.LivingGold
 import com.sovereign.lexiforge.ui.theme.ObsidianBg
 import com.sovereign.lexiforge.ui.theme.SlantViolet
 import com.sovereign.lexiforge.ui.theme.SlateSurface
 import com.sovereign.lexiforge.ui.theme.SovereignLexiForgeTheme
+import com.sovereign.lexiforge.ui.voice.VoiceOrbHalo
 import com.sovereign.lexiforge.ui.voice.VoiceOrbOverlay
+import com.sovereign.lexiforge.util.JankStatsTracker
 import kotlinx.coroutines.flow.MutableStateFlow
 
 enum class LexiTab(val label: String) {
@@ -88,6 +86,11 @@ class MainActivity : ComponentActivity() {
     // (checkSplashReadiness: strict lexicon validation + model readiness)
     // produces a verdict. The system splash's keep-condition reads this.
     private val splashGateDone = MutableStateFlow(false)
+
+    // GX-P1: JankStats + FrameMetrics telemetry for the Mind Map / Root Map
+    // gesture paths (G1-1, G1-3). Owned by the activity, attached to its
+    // window in onCreate; never crashes the app if attach fails.
+    private val jankTracker = JankStatsTracker()
 
     private val requestRecordAudio = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -126,12 +129,30 @@ class MainActivity : ComponentActivity() {
                     studioVm,
                     ::onVoiceListenRequested,
                     onSplashGateEvaluated = { splashGateDone.value = true },
+                    // GX-P1: tag frames with the active tab; GX-m5 removes
+                    // the previous tag before writing the new one.
+                    onTabChanged = { tab -> jankTracker.setScreen(tab.name) },
+                    onGestureActive = jankTracker::markGestureActive,
                 )
             }
         }
+        // GX-P1: attach after setContent so window.decorView exists for the
+        // PerformanceMetricsState holder.
+        jankTracker.attach(window)
+    }
+
+    // GX-P1 (GX-m2): the missing onResume half of the tracking toggle —
+    // the book's isTrackingEnabled pattern had no onResume to attach to.
+    override fun onResume() {
+        super.onResume()
+        jankTracker.setTrackingEnabled(true)
     }
 
     override fun onPause() {
+        // GX-P1: stop tracking and log the one-line session summary
+        // (p95/p99/jank count at the panel-rate budget) to logcat.
+        jankTracker.setTrackingEnabled(false)
+        jankTracker.report()
         (application as LexiForgeApp).metronome.stop()
         if (::voiceVm.isInitialized) {
             voiceVm.stopAll()
@@ -142,6 +163,11 @@ class MainActivity : ComponentActivity() {
             }
         }
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        jankTracker.detach()
+        super.onDestroy()
     }
 
     private fun onVoiceListenRequested() {
@@ -168,6 +194,10 @@ fun LexiForgeRoot(
     // M22: fired when SplashOverlay's readiness gate produces a verdict, so
     // the system splash (installSplashScreen keep-condition) releases.
     onSplashGateEvaluated: () -> Unit,
+    // GX-P1: frames are tagged with the active tab for JankStats buckets.
+    onTabChanged: (LexiTab) -> Unit = {},
+    // GX-P1: transform gestures tag frames "Gesture=active" while in progress.
+    onGestureActive: () -> Unit = {},
 ) {
     var activeTab by remember { mutableStateOf(LexiTab.DOSSIER) }
     var voiceOpen by remember { mutableStateOf(false) }
@@ -194,6 +224,12 @@ fun LexiForgeRoot(
         animationSpec = infiniteRepeatable(tween(900), RepeatMode.Restart),
         label = "active-ring",
     )
+
+    // GX-P1: tag JankStats frames with the active tab (fires on first
+    // composition too, so the initial DOSSIER tab is tagged).
+    LaunchedEffect(activeTab) {
+        onTabChanged(activeTab)
+    }
 
     // The lemma open on screen is the orb's "this word": "rhymes for this"
     // and "where does this come from" resolve against it.
@@ -280,19 +316,15 @@ fun LexiForgeRoot(
         floatingActionButton = {
             if (!showSplash) {
             Box(contentAlignment = Alignment.Center) {
-                Canvas(Modifier.size(78.dp)) {
-                    val center = Offset(size.width / 2f, size.height / 2f)
-                    drawCircle(SlantViolet.copy(alpha = 0.12f * halo), size.minDimension / 2f * halo, center)
-                    drawCircle(LivingGold.copy(alpha = 0.07f * halo), size.minDimension / 2f * 0.68f * halo, center)
-                    if (voiceState.isListening || speaking) {
-                        drawCircle(
-                            SlantViolet.copy(alpha = (1f - ring) * 0.6f),
-                            size.minDimension / 2f * (0.55f + ring * 0.45f),
-                            center,
-                            style = Stroke(2f),
-                        )
-                    }
-                }
+                // Q2: halo lives in ui/voice/ now (g2-2). Level/halo/ring are
+                // lambdas read inside Draw only — no recomposition per frame.
+                VoiceOrbHalo(
+                    level = { voiceState.audioLevel },
+                    halo = { halo },
+                    ring = { ring },
+                    isActive = { voiceState.isListening || speaking },
+                    modifier = Modifier.size(78.dp),
+                )
                 FloatingActionButton(
                     onClick = { if (voiceOpen) closeVoiceOrb() else voiceOpen = true },
                     containerColor = SlantViolet,
@@ -335,11 +367,13 @@ fun LexiForgeRoot(
                         dossierVm.selectWord(word)
                         activeTab = LexiTab.DOSSIER
                     },
+                    onGestureActive = onGestureActive,
                 )
                 LexiTab.MINDMAP -> MindMapStudioScreen(
                     vm = studioVm,
                     soundscape = app.soundscape,
                     onSpeakText = { app.voiceOutput.speakCadence(it) },
+                    onGestureActive = onGestureActive,
                 )
             }
             }

@@ -200,4 +200,79 @@ class AndroidVoiceInputEngineTest {
         assertEquals(1, errors.size)
         assertTrue(errors.single().contains("not available", ignoreCase = true))
     }
+
+    // Q2 (G1-2, m42): the RMS signal the orb glow reads.
+
+    @Test fun `normalizeRmsLevel maps 0 to 10 dB onto 0 to 1 and clamps outside`() {
+        assertEquals(0f, AndroidVoiceInputEngine.normalizeRmsLevel(0f), 0f)
+        assertEquals(0.5f, AndroidVoiceInputEngine.normalizeRmsLevel(5f), 0f)
+        assertEquals(1f, AndroidVoiceInputEngine.normalizeRmsLevel(10f), 0f)
+        assertEquals(1f, AndroidVoiceInputEngine.normalizeRmsLevel(20f), 0f)
+        assertEquals(0f, AndroidVoiceInputEngine.normalizeRmsLevel(-3f), 0f)
+    }
+
+    @Test fun `onRmsChanged feeds audioLevel and terminal callbacks reset it to zero`() {
+        val context = mockk<Context>(relaxed = true)
+        val listeners = mutableListOf<RecognitionListener>()
+        val engine = AndroidVoiceInputEngine(
+            context = context,
+            isRecognitionAvailable = { true },
+            recognizerFactory = {
+                val sr = mockk<SpeechRecognizer>(relaxed = true)
+                val listenerSlot = slot<RecognitionListener>()
+                every { sr.setRecognitionListener(capture(listenerSlot)) } answers {
+                    listeners += listenerSlot.captured
+                }
+                sr
+            },
+            intentFactory = { mockk<Intent>(relaxed = true) },
+        )
+
+        assertEquals(0f, engine.audioLevel.value, 0f)
+        engine.startListening(onFinalResult = {}, onError = {})
+        listeners[0].onReadyForSpeech(null)
+        assertTrue(engine.isListening.value)
+
+        listeners[0].onRmsChanged(5f)
+        assertEquals(0.5f, engine.audioLevel.value, 0f)
+        listeners[0].onRmsChanged(20f)
+        assertEquals(1f, engine.audioLevel.value, 0f)
+
+        listeners[0].onEndOfSpeech()
+        assertEquals(0f, engine.audioLevel.value, 0f)
+        assertFalse(engine.isListening.value)
+
+        // A fresh listen re-arms the level; stopListening clears it.
+        engine.startListening(onFinalResult = {}, onError = {})
+        listeners[1].onRmsChanged(8f)
+        assertEquals(0.8f, engine.audioLevel.value, 0.001f)
+        engine.stopListening()
+        assertEquals(0f, engine.audioLevel.value, 0f)
+    }
+
+    @Test fun `onRmsChanged from a stale session is ignored`() {
+        val context = mockk<Context>(relaxed = true)
+        val listeners = mutableListOf<RecognitionListener>()
+        val engine = AndroidVoiceInputEngine(
+            context = context,
+            isRecognitionAvailable = { true },
+            recognizerFactory = {
+                val sr = mockk<SpeechRecognizer>(relaxed = true)
+                val listenerSlot = slot<RecognitionListener>()
+                every { sr.setRecognitionListener(capture(listenerSlot)) } answers {
+                    listeners += listenerSlot.captured
+                }
+                sr
+            },
+            intentFactory = { mockk<Intent>(relaxed = true) },
+        )
+
+        engine.startListening(onFinalResult = {}, onError = {})
+        // Starting a second session retires the first listener's token.
+        engine.startListening(onFinalResult = {}, onError = {})
+        listeners[0].onRmsChanged(9f)
+        assertEquals(0f, engine.audioLevel.value, 0f)
+        listeners[1].onRmsChanged(9f)
+        assertEquals(0.9f, engine.audioLevel.value, 0.001f)
+    }
 }

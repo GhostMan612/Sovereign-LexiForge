@@ -87,8 +87,45 @@ adb -s ZT4222BMWN shell dumpsys gfxinfo com.sovereign.lexiforge framestats
 ```
 
 `framestats` reports per-frame draw times; look at the 90th/99th-percentile
-buckets and the jank count (frames over the 16.7 ms budget). This is the
-cheap first pass — it says *whether* frames are slow, not *why*.
+buckets and the jank count (frames over the panel-rate budget — 8.3 ms on
+the 120 Hz Moto G, not the 16.7 ms 60 Hz figure; see JankStats below).
+This is the cheap first pass — it says *whether* frames are slow, not *why*.
+
+### JankStats (GX-P1 — live frame telemetry)
+
+GX-P1 wires `androidx.metrics:metrics-performance:1.0.0` into
+`MainActivity` (`JankStatsTracker`, `JankTelemetry` in `util/`):
+
+- `JankStats.createAndTrack(window, jankHeuristicMultiplier = 1.0f)` with
+  a `FrameDataApi31` cast for overrun/GPU nanos; a
+  `Window.OnFrameMetricsAvailableListener` on a dedicated
+  `LexiForge-JankStats` `HandlerThread` records the §4.3 bucket split
+  (input / layout / draw / sync / command-issue / GPU).
+- The jank budget is read from the device refresh rate at runtime
+  (`1_000 / refreshRate` ms) — **8.3 ms on the 120 Hz Moto G**. The book's
+  16.6 ms snippet threshold is a two-frame miss on this panel; never grade
+  against it. The BLU B160V's panel rate is unstated — record it on first
+  measurement rather than assuming 60 Hz.
+- Frames are tagged with the active tab (`Screen` = DOSSIER / ETYMOLOGY /
+  MINDMAP) and with `Gesture=active` while a Mind Map / Root Map transform
+  gesture is in progress; the `Screen` tag is removed before each switch,
+  so no tag leaks into the next tab's bucket.
+
+Read it from logcat — one summary line per session, on pause:
+
+```bash
+adb -s ZT4222BMWN logcat -d -v threadtime -s LexiForgeJank:I '*:S'
+# LexiForgeJank: session frames=512 p95TotalMs=9.1 p99TotalMs=14.2 jank>8.33ms=41
+#   budgetMs=8.33 refreshRateHz=120.0 bucketsMs input=.. layout=.. draw=.. sync=..
+#   commandIssue=.. gpu=.. (debug build: plumbing only — grade p95 on the P2 release build)
+```
+
+**Debug vs release (GX-M3):** the wiring tracks on a debug build for
+plumbing, but a p95 read on a Debug build is not a measurement of the
+shipped app. Grade p95 only on the P2 minified-release build, and label
+every reported number with its build variant and panel rate. The G1-1
+measurement is: drag/pinch/pan a 20+ node Mind Map, read
+`frameDurationOverrunNanos` p95 and the bucket split before/after Q1.
 
 ### Perfetto trace (why frames are slow)
 
@@ -114,7 +151,7 @@ and IO threads:
 | `LexiForge.gguf.generate` | GGUF load | Native generate call — model load on the first turn, decode after |
 | `LexiForge.lexicon.open` | Lexicon open | First-run asset copy + validation, or a plain open |
 | `LexiForge.dossier.lookup` / `.rhymes` / `.ontology` / `.reverseSearch` | Dossier render | Which leg of a dossier load is slow |
-| `LexiForge.mindmap.gesture` / `.nodeDrag` | Mind Map gesture path | Per-event cost of pan/zoom and node drags (G1-1's per-frame `drawWithCache` invalidation is measured here; fixed in Q1) |
+| `LexiForge.mindmap.gesture` / `.nodeDrag` | Mind Map gesture path | Per-event cost of pan/zoom and node drags (G1-1's per-frame `drawWithCache` invalidation is measured here; fixed in Q1 / GX-P4) |
 
 Slices are no-ops when tracing is not active, so they cost nothing on an
 untraced run. A release APK only shows up in Perfetto because of the

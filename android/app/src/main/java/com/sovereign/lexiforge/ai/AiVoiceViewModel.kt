@@ -70,6 +70,13 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update { it.copy(isReconnecting = reconnecting) }
             }
         }
+        // Q2 (G1-2, m42): surface the live mic level so the orb glow can
+        // track it. Collected like every other engine flow here.
+        viewModelScope.launch {
+            voiceInput.audioLevel.collect { level ->
+                _uiState.update { it.copy(audioLevel = level) }
+            }
+        }
         viewModelScope.launch {
             combine(app.engineBusy, turnActive) { busy, active -> busy || active }
                 .collect { generating ->
