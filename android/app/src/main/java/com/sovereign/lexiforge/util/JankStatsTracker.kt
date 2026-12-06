@@ -121,7 +121,7 @@ class JankStatsTracker(
             frameMetricsListener = listener
             window.addOnFrameMetricsAvailableListener(listener, handler)
 
-            jankStats = JankStats.createAndTrack(window, 1.0f) { frameData ->
+            jankStats = JankStats.createAndTrack(window) { frameData ->
                 val api31 = frameData as? FrameDataApi31
                 telemetry.recordFrame(
                     totalMs = frameData.frameDurationTotalNanos / NANOS_PER_MS,
@@ -131,6 +131,10 @@ class JankStatsTracker(
                     // is null and the overrun degrades to 0 (GX-m4).
                     overrunMs = (api31?.frameDurationOverrunNanos ?: 0L) / NANOS_PER_MS,
                 )
+            }.also {
+                // Strict 1.0f: the 2.0f default only flags frames over
+                // ~16.6 ms at 120 Hz — a two-frame miss (H-GX-8).
+                it.jankHeuristicMultiplier = 1.0f
             }
             Log.d(TAG, "attached budgetMs=$budgetMs refreshRateHz=$panelRefreshRateHz")
         }.onFailure { error ->

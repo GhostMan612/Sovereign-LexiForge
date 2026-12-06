@@ -83,7 +83,7 @@ fun VoiceOrbHalo(
             } else {
                 Brush.radialGradient(
                     colors = listOf(SlantViolet.copy(alpha = 0.12f), Color.Transparent),
-                    center = size.center,
+                    center = Offset(size.width / 2f, size.height / 2f),
                     radius = size.minDimension / 2f,
                 )
             }
