@@ -297,6 +297,10 @@ fun SplashOverlay(
                             color = InkMuted,
                             fontSize = 13.sp,
                         )
+                        // SW-j5: cancel the in-flight lexicon download.
+                        TextButton(onClick = { app.lexiconDownloadManager.cancel() }) {
+                            Text("Cancel", fontSize = 13.sp)
+                        }
                     } else {
                         Button(
                             onClick = { startLexiconDownload() },

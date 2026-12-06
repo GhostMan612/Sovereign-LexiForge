@@ -226,6 +226,8 @@ fun SettingsSheet(
                         Spacer(Modifier.height(8.dp))
                         LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
                         Text("${(progress * 100).toInt()}%", color = InkMuted)
+                        // SW-j5: same Cancel affordance as the model download below.
+                        TextButton(onClick = { app.lexiconDownloadManager.cancel() }) { Text("Cancel") }
                     }
                     downloadError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
