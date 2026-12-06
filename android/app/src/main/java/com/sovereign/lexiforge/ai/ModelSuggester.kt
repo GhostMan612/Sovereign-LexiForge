@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Glenn Lee Clark IV
+// SPDX-License-Identifier: MIT
+
 package com.sovereign.lexiforge.ai
 
 /** Device profile for fit math. All values come from [DeviceSpecInspector] on device. */

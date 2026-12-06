@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Glenn Lee Clark IV
+// SPDX-License-Identifier: MIT
+
 #include <jni.h>
 #include <android/log.h>
 #include <sys/stat.h>

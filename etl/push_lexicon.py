@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Glenn Lee Clark IV
+# SPDX-License-Identifier: MIT
+
 """Sideload a lexicon.db into a debuggable LexiForge install via adb run-as.
 
 The DB is staged in /data/local/tmp (world-readable) and copied with run-as,

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Glenn Lee Clark IV
+// SPDX-License-Identifier: MIT
+
 package com.sovereign.lexiforge.ai
 
 /** Immutable snapshot of the Voice Orb's current state, owned by AiVoiceViewModel. */

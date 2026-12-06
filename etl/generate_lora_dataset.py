@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Glenn Lee Clark IV
+# SPDX-License-Identifier: MIT
+
 """
 Generates ChatML JSONL training pairs from lexicon.db to QLoRA fine-tune a
 1.5B-3B on-board Sovereign LexiForge specialist model (tool-calling + grounded

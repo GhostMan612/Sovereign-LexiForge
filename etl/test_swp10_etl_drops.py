@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Glenn Lee Clark IV
+# SPDX-License-Identifier: MIT
+
 """SW-P10 (ETL silent-drop batch): SW-l3, SW-l4, SW-l5, SW-l7, SW-l8.
 
 Every test here pins a behaviour that used to fail silently: Kaikki drops

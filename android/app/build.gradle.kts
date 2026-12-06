@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Glenn Lee Clark IV
+// SPDX-License-Identifier: MIT
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")

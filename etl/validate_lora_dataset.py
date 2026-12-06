@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Glenn Lee Clark IV
+# SPDX-License-Identifier: MIT
+
 """Validate the generated QLoRA JSONL: parseability, assistant tool calls,
 matching tool responses, and tool names from the LexiForge registry."""
 import argparse

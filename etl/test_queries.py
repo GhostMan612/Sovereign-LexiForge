@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Glenn Lee Clark IV
+# SPDX-License-Identifier: MIT
+
 """Print measured lookup, rhyme, FTS5 and recursive etymology timings; no latency bound is assumed."""
 import argparse
 import re

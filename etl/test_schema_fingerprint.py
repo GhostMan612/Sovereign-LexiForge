@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Glenn Lee Clark IV
+# SPDX-License-Identifier: MIT
+
 """Pin the Android column fingerprint to ``etl/schema.sql`` (SW-P3 / SW-K3).
 
 ``LexiconRepository.REQUIRED_COLUMNS`` is the runtime column fingerprint: the

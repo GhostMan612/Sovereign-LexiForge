@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Glenn Lee Clark IV
+# SPDX-License-Identifier: MIT
+
 """The archival visual-asset generator must never overwrite shipped assets by default."""
 
 import hashlib

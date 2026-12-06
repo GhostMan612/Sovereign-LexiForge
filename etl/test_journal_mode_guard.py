@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Glenn Lee Clark IV
+# SPDX-License-Identifier: MIT
+
 """Tests for the m24 journal-mode guards and push validation.
 
 * `slim_from_full.require_delete_journal_mode` must accept a DELETE-mode
