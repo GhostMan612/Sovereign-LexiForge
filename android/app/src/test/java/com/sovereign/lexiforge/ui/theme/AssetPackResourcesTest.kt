@@ -82,6 +82,16 @@ class AssetPackResourcesTest {
         ).forEach { required -> assertTrue("Missing font notice: $required", notice.contains(required)) }
     }
 
+    @Test fun `third-party notices asset ships and names every license family`() {
+        val notice = File(main, "assets/licenses/third-party-notices.txt").readText()
+        listOf(
+            "Qwen Research License", "Qwen is licensed under the Qwen RESEARCH LICENSE AGREEMENT",
+            "Apache-2.0", "llama.cpp", "MIT",
+            "CC BY-SA 4.0", "CMUdict", "Open English WordNet",
+            "SIL Open Font License 1.1", "pyphen", "UNELECTED",
+        ).forEach { required -> assertTrue("Missing third-party notice: $required", notice.contains(required)) }
+    }
+
     @Test fun `all six era crests are Android vector resources`() {
         listOf("pie", "greek", "latin", "old_french", "old_english", "old_norse").forEach { era ->
             val document = xml(File(res, "drawable/crest_$era.xml"))

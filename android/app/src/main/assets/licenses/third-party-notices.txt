@@ -1,0 +1,84 @@
+Sovereign LexiForge — Open source licenses
+=============================================
+
+LexiForge's own code is MIT (Copyright (c) 2026 Glenn Lee Clark IV /
+GhostMan612). That MIT license does not relicense any dataset, model
+weight, or third-party component below — each retains its own terms.
+Full inventory: THIRD_PARTY_LICENSES.md in the repo.
+
+AI MODELS (downloaded at runtime from Hugging Face, not shipped in the APK)
+----------------------------------------------------------------------
+LITE — Qwen2.5-0.5B-Instruct-GGUF — Apache-2.0
+  https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF
+BALANCED — Qwen2.5-1.5B-Instruct-GGUF — Apache-2.0
+  https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF
+PRO — Qwen2.5-3B-Instruct-GGUF — Qwen Research License (NON-COMMERCIAL ONLY)
+  https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF
+  The Qwen Research License Agreement (19 Sep 2024) grants rights for
+  non-commercial purposes only (research or evaluation). A separate
+  license is required for commercial use. Required notice text:
+  "Qwen is licensed under the Qwen RESEARCH LICENSE AGREEMENT,
+  Copyright (c) Alibaba Cloud. All Rights Reserved."
+  The disposition of the PRO tier is an open decision (LC-D1); these
+  terms are recorded as they are.
+
+NATIVE CODE (built into the APK)
+---------------------------------
+llama.cpp — MIT, Copyright (c) 2023-2024 The ggml authors
+  https://github.com/ggml-org/llama.cpp
+  Fetched by tag v1.0.0-b12359-b1b770d (no commit-SHA pin yet).
+Bundled SQLite 3.50.1 — Public Domain — https://sqlite.org
+
+ANDROID / KOTLIN DEPENDENCIES (all Apache-2.0 unless stated)
+------------------------------------------------------------
+androidx.compose:compose-bom 2024.10.01 (ui, ui-graphics,
+  ui-tooling-preview, material3, material-icons-extended — BOM-resolved)
+androidx.core:core-ktx 1.15.0
+androidx.core:core-splashscreen 1.0.1
+androidx.tracing:tracing-ktx 1.3.0
+androidx.activity:activity-compose 1.9.3
+androidx.documentfile:documentfile 1.0.1
+androidx.lifecycle (runtime-ktx, runtime-compose, viewmodel-compose) 2.8.7
+androidx.room (runtime, ktx, compiler) 2.6.1
+androidx.sqlite:sqlite-bundled 2.6.2 (Public Domain SQLite, see above)
+org.jetbrains.kotlinx:kotlinx-coroutines-android 1.9.0
+com.squareup.okhttp3:okhttp 4.12.0
+Build plugins: Android Gradle Plugin 8.7.2, Kotlin 2.0.21, KSP — Apache-2.0
+
+Test-only (not shipped in the APK): JUnit 4.13.2 (EPL-1.0), MockK 1.13.12,
+kotlinx-coroutines-test 1.9.0, org.json 20240303 (Public Domain),
+mockwebserver 4.12.0, sqlite-jdbc 3.46.1.3 — all Apache-2.0 except as noted.
+
+ETL (Python, build-time only — full audit: etl/LICENSES.md)
+------------------------------------------------------------
+wn 1.1.1 — MIT
+wordfreq 3.1.1 — Apache-2.0 (code); data CC BY-SA 4.0
+pyphen 0.19.0 — UNELECTED tri-license (GPL-2.0-or-later OR LGPL-2.1-or-later
+  OR MPL-1.1). No election is recorded; the election is Glenn's call (LC-D2).
+pytest 9.2.0 — MIT; Pillow 13.0.0 — MIT-CMU; numpy 2.4.6 — BSD-3-Clause (and
+  0BSD, MIT, Zlib, CC0-1.0); soundfile 0.14.0 — BSD-3-Clause;
+  imageio-ffmpeg 0.8.2 — BSD-2-Clause (package) + LGPL FFmpeg binary,
+  build-host only, never shipped in the APK.
+
+LEXICON DATA (ETL inputs — the bundled lexicon.db derives from these)
+----------------------------------------------------------------------
+English Wiktionary via Kaikki — CC BY-SA 4.0 + GFDL 1.3
+CMUdict — BSD-2-Clause
+Open English WordNet (oewn:2024) — CC-BY 4.0
+wordfreq data (Zipf ranks) — CC BY-SA 4.0
+Whether the bundled database itself is share-alike under CC BY-SA 4.0 is
+an open question (D5, needs qualified review) — not decided here.
+
+FONTS (full text packaged in the APK — Settings: "Font licenses")
+------------------------------------------------------------------
+Inter 3.019 — SIL Open Font License 1.1
+  Copyright (c) 2016-2020 The Inter Project Authors.
+Noto Serif, Noto Sans Mono — SIL Open Font License 1.1
+  Copyright 2015 Google LLC.
+
+VISUAL + AUDIO ASSETS
+----------------------
+Supplied bitmaps (splash / loading / backgrounds / emblem / launcher /
+Play Store graphics) and the six SFX cues: provenance and license are
+not recorded in-repo (LC-m3 — open). Era crests are Android vectors
+authored for this app.
