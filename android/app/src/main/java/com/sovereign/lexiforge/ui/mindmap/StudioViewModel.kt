@@ -237,7 +237,10 @@ class StudioViewModel internal constructor(
                 ensureActive()
                 _uiState.update { it.copy(syllableCount = count.total, estimatedWords = count.estimatedWords) }
                 // Preserve blank lines: they are verse/stanza breaks, not noise.
-                val lines = text.lines().mapIndexed { index, line ->
+                // Trailing blank lines are just a trailing newline, not a
+                // verse: drop them, and treat blank-only text as zero lines
+                // (SW-j7: "" used to persist one phantom empty row).
+                val lines = text.lines().dropLastWhile { it.isBlank() }.mapIndexed { index, line ->
                         LyricLineEntity(
                             mapId = mapId,
                             lineOrder = index,

@@ -65,6 +65,24 @@ internal class ProviderSwapper(private val scope: CoroutineScope) {
             scope.launch(Dispatchers.IO) { runCatching { retired.close() } }
         }
     }
+
+    /**
+     * Synchronous variant for [LexiForgeApp.onTerminate]: the close runs on
+     * the caller's thread before the scope is cancelled, so it cannot be
+     * dropped by the cancellation that follows (SW-j8: the old launch-then-
+     * cancel raced and the close might never run). Only for process
+     * teardown — a GGUF close can block on the native generation mutex,
+     * which is why every other path uses the async [closeActive]. Note
+     * onTerminate never runs on production Android; this is correctness,
+     * not a user-facing fix.
+     */
+    fun closeActiveSync() {
+        val retired = active
+        active = null
+        if (retired != null) {
+            runCatching { retired.close() }
+        }
+    }
 }
 
 class LexiForgeApp : Application() {
@@ -204,7 +222,9 @@ class LexiForgeApp : Application() {
     }
 
     override fun onTerminate() {
-        providerSwapper.closeActive()
+        // Synchronous close first: appScope.cancel() below would drop the
+        // async closeActive() launch before it ever ran (SW-j8).
+        providerSwapper.closeActiveSync()
         appScope.cancel()
         voiceInput.release()
         voiceOutput.release()

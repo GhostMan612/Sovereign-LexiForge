@@ -61,6 +61,8 @@ class DossierViewModel internal constructor(
         val relation: String = "SYN",
         val isLoading: Boolean = false,
         val error: String? = null,
+        /** Non-fatal note when rhymes/related words failed to load while the dossier itself did. */
+        val companionNote: String? = null,
         /** Non-null when the installed lexicon is the bundled starter seed. */
         val starterSeedWords: Int? = null,
         /**
@@ -221,7 +223,7 @@ class DossierViewModel internal constructor(
     private fun load(word: String, isWordOfTheDay: Boolean, triggerAutoRead: Boolean) {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, word = word, isWordOfTheDay = isWordOfTheDay, error = null, reverseMatches = emptyList()) }
+            _uiState.update { it.copy(isLoading = true, word = word, isWordOfTheDay = isWordOfTheDay, error = null, companionNote = null, reverseMatches = emptyList()) }
             loadDossierIntoState(word, isWordOfTheDay = isWordOfTheDay, triggerAutoRead = triggerAutoRead)
         }
     }
@@ -257,6 +259,7 @@ class DossierViewModel internal constructor(
                     starterSeedWords = seedWords,
                     quarantineNotice = currentQuarantineNotice(),
                     error = "Lexicon couldn't be read (${lookupFailure.message ?: "unknown error"}). Re-download it in Settings.",
+                    companionNote = null,
                 )
             }
             return
@@ -268,12 +271,21 @@ class DossierViewModel internal constructor(
             // the top hits as selectable words. reverseSearch returns
             // (word_id, lemma) pairs, so each hit maps to a dossier via the
             // same selectWord -> lookupDossier path as every other chip.
+            // A DB failure here must surface as a read error (SW-j2), never
+            // as "word not found": keep the exception, don't swallow it.
+            var reverseFailure: Exception? = null
             val matches = if (isWordOfTheDay) {
                 emptyList()
             } else {
                 withContext(ioDispatcher) {
-                    runCatching { lexicon.reverseSearch(word, limit = REVERSE_MATCH_LIMIT) }
-                        .getOrDefault(emptyList())
+                    try {
+                        lexicon.reverseSearch(word, limit = REVERSE_MATCH_LIMIT)
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        reverseFailure = error
+                        emptyList()
+                    }
                 }
             }
             kotlin.coroutines.coroutineContext.ensureActive()
@@ -289,21 +301,45 @@ class DossierViewModel internal constructor(
                     starterSeedWords = seedWords,
                     quarantineNotice = currentQuarantineNotice(),
                     reverseMatches = matches.map { it.second },
+                    companionNote = null,
                     // When reverse matches exist the chips carry the answer;
-                    // only a total miss keeps the "not found" error.
-                    error = if (isWordOfTheDay || matches.isNotEmpty()) null
-                        else "$word was not found in the local lexicon.",
+                    // only a total miss keeps the "not found" error. A
+                    // reverse-search failure is a read error, not a miss.
+                    error = when {
+                        reverseFailure != null ->
+                            "Lexicon couldn't be read (${reverseFailure.message ?: "unknown error"}). Re-download it in Settings."
+                        isWordOfTheDay || matches.isNotEmpty() -> null
+                        else -> "$word was not found in the local lexicon."
+                    },
                 )
             }
             return
         }
         val relation = _uiState.value.relation
+        // Rhymes/ontology are companion data: a DB failure here must not
+        // silently empty the sections (SW-j3). Keep the failures and note
+        // them; the dossier itself still renders.
+        var rhymesFailure: Exception? = null
+        var ontologyFailure: Exception? = null
         val rhymes = withContext(ioDispatcher) {
-            runCatching { lexicon.findRhymes(dossier.lemma, syllables = dossier.syllableCount, limit = 24) }
-                .getOrDefault(emptyList())
+            try {
+                lexicon.findRhymes(dossier.lemma, syllables = dossier.syllableCount, limit = 24)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                rhymesFailure = error
+                emptyList()
+            }
         }
         val ontology = withContext(ioDispatcher) {
-            runCatching { lexicon.getOntology(dossier.id, relation) }.getOrDefault(emptyList())
+            try {
+                lexicon.getOntology(dossier.id, relation)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                ontologyFailure = error
+                emptyList()
+            }
         }
         kotlin.coroutines.coroutineContext.ensureActive()
         val seedWords = currentStarterSeedWords()
@@ -319,6 +355,13 @@ class DossierViewModel internal constructor(
                 quarantineNotice = currentQuarantineNotice(),
                 reverseMatches = emptyList(),
                 error = null,
+                companionNote = when {
+                    rhymesFailure != null && ontologyFailure != null ->
+                        "Rhymes and related words couldn't be loaded."
+                    rhymesFailure != null -> "Rhymes couldn't be loaded."
+                    ontologyFailure != null -> "Related words couldn't be loaded."
+                    else -> null
+                },
             )
         }
         if (!isWordOfTheDay && triggerAutoRead && isAutoReadEnabled()) {

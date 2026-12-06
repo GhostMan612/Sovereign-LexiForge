@@ -43,4 +43,17 @@ class KeystoreRecoveryTest {
         }
         assertTrue(!recovered)
     }
+
+    // SW-j6: the deleteAlias failure must propagate (as a distinct
+    // "alias unrecoverable" failure) instead of being masked by the
+    // original key failure or a same-alias retry.
+    @Test fun `a failing recovery propagates instead of masking the original key failure`() {
+        assertThrows(IllegalStateException::class.java) {
+            retryOnceAfterInvalidKey<String>(
+                first = { throw InvalidKeyException("permanently invalidated") },
+                recover = { throw IllegalStateException("alias unrecoverable") },
+                second = { "fresh-cipher" },
+            )
+        }
+    }
 }

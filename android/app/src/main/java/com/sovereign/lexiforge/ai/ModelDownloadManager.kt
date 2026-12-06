@@ -64,9 +64,14 @@ class ModelDownloadManager internal constructor(
     fun download(tier: GgufTier, requiredFreeMb: Long = tier.sizeMb + 250) {
         val freeMb = freeStorageMb(context.filesDir)
         if (freeMb < requiredFreeMb) {
-            _state.value = DownloadState.Failed(
-                "Need ${requiredFreeMb} MB free for ${tier.label}; only ${freeMb} MB available.",
-            )
+            // Only publish the failure when no download is in flight: a
+            // rejected second download must not clobber the first one's
+            // Downloading state (SW-j10). The in-flight download is untouched.
+            if (currentCall == null) {
+                _state.value = DownloadState.Failed(
+                    "Need ${requiredFreeMb} MB free for ${tier.label}; only ${freeMb} MB available.",
+                )
+            }
             return
         }
         currentCall?.cancel()
@@ -190,14 +195,18 @@ class ModelDownloadManager internal constructor(
         require(File(fileName).name == fileName && !fileName.contains('\\')) { "Invalid model filename" }
         // Deleting the in-flight target must cancel its download first, or the
         // completion move would resurrect the just-deleted file.
-        if (currentTargetName == fileName) {
+        val wasInFlightTarget = currentTargetName == fileName
+        if (wasInFlightTarget) {
             currentCall?.cancel()
             currentCall = null
             currentTargetName = null
             _state.value = DownloadState.Cancelled
         }
         val removed = File(modelDir, fileName).takeIf { it.exists() }?.delete() ?: false
-        if (removed) _state.value = DownloadState.Idle
+        // Never clobber another download's state (SW-j10): only go Idle when
+        // nothing is in flight, and never overwrite the Cancelled just
+        // published for the deleted in-flight target.
+        if (removed && !wasInFlightTarget && currentCall == null) _state.value = DownloadState.Idle
         return removed
     }
 

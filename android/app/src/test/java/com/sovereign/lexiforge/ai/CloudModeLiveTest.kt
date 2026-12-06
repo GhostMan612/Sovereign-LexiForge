@@ -35,7 +35,7 @@ class CloudModeLiveTest {
         val voice = mockk<VoiceOutputEngine>(relaxed = true)
         val fastPath = mockk<FastPathRouter>()
 
-        every { fastPath.tryHandle(any()) } returns null
+        coEvery { fastPath.tryHandle(any()) } returns null
         every { lexicon.lookupDossier("melancholy") } returns WordDossier(
             id = 9L, lemma = "melancholy", pos = "noun", ipa = "/ˈmɛlənkəli/",
             syllableText = "mel·an·chol·y", syllableCount = 4, stressPattern = "1020",

@@ -5,6 +5,8 @@ import android.content.Context
 import com.sovereign.lexiforge.data.lexicon.LexiconCursor
 import com.sovereign.lexiforge.data.lexicon.LexiconDatabase
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
+import com.sovereign.lexiforge.data.lexicon.WordDossier
+import com.sovereign.lexiforge.data.lexicon.WordSense
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
 import io.mockk.every
 import io.mockk.mockk
@@ -327,5 +329,57 @@ class DossierViewModelTest {
         vm.dismissQuarantineNotice()
         assertNull(vm.uiState.value.quarantineNotice)
         verify(exactly = 1) { repo.clearQuarantineNotice() }
+    }
+
+    // SW-j2: a reverse-search DB failure is a read error, not "not found".
+    @Test fun `reverse-search failure is a lexicon read error, not word not found`() = runTest(testDispatcher) {
+        val repo = mockk<LexiconRepository>()
+        every { repo.wordOfTheDay(any()) } returns null
+        every { repo.lookupDossier(any()) } returns null
+        every { repo.reverseSearch(any(), any()) } throws RuntimeException("database disk image is malformed")
+        every { repo.starterSeedWordCount() } returns null
+        every { repo.peekQuarantineNotice() } returns null
+        val app = mockk<Application>(relaxed = true)
+        val vm = DossierViewModel(app, repo, testDispatcher, epochDayProvider = { 20_001L })
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.error)
+
+        vm.selectWord("zzzzqqq florp")
+        advanceUntilIdle()
+        val error = vm.uiState.value.error.orEmpty()
+        assertTrue(error.contains("Lexicon couldn't be read"))
+        assertTrue(error.contains("database disk image is malformed"))
+        assertFalse(error.contains("was not found"))
+        assertNull(vm.uiState.value.dossier)
+        assertTrue(vm.uiState.value.reverseMatches.isEmpty())
+    }
+
+    // SW-j3: rhymes/ontology failures surface as a non-fatal note while the
+    // dossier itself still loads.
+    @Test fun `rhymes and ontology failures surface as a non-fatal note while the dossier still loads`() = runTest(testDispatcher) {
+        val repo = mockk<LexiconRepository>()
+        val dossier = WordDossier(
+            id = 1, lemma = "cordial", pos = "adj", ipa = null, syllableText = "cor·dial",
+            syllableCount = 2, stressPattern = "10", firstEra = null, etymologySummary = null,
+            senses = listOf(WordSense(0, "Warm and friendly.", emptyList(), null)),
+            morphemes = emptyList(), doublets = emptyList(),
+        )
+        every { repo.wordOfTheDay(any()) } returns "cordial"
+        every { repo.lookupDossier(any()) } returns dossier
+        every { repo.findRhymes(any(), any(), any()) } throws RuntimeException("no such table: phonetics")
+        every { repo.getOntology(any(), any()) } throws RuntimeException("no such table: ontology_edges")
+        every { repo.starterSeedWordCount() } returns null
+        every { repo.peekQuarantineNotice() } returns null
+        val app = mockk<Application>(relaxed = true)
+        val vm = DossierViewModel(app, repo, testDispatcher, epochDayProvider = { 20_001L })
+        advanceUntilIdle()
+        assertEquals("cordial", vm.uiState.value.dossier?.lemma)
+        assertNull(vm.uiState.value.error)
+        assertTrue(vm.uiState.value.rhymes.isEmpty())
+        assertTrue(vm.uiState.value.ontology.isEmpty())
+        val note = vm.uiState.value.companionNote.orEmpty()
+        assertTrue(note.contains("Rhymes"))
+        assertTrue(note.contains("related words"))
+        assertTrue(note.contains("couldn't be loaded"))
     }
 }
