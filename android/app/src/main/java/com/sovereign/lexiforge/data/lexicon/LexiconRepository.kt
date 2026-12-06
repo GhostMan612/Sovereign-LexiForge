@@ -74,9 +74,25 @@ class LexiconRepository internal constructor(
             wordCount != null && wordCount in 1..STARTER_SEED_MAX_WORDS
 
         /**
-         * Exact column sets for the core tables (from `etl/schema.sql`), checked via
+         * Required column sets for the core tables (from `etl/schema.sql`), checked via
          * `PRAGMA table_info` so a same-version asset that renames/drops a queried
          * column fails validation instead of passing splash and dying at query time.
+         *
+         * Subset check (SW-P3 / SW-K3, SW-j11): validation requires only
+         * `expectedColumns ⊆ actualColumns` — an *extra* column is tolerated by
+         * design, so a future ETL column addition no longer bricks installs until
+         * an app update ships. The renamed/dropped-column catch is unchanged: a
+         * missing expected column still fails validation. Tradeoff, stated plainly:
+         * tolerating extras weakens the fingerprint only in that an unexpected extra
+         * column is no longer itself a rejection signal; the gate that keeps the
+         * fingerprint in sync with the schema is `etl/test_schema_fingerprint.py`,
+         * not this runtime check.
+         *
+         * Schema-change checklist (SW-P3): any column added, renamed, or dropped
+         * in `etl/schema.sql` must move this map in the SAME PR — in particular
+         * OE-P7's folded-lemma blocking-key column on `words` (deferred, Glenn's
+         * call OE-D1) and any KG-P13 schema-v3 evolution. The pytest gate fails
+         * CI if this map and `etl/schema.sql` drift apart.
          */
         val REQUIRED_COLUMNS: Map<String, Set<String>> = mapOf(
             "words" to setOf(
@@ -160,6 +176,9 @@ class LexiconRepository internal constructor(
             }
             // Column fingerprint: table presence alone would let a renamed/dropped
             // queried column pass and then fail silently at query time.
+            // SW-P3 (SW-K3/SW-j11): subset check — extra columns are tolerated by
+            // design so a future ETL column addition cannot brick installs; only
+            // missing expected columns fail validation.
             for ((table, expectedColumns) in REQUIRED_COLUMNS) {
                 val actualColumns = mutableSetOf<String>()
                 database.rawQuery("PRAGMA table_info('$table')", null).use { cursor ->
@@ -167,11 +186,10 @@ class LexiconRepository internal constructor(
                         cursor.getString(1)?.let { actualColumns += it }
                     }
                 }
-                check(actualColumns == expectedColumns) {
-                    val missingColumns = (expectedColumns - actualColumns).sorted()
-                    val extraColumns = (actualColumns - expectedColumns).sorted()
-                    "$source lexicon table $table columns mismatch: " +
-                        "missing=$missingColumns extra=$extraColumns"
+                val missingColumns = (expectedColumns - actualColumns).sorted()
+                check(missingColumns.isEmpty()) {
+                    "$source lexicon table $table is missing required columns: " +
+                        missingColumns.joinToString(", ")
                 }
             }
             val schemaVersion = database.rawQuery(

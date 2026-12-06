@@ -599,7 +599,7 @@ class LexiconDownloadManagerTest {
             val error = assertThrows(IllegalStateException::class.java) {
                 repo.validateDatabaseFile(file)
             }
-            assertTrue(error.message.orEmpty().contains("columns mismatch"))
+            assertTrue(error.message.orEmpty().contains("missing required columns"))
             assertTrue(error.message.orEmpty().contains("freq_rank"))
         } finally {
             repo.invalidate()
