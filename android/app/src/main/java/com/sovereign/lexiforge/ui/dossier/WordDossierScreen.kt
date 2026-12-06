@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.item
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -484,7 +483,7 @@ private fun WordChips(words: List<String>, color: Color, onClick: (String) -> Un
         // SW-l13: the cap is visible now — a trailing chip names the hidden remainder.
         val overflow = wordChipOverflowCount(words.size)
         if (overflow > 0) {
-            item {
+            items(1) {
                 Surface(
                     color = SlateSurface,
                     shape = RoundedCornerShape(10.dp),
