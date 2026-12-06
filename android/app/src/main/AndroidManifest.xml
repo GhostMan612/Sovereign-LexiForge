@@ -15,6 +15,10 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.SovereignLexiForge">
+        <!-- PF-1 (PF-M2): lets Perfetto / Android Studio profilers attach to
+             a release APK. Debug builds are profileable by default; without
+             this the shipped build is a black box to the profiler. -->
+        <profileable android:shell="true" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
