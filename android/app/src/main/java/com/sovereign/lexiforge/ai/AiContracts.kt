@@ -33,6 +33,15 @@ interface LlmProvider {
     val providerName: String
     suspend fun complete(prompt: String, toolContextJson: String, tools: List<ToolSpec>): LlmResponse
     fun close() = Unit
+
+    /**
+     * SW-K2: ask an in-flight generation to stop WITHOUT destroying the
+     * engine. Default no-op: providers without a native decode loop (cloud,
+     * offline stub) already abort via coroutine cancellation, so there is
+     * nothing extra to stop. The on-board GGUF provider overrides this to
+     * set the native cancel flag for its running generation.
+     */
+    fun cancelGeneration() = Unit
 }
 
 /**

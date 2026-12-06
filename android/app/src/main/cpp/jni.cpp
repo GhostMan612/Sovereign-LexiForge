@@ -3,6 +3,7 @@
 #include <sys/stat.h>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <mutex>
@@ -35,9 +36,27 @@ struct Engine {
 std::mutex g_mutex;
 Engine g_engine;
 bool g_backend = false;
-// Set by nativeClose before it takes g_mutex, so a generation holding the
-// mutex notices promptly instead of running to its deadline.
-std::atomic<bool> g_cancel_requested{false};
+// SW-K1/SW-K2/SW-j1: native cancel is keyed, not a bare process-global bool.
+// A generation key identifies one (provider instance, generation sequence)
+// pair; the Kotlin provider allocates it and passes it to every native call.
+// A cancel request names a key, and a generation only honours a request
+// naming its own key — so a retired provider's close, or a turn-cancel
+// issued while idle, can never cancel a fresh generation on a swapped-in
+// provider. 0 means "no generation / no cancel requested" and never names
+// a real generation (keys are built nonzero). Because keys are never reused,
+// a stale value is inert: nothing here clears the flag at generation start
+// (the old store(false) erased a pending close's signal), and the only
+// clear is a conditional one at generation end, below.
+std::atomic<uint64_t> g_cancel_key{0};
+
+bool cancel_requested_for(uint64_t key) {
+    return key != 0 && g_cancel_key.load(std::memory_order_acquire) == key;
+}
+
+void request_cancel_for(uint64_t key) {
+    if (key == 0) return;
+    g_cancel_key.store(key, std::memory_order_release);
+}
 
 void stat_file(const std::string & path, long long & size, long long & mtime) {
     struct stat st {};
@@ -68,7 +87,7 @@ void release_engine() {
     g_engine = Engine{};
 }
 
-bool ensure_engine(const std::string & path, int n_ctx, int n_threads) {
+bool ensure_engine(const std::string & path, int n_ctx, int n_threads, uint64_t generation_key) {
     if (!g_backend) {
         llama_backend_init();
         g_backend = true;
@@ -81,11 +100,24 @@ bool ensure_engine(const std::string & path, int n_ctx, int n_threads) {
         llama_set_n_threads(g_engine.ctx, n_threads, n_threads);
         return true;
     }
+    // SW-j1: a cancel already pending for this generation aborts before the
+    // load starts instead of paying for a model that is about to be dropped.
+    if (cancel_requested_for(generation_key)) return false;
     release_engine();
 
     const auto start = Clock::now();
     llama_model_params mparams = llama_model_default_params();
     mparams.n_gpu_layers = 0; // pure on-device CPU inference
+    // SW-j1: poll the cancel flag inside the model load. llama.cpp calls
+    // this as tensors load and aborts the load when it returns false, so a
+    // close issued during a multi-second load of a 2 GB model no longer
+    // waits behind g_mutex for the whole load. The key is ensure_engine's
+    // own parameter; the load is synchronous, so the pointer stays valid.
+    mparams.progress_callback = [](float /* progress */, void * user_data) {
+        const auto key = *static_cast<const uint64_t *>(user_data);
+        return !cancel_requested_for(key);
+    };
+    mparams.progress_callback_user_data = &generation_key;
     llama_model * model = llama_model_load_from_file(path.c_str(), mparams);
     if (!model) return false;
 
@@ -176,7 +208,9 @@ Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeTokenCount(
     if (env->ExceptionCheck()) return -1;
     const std::string suffix = string_from(env, jTurnSuffix);
     if (env->ExceptionCheck()) return -1;
-    if (nCtx <= 0 || nThreads <= 0 || !ensure_engine(path, nCtx, nThreads)) return -1;
+    // Token counting is not a generation: key 0 never matches a cancel
+    // request, so a pending turn-cancel cannot abort the count.
+    if (nCtx <= 0 || nThreads <= 0 || !ensure_engine(path, nCtx, nThreads, 0)) return -1;
     std::vector<llama_token> tokens;
     int prefix_len = g_engine.cached_prefix_len;
     if (prefix_len <= 0 || prefix != g_engine.cached_prefix_str) {
@@ -196,10 +230,15 @@ Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeGenerateWithPrefix(
     jstring jTurnSuffix,
     jint nCtx,
     jint nThreads,
-    jint maxTokens) {
+    jint maxTokens,
+    jlong jGenerationKey) {
 
     std::lock_guard<std::mutex> lock(g_mutex);
-    g_cancel_requested.store(false);
+    // SW-K1/SW-j1: no flag clear at generation start. The old
+    // g_cancel_requested.store(false) here erased a pending close's signal
+    // when the generation acquired the mutex first. Cancellation is keyed
+    // now: this generation only honours a request naming its own key.
+    const uint64_t generation_key = static_cast<uint64_t>(jGenerationKey);
     const std::string path = string_from(env, jModelPath);
     if (env->ExceptionCheck()) return nullptr;
     const std::string system_prefix = string_from(env, jSystemPrefix);
@@ -210,7 +249,16 @@ Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeGenerateWithPrefix(
     if (nCtx <= 0 || nThreads <= 0 || maxTokens <= 0 || maxTokens >= nCtx) {
         return jstring_from(env, "GGUF_INVALID_CONFIG");
     }
-    if (!ensure_engine(path, nCtx, nThreads)) {
+    if (!ensure_engine(path, nCtx, nThreads, generation_key)) {
+        // SW-j1: a load aborted by the progress callback (or refused before
+        // it started) is a cancellation of this generation, not a broken
+        // model — report it as such so the caller does not surface a
+        // misleading "model could not be loaded" error for a turn the user
+        // cancelled.
+        if (cancel_requested_for(generation_key)) {
+            LOGW("model load cancelled");
+            return jstring_from(env, "GGUF_CANCELLED");
+        }
         LOGW("model load failed: %s", path.c_str());
         return jstring_from(env, "GGUF_LOAD_FAILED");
     }
@@ -295,7 +343,7 @@ Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeGenerateWithPrefix(
     bool deadline_hit = false;
     bool decode_failed = false;
     for (int i = 0; i < maxTokens; ++i) {
-        if (g_cancel_requested.load()) {
+        if (cancel_requested_for(generation_key)) {
             LOGW("generation cancelled after %d tokens", generated);
             cancelled = true;
             break;
@@ -332,6 +380,13 @@ Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeGenerateWithPrefix(
         }
     }
 
+    // SW-j1: clear at the END of the generation, and only if the pending
+    // request still names this generation. A request naming another
+    // generation's key must survive: the keyed comparison makes it inert
+    // for this generation, but its owner may still be waiting on it.
+    uint64_t expected = generation_key;
+    g_cancel_key.compare_exchange_strong(expected, 0, std::memory_order_acq_rel);
+
     // Partial output must never masquerade as a complete answer.
     if (cancelled) return jstring_from(env, "GGUF_CANCELLED");
     if (deadline_hit) return jstring_from(env, "GGUF_DEADLINE");
@@ -343,12 +398,30 @@ Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeGenerateWithPrefix(
     return jstring_from(env, output);
 }
 
+// SW-K2: the book's dedicated abort entry (Local AI Pack 5 §5.1). Requests
+// cancellation of the named generation WITHOUT destroying the engine: a
+// turn-cancel stops decode but keeps the loaded model warm, so the next
+// turn does not pay a full reload. Called from LocalGgufLlmProvider via
+// AiVoiceViewModel.stopAll() and turn supersede. Never takes g_mutex, so a
+// cancel issued while a generation holds it lands immediately.
 extern "C" JNIEXPORT void JNICALL
-Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeClose(JNIEnv * /* env */, jclass /* clazz */) {
-    // Signal first: a generation holding g_mutex polls this flag per token and
-    // breaks out, releasing the mutex so the close below can proceed.
-    g_cancel_requested.store(true);
+Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeCancelGeneration(
+    JNIEnv * /* env */, jclass /* clazz */, jlong jGenerationKey) {
+    request_cancel_for(static_cast<uint64_t>(jGenerationKey));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_sovereign_lexiforge_ai_LocalGgufLlmProvider_nativeClose(
+    JNIEnv * /* env */, jclass /* clazz */, jlong jGenerationKey) {
+    // Signal first: a generation holding g_mutex polls this key per token and
+    // breaks out, releasing the mutex so the close below can proceed. The
+    // request names the closing provider's own in-flight generation (or
+    // nothing, when idle), so it can never cancel a fresh generation on a
+    // swapped-in provider (SW-K1).
+    request_cancel_for(static_cast<uint64_t>(jGenerationKey));
     std::lock_guard<std::mutex> lock(g_mutex);
     release_engine();
-    g_cancel_requested.store(false);
+    // No unconditional clear (SW-j1): erasing the flag here could drop a
+    // cancel issued for a generation that starts after this mutex is
+    // released. Keys are unique per generation, so a stale value is inert.
 }

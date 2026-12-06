@@ -3,7 +3,10 @@ package com.sovereign.lexiforge.ai
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
+import io.mockk.runs
+import io.mockk.verify
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -62,6 +65,12 @@ class AiOrchestratorTest {
         assertTrue(result.requiresModelSetup)
         assertTrue(result.content.contains("Settings"))
         assertTrue(result.content.contains("recommended GGUF"))
+    }
+
+    @Test fun `SW-K2 cancelGeneration forwards to the active provider`() {
+        every { llm.cancelGeneration() } just runs
+        orchestrator.cancelGeneration()
+        verify(exactly = 1) { llm.cancelGeneration() }
     }
     private val router = mockk<FastPathRouter>()
     private val tools = mockk<LexiconToolRegistry>()

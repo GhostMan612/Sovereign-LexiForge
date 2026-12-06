@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Real on-device llama.cpp inference. Detects GGUF models under filesDir/models/
@@ -39,15 +40,57 @@ class LocalGgufLlmProvider(
 
     /**
      * M4: one generation at a time per provider instance. The JNI side already
-     * holds `g_mutex` for the whole generate call (jni.cpp:177), so concurrent
+     * holds `g_mutex` for the whole generate call (jni.cpp), so concurrent
      * turns stall rather than crash — but without this lock a cancelled turn
      * keeps the native engine busy while a new turn queues behind it with no
      * way to bail out. `Mutex.withLock` is cancellable, so a turn cancelled
      * while queued throws instead of waiting out the in-flight generation.
-     * There is a single provider instance per app (LexiForgeApp), so an
-     * instance lock serialises all turns.
+     * SW-K1: this lock is per provider instance, and across an engine swap
+     * two instances exist at once (retired, closing on IO; new, generating)
+     * — the lock alone cannot stop a retired close from cancelling the new
+     * provider's turn. That is the generation key's job ([beginGeneration]):
+     * the native cancel flag is keyed per generation, not shared.
      */
     private val generationMutex = Mutex()
+
+    /**
+     * SW-K1: this provider's identity in the native generation-key space.
+     * Instance ids are allocated once per provider, never reused.
+     */
+    private val instanceId: Long = nextInstanceId.incrementAndGet()
+    private val generationSequence = AtomicLong(0)
+
+    /**
+     * SW-K1: key of the generation currently running on this provider, or
+     * [NO_GENERATION_KEY] when idle. Written at generation start (inside the
+     * generation lock) and cleared when the generation ends, so
+     * [cancelGeneration] and [close] can name exactly the generation they
+     * mean — never a fresh generation on a swapped-in provider.
+     */
+    @Volatile
+    private var currentGenerationKey: Long = NO_GENERATION_KEY
+
+    /**
+     * SW-K1: allocate this generation's key and record it as in-flight.
+     * Called inside [withGenerationLock] at the start of [complete].
+     */
+    internal fun beginGeneration(): Long {
+        val key = generationKey(instanceId, generationSequence.incrementAndGet())
+        currentGenerationKey = key
+        return key
+    }
+
+    /**
+     * SW-K1: clear the in-flight key, but only if it is still this
+     * generation's. A stale end (e.g. a superseded generation finishing
+     * after its replacement started) must not clear the live key.
+     */
+    internal fun endGeneration(key: Long) {
+        if (currentGenerationKey == key) currentGenerationKey = NO_GENERATION_KEY
+    }
+
+    /** Test seam: the key a cancel would name right now, or [NO_GENERATION_KEY]. */
+    internal fun inFlightGenerationKey(): Long = currentGenerationKey
 
     /**
      * M4: runs [block] with generation serialised. Internal so JVM unit tests
@@ -84,6 +127,10 @@ class LocalGgufLlmProvider(
         withGenerationLock {
             _isLoading.value = true
             onBusyChange(true)
+            // SW-K1: key this generation before any native call, so a
+            // turn-cancel or a retired-provider close can name exactly this
+            // generation — never a later one.
+            val generationKey = beginGeneration()
             try {
                 val modelPath = File(modelDir, selected).absolutePath
                 val prepared = buildBudgetedPrompt(
@@ -96,9 +143,11 @@ class LocalGgufLlmProvider(
                 onDebugLog?.invoke("prompt_budget input_tokens=${prepared.inputTokens} reserved_output=$DEFAULT_MAX_TOKENS n_ctx=$nCtx shortened=${prepared.shortened}")
                 // M4: bail before the blocking native call if the turn was
                 // cancelled during prompt budgeting. In-flight native generation
-                // polls the JNI cancel flag (set by nativeClose) per token and
-                // returns GGUF_CANCELLED; the check after the call additionally
-                // stops a stale result being parsed and spoken.
+                // polls the JNI cancel flag for this generation's key (set by
+                // cancelGeneration on turn-cancel, or by nativeClose for the
+                // closing provider's own generation) per token and returns
+                // GGUF_CANCELLED; the check after the call additionally stops
+                // a stale result being parsed and spoken.
                 ensureActive()
                 val raw = nativeGenerateWithPrefix(
                     modelPath,
@@ -107,6 +156,7 @@ class LocalGgufLlmProvider(
                     nCtx,
                     nThreads,
                     DEFAULT_MAX_TOKENS,
+                    generationKey,
                 )
                 ensureActive()
                 onDebugLog?.invoke("model=$selected raw=${raw.take(500)}")
@@ -114,20 +164,54 @@ class LocalGgufLlmProvider(
                 onDebugLog?.invoke("model=$selected parsed calls=${parsed.toolCalls.map { it.name }} content=${parsed.content.take(200)}")
                 parsed
             } finally {
+                endGeneration(generationKey)
                 _isLoading.value = false
                 onBusyChange(false)
             }
         }
     }
 
+    /**
+     * SW-K2: ask the native engine to stop the generation running now,
+     * without destroying it — the loaded model stays warm, so the next turn
+     * does not pay a cold reload. A no-op when no generation is in flight on
+     * this provider (there is nothing to stop) and on the JVM (native lib
+     * absent). Idempotent: naming the same key twice is the same request.
+     */
+    override fun cancelGeneration() {
+        val key = currentGenerationKey
+        if (key != NO_GENERATION_KEY) requestNativeCancel(key)
+    }
+
+    internal fun requestNativeCancel(key: Long) {
+        if (nativeAvailable) runCatching { nativeCancelGeneration(key) }
+    }
+
     override fun close() {
-        if (nativeAvailable) runCatching { nativeClose() }
+        // SW-K1: name this provider's own in-flight generation (or none,
+        // when idle). The native close must never cancel a fresh generation
+        // on a swapped-in provider; the key is what guarantees it.
+        val key = currentGenerationKey
+        if (nativeAvailable) runCatching { nativeClose(key) }
     }
 
     companion object {
         const val DEFAULT_N_CTX = 2048
         const val DEFAULT_N_THREADS = 4
         const val DEFAULT_MAX_TOKENS = 192
+
+        /** No generation in flight on this provider; never a real key. */
+        const val NO_GENERATION_KEY = 0L
+
+        private val nextInstanceId = AtomicLong(0)
+
+        /**
+         * SW-K1: one key per (provider instance, generation sequence). Keys
+         * are nonzero and never reused, so a native cancel naming a key can
+         * only ever match the generation it was issued for.
+         */
+        internal fun generationKey(instanceId: Long, sequence: Long): Long =
+            (instanceId shl 32) or (sequence and 0xFFFFFFFFL)
 
         /**
          * Pick the model file to load. The user's selected model wins when it is
@@ -321,9 +405,23 @@ class LocalGgufLlmProvider(
             nCtx: Int,
             nThreads: Int,
             maxTokens: Int,
+            generationKey: Long,
         ): String
 
+        /**
+         * SW-K1: closes the engine, first requesting cancellation of this
+         * provider's own in-flight generation (or nothing, when idle).
+         * The key is what keeps a retired close from cancelling a fresh
+         * generation on a swapped-in provider.
+         */
         @JvmStatic
-        private external fun nativeClose()
+        private external fun nativeClose(generationKey: Long)
+
+        /**
+         * SW-K2: the book's dedicated abort entry — sets the native cancel
+         * flag for the named generation WITHOUT destroying the engine.
+         */
+        @JvmStatic
+        private external fun nativeCancelGeneration(generationKey: Long)
     }
 }
