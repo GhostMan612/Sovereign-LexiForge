@@ -58,6 +58,13 @@ class AndroidVoiceInputEngine internal constructor(
                 error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
                 error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
 
+        /**
+         * Q2 (G1-2, m42): normalises `onRmsChanged` dB to 0f..1f. The
+         * recognizer reports roughly 0 dB (silence) to ~10 dB (loud); the
+         * scale is clamped, never extrapolated. Pure function, unit-tested.
+         */
+        fun normalizeRmsLevel(rmsdB: Float): Float = (rmsdB / 10f).coerceIn(0f, 1f)
+
         /** Maps SpeechRecognizer error integers to clear user-facing copy. */
         fun mapSpeechError(error: Int): String = when (error) {
             SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
@@ -100,6 +107,9 @@ class AndroidVoiceInputEngine internal constructor(
     private val _isReconnecting = MutableStateFlow(false)
     override val isReconnecting: StateFlow<Boolean> = _isReconnecting
 
+    private val _audioLevel = MutableStateFlow(0f)
+    override val audioLevel: StateFlow<Float> = _audioLevel
+
     private var recognizer: SpeechRecognizer? = null
     private var sessionToken: Int = 0
 
@@ -107,6 +117,7 @@ class AndroidVoiceInputEngine internal constructor(
         stopListening()
         _partialTranscript.value = ""
         _isReconnecting.value = false
+        _audioLevel.value = 0f
         if (!isRecognitionAvailable()) {
             _isListening.value = false
             onError("Speech recognition is not available on this device.")
@@ -136,12 +147,21 @@ class AndroidVoiceInputEngine internal constructor(
             }
 
             override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
+            // Q2 (G1-2, m42): the recognizer delivers mic RMS and the app
+            // used to discard it (empty no-op). It now feeds audioLevel,
+            // normalised 0f..1f, which the Voice Orb glow reads. Stale
+            // sessions (token mismatch) are ignored like every other
+            // callback here.
+            override fun onRmsChanged(rmsdB: Float) {
+                if (token != sessionToken) return
+                _audioLevel.value = normalizeRmsLevel(rmsdB)
+            }
             override fun onBufferReceived(buffer: ByteArray?) {}
 
             override fun onEndOfSpeech() {
                 if (token != sessionToken) return
                 _isListening.value = false
+                _audioLevel.value = 0f
             }
 
             override fun onError(error: Int) {
@@ -162,6 +182,7 @@ class AndroidVoiceInputEngine internal constructor(
                 }
                 _isListening.value = false
                 _isReconnecting.value = false
+                _audioLevel.value = 0f
                 tearDownRecognizer()
                 onError(mapSpeechError(error))
             }
@@ -170,6 +191,7 @@ class AndroidVoiceInputEngine internal constructor(
                 if (token != sessionToken) return
                 _isListening.value = false
                 _isReconnecting.value = false
+                _audioLevel.value = 0f
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
                 _partialTranscript.value = text
                 tearDownRecognizer()
@@ -210,6 +232,7 @@ class AndroidVoiceInputEngine internal constructor(
     override fun stopListening() {
         _isListening.value = false
         _isReconnecting.value = false
+        _audioLevel.value = 0f
         val current = recognizer
         sessionToken++
         recognizer = null

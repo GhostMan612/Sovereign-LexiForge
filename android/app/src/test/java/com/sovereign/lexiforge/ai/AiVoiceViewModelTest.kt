@@ -53,6 +53,10 @@ class AiVoiceViewModelTest {
         every { voiceInput.isListening } returns MutableStateFlow(false)
         every { voiceInput.partialTranscript } returns MutableStateFlow("")
         every { voiceInput.isReconnecting } returns MutableStateFlow(false)
+        // GX-P1/Q2: the ViewModel collects audioLevel in init; the relaxed
+        // mock must provide a real flow or every test dies in the
+        // collector (KotlinNothingValueException on the unstubbed flow).
+        every { voiceInput.audioLevel } returns MutableStateFlow(0f)
         every { voiceOutput.isSpeaking } returns MutableStateFlow(false)
         val soundscape = mockk<SoundscapeManager>(relaxed = true)
         val app = mockk<LexiForgeApp>(relaxed = true)

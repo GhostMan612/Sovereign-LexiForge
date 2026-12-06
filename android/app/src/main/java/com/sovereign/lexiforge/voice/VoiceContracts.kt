@@ -13,6 +13,14 @@ interface VoiceInputEngine {
     val partialTranscript: StateFlow<String>
     /** True while the engine is automatically retrying after a recoverable error. */
     val isReconnecting: StateFlow<Boolean>
+    /**
+     * Q2 (G1-2, m42): live mic level, normalised 0f (silence) .. 1f (loud),
+     * from `RecognitionListener.onRmsChanged`. 0f when not listening. This is
+     * the signal the Voice Orb glow (and any future Filament/Lottie orb)
+     * reads — without it both would replay the idle timer at higher cost.
+     */
+    val audioLevel: StateFlow<Float>
+        get() = MutableStateFlow(0f)
     fun startListening(onFinalResult: (String) -> Unit, onError: (String) -> Unit)
     fun stopListening()
     fun release() = Unit

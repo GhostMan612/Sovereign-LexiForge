@@ -55,6 +55,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -87,6 +88,7 @@ import com.sovereign.lexiforge.ui.theme.SlantViolet
 import com.sovereign.lexiforge.voice.SoundscapeManager
 import com.sovereign.lexiforge.ui.components.ExpandableSectionCard
 import com.sovereign.lexiforge.util.PerfTrace
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 @Composable
@@ -94,6 +96,8 @@ fun MindMapStudioScreen(
     vm: StudioViewModel,
     soundscape: SoundscapeManager,
     onSpeakText: (String) -> Unit,
+    // GX-P1: transform gestures tag JankStats frames "Gesture=active".
+    onGestureActive: () -> Unit = {},
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
     val haptic = LocalHapticFeedback.current
@@ -107,6 +111,14 @@ fun MindMapStudioScreen(
     fun screenPosition(node: MapNodeEntity): Offset {
         val live = if (draggingId == node.id) dragOrigin + dragDelta / scale else Offset(node.x, node.y)
         return live * scale + pan
+    }
+
+    // Q1 (GX-P4): world-space position — the same live-drag math as
+    // screenPosition, without the pan/zoom transform. Edge paths are built
+    // in these coordinates and the transform is applied once, in Draw, by
+    // withTransform (see the drawWithCache block below).
+    fun worldPosition(node: MapNodeEntity): Offset {
+        return if (draggingId == node.id) dragOrigin + dragDelta / scale else Offset(node.x, node.y)
     }
 
     fun edgeColor(type: String): Color = when (type.lowercase(Locale.ROOT)) {
@@ -154,6 +166,7 @@ fun MindMapStudioScreen(
                             // the gesture path (G1-1's drawWithCache
                             // invalidation is measured here, fixed in Q1).
                             PerfTrace.section("LexiForge.mindmap.gesture") {
+                                onGestureActive()
                                 if (draggingId == null) {
                                     val nextScale = (scale * zoom).coerceIn(0.25f, 2f)
                                     pan = centroid - (centroid - pan) * (nextScale / scale) + drag
@@ -163,11 +176,23 @@ fun MindMapStudioScreen(
                         }
                     },
             ) {
-                // Edges are geometry, not per-frame allocation: paths and the
-                // stroke are built once in drawWithCache and rebuilt only when
-                // an input they read (nodes, edges, scale, pan, live drag)
-                // changes. The dot grid is drawn from the same cache.
+                // Q1 (GX-P4, amending audit #4 Q1): edge paths live in world
+                // coordinates and the pan/zoom transform is applied once, in
+                // Draw, by withTransform — so the cache is keyed on
+                // nodes/edges/draggingId only and never rebuilds from scale,
+                // pan, or the live drag delta during a gesture. Placement
+                // decision (Pack 5 §5.1): Q1's withTransform, NOT the lambda
+                // graphicsLayer alternative — stacking both would
+                // double-apply the transform, and withTransform keeps the
+                // draw-space and layout-space (node-card screenPosition)
+                // math in the same coordinates. The dot grid is drawn in
+                // world space too (32px world step); its screen positions
+                // are identical to before (pan.x % dotStep alignment).
+                // The live-dragged node's edges are the only per-frame
+                // paths: they are rebuilt into one hoisted reusable Path
+                // via rewind() inside onDrawWithContent, never allocated.
                 val edgeStroke = remember { Stroke(3f) }
+                val liveDragPath = remember { Path() }
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -176,34 +201,71 @@ fun MindMapStudioScreen(
                         }
                         .drawWithCache {
                             val byId = state.nodes.associateBy { it.id }
+                            val dragging = draggingId
+                            // Edges not touching the dragged node: built once
+                            // in world coordinates. worldPosition reads
+                            // dragOrigin/dragDelta only for the dragged node,
+                            // which is excluded here, so the cache reads
+                            // nodes/edges/draggingId and nothing gesture-live.
                             val edgePaths = state.edges.mapNotNull { edge ->
-                                val from = byId[edge.srcNodeId]?.let { screenPosition(it) } ?: return@mapNotNull null
-                                val to = byId[edge.dstNodeId]?.let { screenPosition(it) } ?: return@mapNotNull null
-                                val control = Offset((from.x + to.x) / 2f, (from.y + to.y) / 2f - 60f * scale)
+                                if (dragging != null && (edge.srcNodeId == dragging || edge.dstNodeId == dragging)) {
+                                    return@mapNotNull null
+                                }
+                                val from = byId[edge.srcNodeId]?.let { worldPosition(it) } ?: return@mapNotNull null
+                                val to = byId[edge.dstNodeId]?.let { worldPosition(it) } ?: return@mapNotNull null
+                                val control = Offset((from.x + to.x) / 2f, (from.y + to.y) / 2f - 60f)
                                 Path().apply {
                                     moveTo(from.x, from.y)
                                     cubicTo(control.x, control.y, control.x, control.y, to.x, to.y)
                                 } to edgeColor(edge.edgeType)
                             }
-                            val dotStep = 32f * scale
                             val dotColor = HairlineBorder.copy(alpha = 0.35f)
                             onDrawWithContent {
-                                // Subtle dot-grid backdrop.
-                                if (dotStep > 6f) {
-                                    val startX = pan.x % dotStep
-                                    val startY = pan.y % dotStep
-                                    var x = startX
-                                    while (x < size.width) {
-                                        var y = startY
-                                        while (y < size.height) {
-                                            drawCircle(dotColor, 1.4f, Offset(x, y))
-                                            y += dotStep
+                                withTransform({
+                                    translate(pan.x, pan.y)
+                                    scale(scale, scale)
+                                }) {
+                                    // Dot grid in world coordinates. Visible
+                                    // world span from pan/scale; the 6px
+                                    // screen-step cutoff is unchanged.
+                                    if (32f * scale > 6f) {
+                                        val dotStep = 32f
+                                        val left = -pan.x / scale
+                                        val top = -pan.y / scale
+                                        val right = (size.width - pan.x) / scale
+                                        val bottom = (size.height - pan.y) / scale
+                                        var x = floor(left / dotStep) * dotStep
+                                        while (x < right) {
+                                            var y = floor(top / dotStep) * dotStep
+                                            while (y < bottom) {
+                                                drawCircle(dotColor, 1.4f, Offset(x, y))
+                                                y += dotStep
+                                            }
+                                            x += dotStep
                                         }
-                                        x += dotStep
                                     }
-                                }
-                                edgePaths.forEach { (path, color) ->
-                                    drawPath(path, color, style = edgeStroke)
+                                    edgePaths.forEach { (path, color) ->
+                                        drawPath(path, color, style = edgeStroke)
+                                    }
+                                    // Live-drag edge(s): rebuilt per frame
+                                    // into the hoisted path (rewind, no
+                                    // allocation) and drawn in the same
+                                    // transform. Reads here are per-draw, not
+                                    // cache keys — the cache stays stable
+                                    // while the card is dragged.
+                                    val dragId = draggingId
+                                    if (dragId != null) {
+                                        state.edges.forEach { edge ->
+                                            if (edge.srcNodeId != dragId && edge.dstNodeId != dragId) return@forEach
+                                            val from = byId[edge.srcNodeId]?.let { worldPosition(it) } ?: return@forEach
+                                            val to = byId[edge.dstNodeId]?.let { worldPosition(it) } ?: return@forEach
+                                            val control = Offset((from.x + to.x) / 2f, (from.y + to.y) / 2f - 60f)
+                                            liveDragPath.rewind()
+                                            liveDragPath.moveTo(from.x, from.y)
+                                            liveDragPath.cubicTo(control.x, control.y, control.x, control.y, to.x, to.y)
+                                            drawPath(liveDragPath, edgeColor(edge.edgeType), style = edgeStroke)
+                                        }
+                                    }
                                 }
                             }
                         },
@@ -244,6 +306,7 @@ fun MindMapStudioScreen(
                                         // gesture-path measurement as the
                                         // pan/zoom slice above.
                                         PerfTrace.section("LexiForge.mindmap.nodeDrag") {
+                                            onGestureActive()
                                             change.consume()
                                             dragDelta += amount
                                         }

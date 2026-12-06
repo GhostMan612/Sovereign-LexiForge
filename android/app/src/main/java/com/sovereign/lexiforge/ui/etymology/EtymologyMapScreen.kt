@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,6 +29,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -50,9 +50,14 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,9 +75,14 @@ import com.sovereign.lexiforge.ui.theme.SlateSurface
 import com.sovereign.lexiforge.voice.SoundscapeManager
 import com.sovereign.lexiforge.ui.components.ExpandableSectionCard
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private const val SEED_NODE_ID = -1L
+
+// GX-m6 (Q3): era-ring radii hoisted out of the per-frame Canvas draw —
+// the old code allocated listOf(50f, 100f, 150f, 200f) on every frame.
+private val ERA_RADII = floatArrayOf(50f, 100f, 150f, 200f)
 
 private data class CanvasNode(
     val node: EtymologyNode,
@@ -163,6 +173,8 @@ fun EtymologyMapScreen(
     studioVm: StudioViewModel,
     soundscape: SoundscapeManager,
     onOpenDossier: (String) -> Unit,
+    // GX-P1: transform gestures tag JankStats frames "Gesture=active".
+    onGestureActive: () -> Unit = {},
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
     val haptic = LocalHapticFeedback.current
@@ -198,15 +210,59 @@ fun EtymologyMapScreen(
     val eraRingStroke = remember { Stroke(2f) }
     val selectedRingStroke = remember { Stroke(3f) }
 
+    // Q3 (GX-P5, g1-2): ContentBounds is scale/pan-independent (it lays out
+    // at scale 1, pan zero), so memoize it once per node set instead of
+    // calling layoutNodes from the gesture handler on every event.
+    val bounds = remember(width, height, state.seedWord, ancestors, state.bloomedCousins) {
+        contentBounds(width, height, state.seedWord, ancestors, state.bloomedCousins)
+    }
+
+    // Q3 (GX-P5, G1-3): lemma labels are static, non-interactive text, so
+    // they move into the Canvas via rememberTextMeasurer + drawText (Pack 3
+    // §3.3 — cite this, NOT the 10-pack decoder: its drawText row was
+    // dropped, H-GX-9). Layouts are cached per node id, keyed on the node
+    // set only — never on scale/pan, so pan/zoom costs zero Composition
+    // or Layout passes for labels. The 68 dp cap + ellipsis survive the
+    // move (cached TextLayoutResult per lemma, as Q3 specifies).
+    val textMeasurer = rememberTextMeasurer()
+    val labelWidthPx = with(density) { 68.dp.toPx() }
+    val labelDyAncestorPx = with(density) { 18.dp.toPx() }
+    val labelDyCousinPx = with(density) { 12.dp.toPx() }
+    val labelLayouts = remember(state.seedWord, ancestors, state.bloomedCousins) {
+        val layouts = mutableMapOf<Long, TextLayoutResult>()
+        fun measure(node: EtymologyNode, isAncestor: Boolean) {
+            layouts[node.id] = textMeasurer.measure(
+                text = AnnotatedString(node.lemma),
+                style = TextStyle(
+                    color = if (isAncestor) InkPrimary else OntologyEmerald,
+                    fontSize = 10.sp,
+                ),
+                constraints = Constraints(maxWidth = labelWidthPx.roundToInt()),
+                overflow = TextOverflow.Ellipsis,
+                softWrap = false,
+                maxLines = 1,
+            )
+        }
+        measure(
+            EtymologyNode(SEED_NODE_ID, 0, "seed", "en", "Modern English", state.seedWord, null, null),
+            isAncestor = true,
+        )
+        ancestors.forEach { measure(it, isAncestor = true) }
+        state.bloomedCousins.values.flatten().forEach { measure(it, isAncestor = false) }
+        layouts
+    }
+
+    // Q3 (GX-P5, g1-1): O(1) parent lookup — the old draw block did a
+    // points.firstOrNull per node per frame (O(n^2)).
+    val positionsById = remember(points) {
+        points.associate { it.node.id to it.position }
+    }
+
     // M14 auto-fit: whenever a new lineage loads, scale/pan so the whole graph
     // fits the canvas instead of leaving deep chains off-screen at scale 1.
     LaunchedEffect(state.seedWord, ancestors, canvasSize) {
         if (canvasSize.width <= 0 || canvasSize.height <= 0) return@LaunchedEffect
-        val (fitScale, fitPan) = fitToContent(
-            contentBounds(width, height, state.seedWord, ancestors, state.bloomedCousins),
-            width,
-            height,
-        )
+        val (fitScale, fitPan) = fitToContent(bounds, width, height)
         scale = fitScale
         pan = fitPan
     }
@@ -215,11 +271,7 @@ fun EtymologyMapScreen(
     // needed, so a manual zoom that still contains everything is left alone.
     LaunchedEffect(state.bloomedCousins, canvasSize) {
         if (canvasSize.width <= 0 || canvasSize.height <= 0) return@LaunchedEffect
-        val (fitScale, fitPan) = fitToContent(
-            contentBounds(width, height, state.seedWord, ancestors, state.bloomedCousins),
-            width,
-            height,
-        )
+        val (fitScale, fitPan) = fitToContent(bounds, width, height)
         if (fitScale < scale) {
             scale = fitScale
             pan = fitPan
@@ -282,18 +334,23 @@ fun EtymologyMapScreen(
                         .onSizeChanged { canvasSize = it }
                         .pointerInput(canvasSize, ancestors, state.bloomedCousins) {
                             detectTransformGestures { _, drag, zoom, _ ->
+                                onGestureActive()
                                 val newScale = (scale * zoom).coerceIn(MIN_SCALE, MAX_SCALE)
                                 pan = clampPan(
                                     pan + drag,
                                     newScale,
-                                    contentBounds(width, height, state.seedWord, ancestors, state.bloomedCousins),
+                                    bounds,
                                     width,
                                     height,
                                 )
                                 scale = newScale
                             }
                         }
-                        .pointerInput(ancestors, state.bloomedCousins, scale, pan) {
+                        // Q3 (GX-P5, g1-3): re-keyed off scale/pan — the tap
+                        // detector used to restart on every pan/zoom frame.
+                        // Hit-testing reads the latest layout via
+                        // latestPoints (already wired for this).
+                        .pointerInput(ancestors, state.bloomedCousins) {
                             detectTapGestures(
                                 onTap = { offset -> hitTest(offset)?.let(::onNodeTap) },
                                 onLongPress = { offset -> hitTest(offset)?.let(::onNodeLongPress) },
@@ -302,12 +359,12 @@ fun EtymologyMapScreen(
                 ) {
                     val center = Offset(size.width / 2f + pan.x, size.height / 2f + pan.y)
 
-                    listOf(50f, 100f, 150f, 200f).forEach { radius ->
+                    ERA_RADII.forEach { radius ->
                         drawCircle(HairlineBorder, radius * scale, center, style = eraRingStroke)
                     }
                     points.forEach { point ->
                         val target = if (point.parentId != null) {
-                            points.firstOrNull { it.node.id == point.parentId }?.position ?: center
+                            positionsById[point.parentId] ?: center
                         } else center
                         drawLine(HairlineBorder, target, point.position, strokeWidth = 2f)
                     }
@@ -328,35 +385,40 @@ fun EtymologyMapScreen(
                         if (state.selectedNode?.id == point.node.id) {
                             drawCircle(LivingGold, (radius + 6f) * scale, point.position, style = selectedRingStroke)
                         }
+                        // Q3 (GX-P5, G1-3): lemma label drawn in the Canvas
+                        // from the cached layout — no per-node composable,
+                        // no Layout pass during pan/zoom. Centred on the
+                        // node (the old 68 dp box centred the same text);
+                        // the 18/12 dp below-node offsets are unchanged.
+                        labelLayouts[point.node.id]?.let { layout ->
+                            drawText(
+                                layout,
+                                topLeft = Offset(
+                                    point.position.x - layout.size.width / 2f,
+                                    point.position.y + if (point.isAncestor) labelDyAncestorPx else labelDyCousinPx,
+                                ),
+                            )
+                        }
                     }
                 }
 
-                // Crisp labels and era crest badges are overlaid in composition space
-                // so they stay sharp regardless of canvas scale.
+                // Era crest badges stay composables (resource-backed images,
+                // not Canvas text — GX-M6 boundary). The loop is keyed
+                // (GX-M6: it was unkeyed, so the whole overlay recomposed
+                // as one block during pan/zoom). Labels moved into the
+                // Canvas above; only crests remain here.
                 points.forEach { point ->
-                    val x = with(density) { point.position.x.toDp() }
-                    val y = with(density) { point.position.y.toDp() }
-                    if (point.isAncestor && point.node.id != SEED_NODE_ID) {
-                        Image(
-                            painter = painterResource(eraCrestRes(point.node.langCode)),
-                            contentDescription = point.node.eraLabel,
-                            modifier = Modifier.offset(x = x - 10.dp, y = y - 28.dp).size(20.dp),
-                        )
+                    key(point.node.id) {
+                        val x = with(density) { point.position.x.toDp() }
+                        val y = with(density) { point.position.y.toDp() }
+                        if (point.isAncestor && point.node.id != SEED_NODE_ID) {
+                            Image(
+                                painter = painterResource(eraCrestRes(point.node.langCode)),
+                                contentDescription = point.node.eraLabel,
+                                modifier = Modifier.offset(x = x - 10.dp, y = y - 28.dp).size(20.dp),
+                            )
+                        }
                     }
-                    // Labels are width-capped and centred on their node with
-                    // ellipsis, so long lemmas cannot run off-canvas or pile
-                    // onto their neighbours. (M14: previously a fixed -34dp
-                    // offset with no maxLines, ellipsis, or width constraint.)
-                    Text(
-                        text = point.node.lemma,
-                        color = if (point.isAncestor) InkPrimary else OntologyEmerald,
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.offset(x = x - 34.dp, y = y + (if (point.isAncestor) 18.dp else 12.dp)).width(68.dp),
-                    )
                 }
 
                 Text(
