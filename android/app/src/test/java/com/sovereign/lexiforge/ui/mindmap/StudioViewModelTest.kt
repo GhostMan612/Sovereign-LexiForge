@@ -164,6 +164,22 @@ class StudioViewModelTest {
         assertEquals(2L, vm.uiState.value.expandedNodeId)
     }
 
+    @Test fun `failed drag rolls the node back to its saved position and surfaces the error`() = runTest(dispatcher) {
+        coEvery { dao.updateNodePosition(any(), any(), any()) } throws RuntimeException("disk full")
+        val vm = vm()
+        advanceUntilIdle()
+        vm.moveNode(1, 999f, 888f)
+        // Optimistic move is visible immediately…
+        assertEquals(999f, vm.uiState.value.nodes.first().x)
+        advanceUntilIdle()
+        // …then rolled back when the DB write fails, so UI and DB agree.
+        assertEquals(360f, vm.uiState.value.nodes.first().x)
+        assertEquals(440f, vm.uiState.value.nodes.first().y)
+        assertEquals(360f, vm.uiState.value.nodes.last().x)
+        assertEquals(440f, vm.uiState.value.nodes.last().y)
+        assertTrue(vm.uiState.value.error?.contains("Could not move node") == true)
+    }
+
     @Test fun `delete clears expanded state immediately and removes edges through dao`() = runTest(dispatcher) {
         val vm = vm()
         advanceUntilIdle()

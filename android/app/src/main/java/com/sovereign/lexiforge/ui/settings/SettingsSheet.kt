@@ -71,6 +71,29 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * SW-l9: pure resolution of a settings update. With [foldDrafts] the
+ * unapplied URL/model/key text is folded into the result (the Apply path);
+ * without it the result keeps the already-saved values and the drafts stay
+ * untouched in the fields (the mode-chip path). The freshest
+ * [freshSelectedGgufFile] always wins so an Apply never clobbers a tier
+ * selection written straight to settings.
+ */
+internal fun resolveSettingsUpdate(
+    current: com.sovereign.lexiforge.ai.AiConfig,
+    next: com.sovereign.lexiforge.ai.AiConfig,
+    draftBaseUrl: String,
+    draftModel: String,
+    draftApiKey: String,
+    foldDrafts: Boolean,
+    freshSelectedGgufFile: String?,
+): com.sovereign.lexiforge.ai.AiConfig = next.copy(
+    baseUrl = if (foldDrafts) draftBaseUrl.trim() else current.baseUrl,
+    model = if (foldDrafts) draftModel.trim() else current.model,
+    apiKey = if (foldDrafts) draftApiKey.trim() else current.apiKey,
+    selectedGgufFile = freshSelectedGgufFile,
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsSheet(
@@ -140,16 +163,24 @@ fun SettingsSheet(
         }
     }
 
-    fun updateConfig(next: com.sovereign.lexiforge.ai.AiConfig) {
+    // SW-l9: a mode-chip tap applies ONLY the mode, from the already-saved
+    // config — it never folds in the unapplied URL/model/key drafts, so a
+    // half-typed invalid URL can no longer make the chip look unresponsive,
+    // and the draft is preserved in the fields instead of being silently
+    // applied or discarded. The Apply button still folds drafts in.
+    fun updateConfig(next: com.sovereign.lexiforge.ai.AiConfig, foldDrafts: Boolean = true) {
         runCatching {
-            val applied = next.copy(
-                baseUrl = draftBaseUrl.trim(),
-                model = draftModel.trim(),
-                apiKey = draftApiKey.trim(),
+            val applied = resolveSettingsUpdate(
+                current = config,
+                next = next,
+                draftBaseUrl = draftBaseUrl,
+                draftModel = draftModel,
+                draftApiKey = draftApiKey,
+                foldDrafts = foldDrafts,
                 // The tier chips / download completion write the selection
                 // straight to settings; always take the freshest value here
                 // so an Apply never clobbers it with a stale copy.
-                selectedGgufFile = app.settings.load().selectedGgufFile,
+                freshSelectedGgufFile = app.settings.load().selectedGgufFile,
             )
             if (!com.sovereign.lexiforge.ai.AiSettings.shouldApplyAiConfig(config, applied)) {
                 settingsError = app.settings.apiKeyError
@@ -163,9 +194,11 @@ fun SettingsSheet(
             app.settings.save(applied)
             app.configureAi(applied)
             config = applied
-            draftBaseUrl = applied.baseUrl
-            draftModel = applied.model
-            draftApiKey = applied.apiKey
+            if (foldDrafts) {
+                draftBaseUrl = applied.baseUrl
+                draftModel = applied.model
+                draftApiKey = applied.apiKey
+            }
             settingsError = app.settings.apiKeyError
         }.onFailure { settingsError = it.message ?: "Could not apply settings" }
     }
@@ -256,7 +289,7 @@ fun SettingsSheet(
                         AiEngineMode.entries.forEach { mode ->
                             FilterChip(
                                 selected = config.engineMode == mode,
-                                onClick = { updateConfig(config.copy(engineMode = mode)) },
+                                onClick = { updateConfig(config.copy(engineMode = mode), foldDrafts = false) },
                                 label = { Text(mode.name.replace('_', ' '), maxLines = 1, softWrap = false) },
                             )
                         }
@@ -304,6 +337,15 @@ fun SettingsSheet(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Button(onClick = { updateConfig(config) }) { Text("Apply") }
+                    // SW-l9: say so when the fields hold edits Apply has not
+                    // saved yet — a mode-chip tap no longer touches them.
+                    if (draftBaseUrl != config.baseUrl || draftModel != config.model || draftApiKey != config.apiKey) {
+                        Text(
+                            "Unapplied edits kept — press Apply to save them.",
+                            color = LivingGold,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                     settingsError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             }

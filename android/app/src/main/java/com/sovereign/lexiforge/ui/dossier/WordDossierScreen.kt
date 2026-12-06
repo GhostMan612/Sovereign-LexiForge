@@ -474,6 +474,13 @@ private fun SectionListenAction(
     }
 }
 
+/** SW-l13: max chips rendered in one row; the rest are counted, not hidden. */
+internal const val WORD_CHIP_CAP = 24
+
+/** SW-l13: how many words past the rendered cap exist, for the "+N more" chip. */
+internal fun wordChipOverflowCount(totalWords: Int, cap: Int = WORD_CHIP_CAP): Int =
+    (totalWords - cap).coerceAtLeast(0)
+
 @Composable
 private fun WordChips(words: List<String>, color: Color, onClick: (String) -> Unit) {
     if (words.isEmpty()) {
@@ -481,7 +488,7 @@ private fun WordChips(words: List<String>, color: Color, onClick: (String) -> Un
         return
     }
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(words.take(24)) { word ->
+        items(words.take(WORD_CHIP_CAP)) { word ->
             Surface(
                 color = SlateSurface,
                 shape = RoundedCornerShape(10.dp),
@@ -489,6 +496,23 @@ private fun WordChips(words: List<String>, color: Color, onClick: (String) -> Un
                 onClick = { onClick(word) },
             ) {
                 Text(word, color = color, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+            }
+        }
+        // SW-l13: the cap is visible now — a trailing chip names the hidden remainder.
+        val overflow = wordChipOverflowCount(words.size)
+        if (overflow > 0) {
+            items(1) {
+                Surface(
+                    color = SlateSurface,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, InkMuted),
+                ) {
+                    Text(
+                        "+$overflow more",
+                        color = InkMuted,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
             }
         }
     }

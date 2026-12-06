@@ -53,6 +53,13 @@ private class FakeStudioDao : StudioDao {
         return id
     }
     override suspend fun clearLyrics(mapId: Long) { lyrics.removeAll { it.mapId == mapId } }
+    override suspend fun getNodeById(nodeId: Long): MapNodeEntity? =
+        nodes.firstOrNull { it.id == nodeId }
+    override suspend fun getOldestNode(mapId: Long): MapNodeEntity? =
+        nodes.filter { it.mapId == mapId }.minByOrNull { it.id }
+    override suspend fun promoteToSeed(nodeId: Long) {
+        nodes.replaceAll { if (it.id == nodeId) it.copy(nodeType = "seed") else it }
+    }
     override suspend fun updateNodePosition(nodeId: Long, x: Float, y: Float) = Unit
     override suspend fun deleteEdgesForNode(nodeId: Long) {
         edges.removeAll { it.srcNodeId == nodeId || it.dstNodeId == nodeId }
@@ -71,6 +78,63 @@ class StudioDaoPinTest {
         assertEquals(listOf("cordial", "fragile"), dao.nodes.map { it.label })
         assertEquals(1, dao.edges.count { it.dstNodeId == dao.nodes.first { n -> n.label == "fragile" }.id })
         assertEquals("seed", dao.nodes.first { it.label == "cordial" }.nodeType)
+        Unit
+    }
+
+    // SW-l10: deleting the seed must not leave a seedless map.
+    @Test fun `deleting the seed promotes the oldest remaining node to seed`() = runBlocking {
+        val dao = FakeStudioDao()
+        dao.pinWord(1, "cordial")
+        dao.pinWord(1, "fragile", "synonym")
+        dao.pinWord(1, "warm", "synonym")
+        val seed = dao.getSeedNode(1)!!
+        assertEquals("cordial", seed.label)
+
+        dao.deleteNodeWithEdges(seed.id)
+
+        assertEquals("fragile", dao.getSeedNode(1)?.label)
+        assertEquals("seed", dao.nodes.first { it.label == "fragile" }.nodeType)
+        assertEquals("synonym", dao.nodes.first { it.label == "warm" }.nodeType)
+        Unit
+    }
+
+    @Test fun `after seed promotion the next pin is a branch with a seed edge, not a centre node`() = runBlocking {
+        val dao = FakeStudioDao()
+        dao.pinWord(1, "cordial")
+        dao.pinWord(1, "fragile", "synonym")
+        dao.deleteNodeWithEdges(dao.getSeedNode(1)!!.id)
+
+        dao.pinWord(1, "brave", "rhyme")
+
+        val brave = dao.nodes.first { it.label == "brave" }
+        assertEquals("rhyme", brave.nodeType)
+        val seed = dao.getSeedNode(1)!!
+        assertEquals("fragile", seed.label)
+        assertEquals(1, dao.edges.count { it.srcNodeId == seed.id && it.dstNodeId == brave.id })
+        Unit
+    }
+
+    @Test fun `deleting a non-seed node leaves the seed untouched`() = runBlocking {
+        val dao = FakeStudioDao()
+        dao.pinWord(1, "cordial")
+        dao.pinWord(1, "fragile", "synonym")
+        dao.deleteNodeWithEdges(dao.nodes.first { it.label == "fragile" }.id)
+
+        assertEquals("cordial", dao.getSeedNode(1)?.label)
+        assertEquals(listOf("cordial"), dao.nodes.map { it.label })
+        Unit
+    }
+
+    @Test fun `deleting the only node leaves an empty map that re-seeds on the next pin`() = runBlocking {
+        val dao = FakeStudioDao()
+        dao.pinWord(1, "cordial")
+        dao.deleteNodeWithEdges(dao.getSeedNode(1)!!.id)
+
+        assertEquals(null, dao.getSeedNode(1))
+        dao.pinWord(1, "fragile", "synonym")
+        assertEquals("seed", dao.nodes.first { it.label == "fragile" }.nodeType)
+        assertEquals(360f, dao.nodes.first { it.label == "fragile" }.x)
+        assertEquals(440f, dao.nodes.first { it.label == "fragile" }.y)
         Unit
     }
 }

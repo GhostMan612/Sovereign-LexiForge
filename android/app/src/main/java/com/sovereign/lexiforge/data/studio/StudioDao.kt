@@ -110,9 +110,27 @@ interface StudioDao {
 
     @Transaction
     suspend fun deleteNodeWithEdges(nodeId: Long) {
+        // SW-l10: deleting the seed must not leave a seedless map. Promote
+        // the oldest remaining node to "seed" in the same transaction, so
+        // the next pin is a normal branch with a seed edge — never a
+        // mis-typed centre node. Deleting the last node leaves the map
+        // empty, and the next pin becomes the seed again (pinWord).
+        val node = getNodeById(nodeId)
         deleteEdgesForNode(nodeId)
         deleteNode(nodeId)
+        if (node?.nodeType == "seed") {
+            getOldestNode(node.mapId)?.let { promoteToSeed(it.id) }
+        }
     }
+
+    @Query("SELECT * FROM map_nodes WHERE id = :nodeId")
+    suspend fun getNodeById(nodeId: Long): MapNodeEntity?
+
+    @Query("SELECT * FROM map_nodes WHERE mapId = :mapId ORDER BY id ASC LIMIT 1")
+    suspend fun getOldestNode(mapId: Long): MapNodeEntity?
+
+    @Query("UPDATE map_nodes SET nodeType = 'seed' WHERE id = :nodeId")
+    suspend fun promoteToSeed(nodeId: Long)
 
     @Query("DELETE FROM map_edges WHERE srcNodeId = :nodeId OR dstNodeId = :nodeId")
     suspend fun deleteEdgesForNode(nodeId: Long)

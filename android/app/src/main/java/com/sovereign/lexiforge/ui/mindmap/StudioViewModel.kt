@@ -178,10 +178,20 @@ class StudioViewModel internal constructor(
     }
 
     fun moveNode(nodeId: Long, x: Float, y: Float) {
+        // SW-l12: snapshot the pre-drag position so a failed DB write can
+        // roll the UI back instead of leaving UI and DB diverged.
+        val previous = _uiState.value.nodes.firstOrNull { it.id == nodeId }?.let { it.x to it.y }
         _uiState.update { state -> state.copy(nodes = state.nodes.map { if (it.id == nodeId) it.copy(x = x, y = y) else it }) }
         viewModelScope.launch(ioDispatcher) {
             runCatching { dao.updateNodePosition(nodeId, x, y) }
-                .onFailure { _uiState.update { state -> state.copy(error = "Could not move node: ${it.message}") } }
+                .onFailure { error ->
+                    _uiState.update { state ->
+                        val restored = previous?.let { (oldX, oldY) ->
+                            state.nodes.map { if (it.id == nodeId) it.copy(x = oldX, y = oldY) else it }
+                        } ?: state.nodes
+                        state.copy(nodes = restored, error = "Could not move node: ${error.message}")
+                    }
+                }
         }
     }
 
