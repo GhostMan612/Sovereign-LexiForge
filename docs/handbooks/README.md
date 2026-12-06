@@ -83,3 +83,15 @@ Decisions for Glenn: D3 LexiForge mic FGS; D4 flow-engine metronome timing verif
 
 Working notes (tuned to this repo): `~/workspace/research_notes/android-audio-oboe-whisper-master-handbook-notes.md` (1,377 lines) on Phoenix's side.
 
+## Offline Knowledge Graph / sqlite-vec / ETL Complete 10-Pack Masterbook
+
+- `offline_kg_sqlite_vec_etl_complete_masterbook_16_f3cb.pdf` — Offline Knowledge Graph / sqlite-vec / ETL Complete 10-Pack Masterbook, all 10 packs, 21 pp (Single-File Graph + Vector DB; Graph Schema & Recursive CTEs; sqlite-vec Vector Search; Hybrid FTS5 + vec0 + Graph; Idempotent Python ETL; Embeddings/Chunking/Caching; Packaging Read-Only SQLite DBs; Android Prebuilt DB + sqlite-vec; ETL Testing & Golden QA; Master Index & Visual Gallery)
+
+Fit here, first: Packs 3 + 4 + Prompt 2 — the full MC-M8 adoption spec (RAG is FTS5-only, sqlite-vec absent, no RRF; Prompt 2 is the pre-written MC-M8 work order). Packs 5 + 7 + Prompt 1 — the ETL (2-pass shape and DELETE + ANALYZE + VACUUM finalize already there; gaps are idempotent ON CONFLICT upserts, deterministic slugs, dead-letter rejects, the integrity_check gate, user_version, zstd packaging, SHA-256 manifest). Pack 2 — findRootCousins: CTE depth-capped at 10 with NO visited-path guard and NO LIMIT (LexiconRepository.kt:749 — PF-M15 confirmed in code; the book's instr(path,…) guard + LIMIT is the fix). Pack 8 — LexiconDownloadManager is the live version. Pack 9 — pytest suite exists; idempotency-x2 + Recall@5 are gaps.
+
+Corrections, verified in code: the FTS5 sanitizer and tokenizer already match the book (lexicon_fts uses tokenize = 'porter unicode61', identical). The schema is typed tables, not the book's nodes/edges/JSONB — no JSONB, no WITHOUT ROWID, and etl/schema.sql has NO indexes at all beyond PKs and FTS5 (no reverse covering index on either edge table); the book's schema would be a migration. ETL already does half of Pack 7 (journal_mode=DELETE + ANALYZE + VACUUM at etl/build_lexicon.py:837–839, FTS5 rebuild at :795, db_meta schema_version '2' at :820–822). Pack 8's Kotlin snippet does NOT decompress the .zst it describes — do not paste verbatim. Dims must be 768d (or the hub's 256d truncated EmbeddingGemma), never the book's 384d MiniLM default. Pack 7's page_size=4096 is NOT the 16 KB ELF rule — do not conflate them. NOTE: sqlite-vec + RRF k=60 are already built in the Pathfinder hub (store.py + fusion.py) — do not propose adding them there; MC-M8 is a LexiForge item.
+
+Decisions for Glenn: D1 adopt sqlite-vec + RRF or stay FTS5-only; D2 JSONB migration vs keep typed schema; D3 add the missing Pack 7 finalize steps to the ETL; D7 findRootCousins cycle guard + LIMIT.
+
+Working notes (tuned to this repo): `~/workspace/research_notes/offline-kg-sqlite-vec-etl-master-handbook-notes.md` (1,338 lines) on Phoenix's side.
+
