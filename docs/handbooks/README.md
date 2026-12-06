@@ -59,3 +59,15 @@ Fit here: Pack 6 (Ollama/GGUF bridge behind an MCP tool), Pack 4 (lexicon/voice 
 
 Working notes (tuned to this repo): `~/workspace/research_notes/mcp-servers-agent-orchestration-master-handbook-notes.md` on Phoenix's side.
 
+## Android Gradle KTS / NDK / 16 KB Complete 10-Pack Masterbook
+
+- `android_gradle_kts_ndk_16kb_complete_masterbook_13_4qnk.pdf` — Android Gradle KTS / NDK / 16 KB Complete 10-Pack Masterbook, all 10 packs, 21 pp (Gradle KTS & Version Catalogs; Build Types & Product Flavors; BOMs/KSP/Convention Plugins; R8 Shrinking & ProGuard Rules; Android NDK/CMake/ABIs; Play Store 16 KB Compliance; APK/AAB Signing & Bundletool; Build Speed & Cache Isolation; Android CI/CD & Release Gates; Master Index & Visual Gallery)
+
+Fit here, first: Pack 6 (16 KB — K1: this repo is NDK r27, flag required, absent; Pack 10 Prompt 1 is the pre-written K1 work order), Pack 4 (R8 — K2: the release block exists, CI never builds it), Pack 9 (CI — K2 fix: assembleProRelease + 16 KB gate + mapping.txt archive), Pack 1 (no libs.versions.toml anywhere), Pack 3 (Room-heavy, KSP), Pack 7 (no Upload Key anywhere). Verified repo facts: ndkVersion "27.0.12077973", compileSdk/targetSdk 35, minSdk 26, arm64-v8a only, isMinifyEnabled = true + proguard-android-optimize but NO isShrinkResources, NO ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES, NO -Wl,-z,max-page-size=16384, versionName 0.1.0-alpha (stale); CI runs ONLY ./gradlew :app:testDebugUnitTest — no assembleRelease, no lint, no 16 KB gate, no mapping.txt archive.
+
+Corrections: the Pack 6 CI script is BROKEN as written — strtonum() is a gawk extension; ubuntu-latest runners have mawk, which does not have it. Do not copy the script verbatim (call gawk explicitly, or compare the hex alignment string directly; it also only checks lib/arm64-v8a/*.so). The book corrects the Kotlin notes on NDK r28: r27 WITH the flag, or r28+ (default) — pass the flag explicitly on both until a readelf gate proves the default. Pack 9's workflow is tag-pinned (not SHA-pinned), has no paths: filter (docs-only pushes run the full Android build), and no concurrency: cancel-in-progress. The book never names the Play target-SDK deadline (API 36 since 31 Aug 2026; API 35+ updates blocked from 1 Feb 2027) — dated edge, K1's deadline.
+
+Decisions for Glenn: D1 libs.versions.toml adoption; D2 NDK 16 KB flag adoption (K1, dated 1 Feb 2027); D3 CI builds the minified release (K2 — workflow changes are token-blocked, draft-from-here, Glenn applies); D5 free/pro flavors (product decision); D6 Upload Key & signing route (open from the Windows book D1).
+
+Working notes (tuned to this repo): `~/workspace/research_notes/android-gradle-kts-ndk-16kb-master-handbook-notes.md` (1,142 lines) on Phoenix's side.
+
