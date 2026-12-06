@@ -37,6 +37,12 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
+            // SE-P4 (SE-m2): resource shrinking (GD-M3's half — cited, not
+            // re-filed) and explicit non-debuggable release. The default for
+            // debuggable is already false for release; this is explicitness,
+            // per Pack 3 §3.4's non-negotiable block.
+            isShrinkResources = true
+            isDebuggable = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
