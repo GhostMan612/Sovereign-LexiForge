@@ -7,8 +7,12 @@ specifies: adaptive launcher art, the LexiForge crest, six era crests, and a
 tileable parchment-grain texture. All shapes are hand-authored vector paths in
 the manifest's Obsidian Ink / Living Gold palette.
 """
+import io
 import json
+import os
+import random
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -101,12 +105,16 @@ ADAPTIVE_ICON = (
 )
 
 
-def write_grain(size: int = 256) -> None:
+def render_grain_png(size: int = 256) -> bytes:
+    """Render the parchment-grain texture to PNG bytes (in memory).
+
+    SW-l8: rendering returns bytes instead of writing the destination
+    directly, so the caller can plan the whole regeneration before any
+    shipped file is touched.
+    """
     # SW-L1: Pillow is imported lazily here — the only user — so the archival
     # no-op gate in main() works in venvs without Pillow installed.
     from PIL import Image
-
-    import random
 
     rng = random.Random(7)
     image = Image.new("RGB", (size, size))
@@ -118,7 +126,57 @@ def write_grain(size: int = 256) -> None:
             g = max(0, min(255, 13 + 12 + noise))
             b = max(0, min(255, 18 + 12 + noise))
             pixels[x, y] = (r, g, b)
-    image.save(DRAWABLE / "bg_parchment_grain.png")
+    buf = io.BytesIO()
+    image.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def plan_regeneration(manifest: dict) -> list[tuple[Path, bytes]]:
+    """Render every manifest asset into memory (SW-l8).
+
+    Returns (destination, content-bytes) pairs. Nothing is written here:
+    an unhandled manifest asset raises SystemExit before any destination
+    is touched, so a bad manifest cannot leave a half-regenerated set
+    behind (the old code overwrote assets one by one and died mid-set).
+    """
+    items: list[tuple[Path, bytes]] = []
+    for asset in manifest["assets"]:
+        name = asset["id"]
+        destination = ROOT / asset["dest"]
+        if name in ("ic_launcher_foreground", "ic_launcher_background"):
+            content = FOREGROUND if name.endswith("foreground") else BACKGROUND
+            items.append((destination, content.encode("utf-8")))
+        elif name == "emblem_lexiforge_crest":
+            items.append((destination, CREST.encode("utf-8")))
+        elif name in ERA_CRESTS:
+            items.append((destination, ERA_CRESTS[name].encode("utf-8")))
+        elif name == "bg_parchment_grain":
+            items.append((destination, render_grain_png(asset.get("size_px", 256))))
+        else:
+            raise SystemExit(f"Unhandled manifest asset: {name}")
+    items.append((MIPMAP / "ic_launcher.xml", ADAPTIVE_ICON.encode("utf-8")))
+    return items
+
+
+def publish_atomically(items: list[tuple[Path, bytes]]) -> None:
+    """Install every planned item via temp file + os.replace (SW-l8).
+
+    Each destination is replaced atomically; the temp file lives in the
+    destination's own directory so the rename never crosses filesystems,
+    and a failed write leaves the previous good file in place.
+    """
+    for destination, content in items:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=destination.parent, prefix=f".{destination.name}.", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(content)
+            os.replace(tmp_name, destination)
+        except BaseException:
+            Path(tmp_name).unlink(missing_ok=True)
+            raise
 
 
 def main() -> None:
@@ -135,24 +193,18 @@ def main() -> None:
     DRAWABLE.mkdir(parents=True, exist_ok=True)
     MIPMAP.mkdir(parents=True, exist_ok=True)
 
-    for asset in manifest["assets"]:
-        name = asset["id"]
-        destination = ROOT / asset["dest"]
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if name in ("ic_launcher_foreground", "ic_launcher_background"):
-            destination.write_text(FOREGROUND if name.endswith("foreground") else BACKGROUND, encoding="utf-8")
-        elif name == "emblem_lexiforge_crest":
-            destination.write_text(CREST, encoding="utf-8")
-        elif name in ERA_CRESTS:
-            destination.write_text(ERA_CRESTS[name], encoding="utf-8")
-        elif name == "bg_parchment_grain":
-            write_grain(asset.get("size_px", 256))
-        else:
-            raise SystemExit(f"Unhandled manifest asset: {name}")
+    items = plan_regeneration(manifest)
+    # SW-l8: the flag itself is the explicit confirmation, but the operator
+    # still gets one clear pre-write line naming every shipped file about
+    # to be overwritten — no silent in-place regeneration.
+    print(
+        "force-legacy-procedural: about to overwrite "
+        f"{len(items)} shipped asset(s): "
+        + ", ".join(str(dest.relative_to(ROOT)) for dest, _ in items)
+    )
+    publish_atomically(items)
+    for destination, _ in items:
         print(f"wrote {destination.relative_to(ROOT)}")
-
-    (MIPMAP / "ic_launcher.xml").write_text(ADAPTIVE_ICON, encoding="utf-8")
-    print("wrote android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml")
 
 
 if __name__ == "__main__":
