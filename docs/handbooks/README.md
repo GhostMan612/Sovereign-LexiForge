@@ -382,3 +382,13 @@ upcasting, automatic rollback.
   `whisper` hits). The advice direction (rebuildable assets in
   `noBackupFilesDir`, never in backups) is right; the numbers are invented.
 
+## Local AI Complete 10-Pack Masterbook
+
+- `local_ai_complete_masterbook_3_ib7k.pdf` — Local AI Complete 10-Pack Masterbook, all 10 packs, 21 pp (Local AI Architecture; GGUF Fundamentals; llama.cpp Runtime; CPU & Mobile Optimization; Quantization & Model Selection; Download & Storage; RAG & Vector Search; GGUF on Android; Benchmarking & Optimization; Master Index & Visual Gallery)
+
+Fit here, first: Pack 2 (llama.cpp via CMake FetchContent — already there, v1.0.0-b12359-b1b770d), Pack 4 (LA-M1 — n_threads = 4 vs the Moto G's 2 performance cores; LA-P1 is the pre-written fix: core detection via /proc/cpuinfo), Pack 5 (model catalog: LITE/BALANCED/PRO tiers at 491 MB / 1,117 MB / 2,105 MB), Pack 6 (download + SHA-256 verify + atomic install; no Range resume — LA-M2), Pack 9 (benchmarks — KV-prefix caching verified working: warm prefix_ms=0 vs cold 4,595 ms, docs/benchmarks/moto_gguf_prefix.md:49-51). Caveat: Packs 1–3 are reproduced VERBATIM from the 4-pack — all four 4-pack errors carried over unchanged (Ollama 11434 in the chooser, "nomic (384d)", "pin n_threads to your 4 performance cores", 3B "mobile sweet spot"). The book also gets Ollama's port wrong everywhere (11434; the real Ollama port is 11450) — see the Local AI notes.
+
+Decisions for Glenn: LA-D1–D10 (incl. D2 GGUF store shape, D5 free-space rule, D7 benchmark scope, D9 tier chip).
+
+Working notes (tuned to this repo): `~/workspace/research_notes/local-ai-master-handbook-notes.md` (1,509 lines) on Phoenix's side.
+
