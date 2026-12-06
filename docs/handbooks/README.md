@@ -95,3 +95,13 @@ Decisions for Glenn: D1 adopt sqlite-vec + RRF or stay FTS5-only; D2 JSONB migra
 
 Working notes (tuned to this repo): `~/workspace/research_notes/offline-kg-sqlite-vec-etl-master-handbook-notes.md` (1,338 lines) on Phoenix's side.
 
+## SQL / SQLite Complete 10-Pack Masterbook
+
+- `sql_sqlite_complete_masterbook_2_1837.pdf` — SQL / SQLite Complete 10-Pack Masterbook, all 10 packs, 21 pp (SQL Core & Query Model; Relational Design & Normal Forms; Indexes & Query Planning; SQLite File Format & PRAGMAs; Transactions & WAL; FTS5 & Triggers; Window Functions & CTEs; Migration & Backup Strategies; Performance Testing & Observability; Master Index & Visual Gallery)
+
+Fit here: Pack 3 (lexicon FTS5 + indexes, findRootCousins CTE), Pack 4 (journal_mode, WAL vs DELETE, the LexiconRepository validator), Pack 5 (lexicon download's atomic replace — .bak rename + quick_check), Pack 8 (Room migration infra — K6: Room v1, exportSchema=false, zero migrations). Caveat: the book's Pack 7 window-function recipes are minSdk-safe only via the bundled SQLite 3.50.1 (SQLite 3.25+ window functions; framework SQLite at minSdk 26 is 3.18 — ROW_NUMBER() rewrite is unsafe on the Studio path). Verified repo facts: sqlite-bundled 2.6.2 / SQLite 3.50.1 (not the 3.46.0 the audit says — 3.50.1 verified from the published AAR); etl/schema.sql has NO indexes (the shipped lexicon gets 12 from finalize_db at build_lexicon.py:803–814); lexicon validator enforces journal_mode="delete", quick_check ok, schema_version "2"; Room DB: version 1, exportSchema=false, no Callback, no openHelperFactory, no Migration objects.
+
+Decisions for Glenn: D1 ETL schema (types vs JSONB — the book's nodes/edges/JSONB is a migration), D2 findRootCousins LIMIT, D3 Studio Room migration infra (K6), X-M1 backup/export intent, SQ-P1 build.
+
+Working notes (tuned to this repo): `~/workspace/research_notes/sql-sqlite-master-handbook-notes.md` (1,103 lines) on Phoenix's side.
+
