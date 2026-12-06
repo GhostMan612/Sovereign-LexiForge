@@ -335,7 +335,7 @@ def _spell_initialism(lemma: str, syllable_count: int | None) -> str | None:
     return None
 
 
-def _best_syllable_text(lemma: str, syllable_count: int | None, hyphenator) -> str | None:
+def _best_syllable_text(lemma: str, syllable_count: int | None, hyphenator, stats: dict | None = None) -> str | None:
     """Tier 4 initialism spelling first, then Tier 3: pyphen when its part
     count matches syllable_count, else the orthographic splitter aligned
     to syllable_count, else pyphen best effort.
@@ -345,6 +345,9 @@ def _best_syllable_text(lemma: str, syllable_count: int | None, hyphenator) -> s
     only trusted when the count matches. Single-syllable words get the lemma
     itself; multi-syllable words neither method can split stay None so the
     app's lemma fallback (not a wrong split) applies.
+
+    `stats`, when given, is a dict the caller owns: pyphen failures are
+    counted in stats["pyphen_failures"] (SW-l4) instead of swallowed.
     """
     if not lemma:
         return None
@@ -358,6 +361,15 @@ def _best_syllable_text(lemma: str, syllable_count: int | None, hyphenator) -> s
         try:
             pyphen_parts = [p for p in hyphenator.inserted(lemma, SYLLABLE_SEP).split(SYLLABLE_SEP) if p]
         except Exception:
+            # SW-l4: a broken pyphen used to degrade every word to the
+            # orthographic splitter with no signal at all. Count the
+            # failure (and record the lemma) so the build report shows it
+            # instead of silently shipping degraded splits.
+            if stats is not None:
+                stats["pyphen_failures"] = stats.get("pyphen_failures", 0) + 1
+                failed = stats.setdefault("pyphen_failed_lemmas", [])
+                if len(failed) < 10:
+                    failed.append(lemma)
             pyphen_parts = []
     if len(pyphen_parts) >= 2 and (syllable_count is None or len(pyphen_parts) == syllable_count):
         return SYLLABLE_SEP.join(pyphen_parts)
@@ -423,7 +435,9 @@ def backfill_syllable_text(conn: sqlite3.Connection) -> dict:
     alone and counted in inconsistent_remaining: a wrong split would be
     worse than a short one.
 
-    Returns stats: filled, repaired, still_missing, inconsistent_remaining.
+    Returns stats: filled, repaired, still_missing, inconsistent_remaining,
+    pyphen_failures (SW-l4: words where pyphen raised and the orthographic
+    splitter ran instead), pyphen_failed_lemmas (first 10 such lemmas).
     pyphen is optional: without it only the orthographic splitter runs.
     """
     try:
@@ -436,7 +450,14 @@ def backfill_syllable_text(conn: sqlite3.Connection) -> dict:
     # (Reusing one cursor would reset the iteration on the first executemany.)
     sel = conn.cursor()
     cur = conn.cursor()
-    stats = {"filled": 0, "repaired": 0, "still_missing": 0, "inconsistent_remaining": 0}
+    stats = {
+        "filled": 0,
+        "repaired": 0,
+        "still_missing": 0,
+        "inconsistent_remaining": 0,
+        "pyphen_failures": 0,
+        "pyphen_failed_lemmas": [],
+    }
     updates: list[tuple[str, int]] = []
 
     def flush() -> None:
@@ -450,7 +471,7 @@ def backfill_syllable_text(conn: sqlite3.Connection) -> dict:
         if text is not None and str(text).strip() != "":
             if count is None or text.count(SYLLABLE_SEP) + 1 == count:
                 continue
-            candidate = _best_syllable_text(lemma, count, hyphenator)
+            candidate = _best_syllable_text(lemma, count, hyphenator, stats)
             if candidate is not None and candidate != text and candidate.count(SYLLABLE_SEP) + 1 == count:
                 updates.append((candidate, wid))
                 stats["repaired"] += 1
@@ -462,7 +483,7 @@ def backfill_syllable_text(conn: sqlite3.Connection) -> dict:
             else:
                 stats["inconsistent_remaining"] += 1
             continue
-        candidate = _best_syllable_text(lemma, count, hyphenator)
+        candidate = _best_syllable_text(lemma, count, hyphenator, stats)
         if candidate is not None:
             updates.append((candidate, wid))
             stats["filled"] += 1
@@ -472,6 +493,16 @@ def backfill_syllable_text(conn: sqlite3.Connection) -> dict:
             flush()
     flush()
     conn.commit()
+    if stats["pyphen_failures"]:
+        # SW-l4 dead-letter count: pyphen failed for these words, so the
+        # orthographic splitter ran instead. Surfaced here and in the
+        # syllable line finalize_db prints; the first 10 lemmas are kept
+        # in stats["pyphen_failed_lemmas"] for triage.
+        print(
+            f"warning: pyphen failed for {stats['pyphen_failures']} word(s) "
+            f"(orthographic fallback used); first: {stats['pyphen_failed_lemmas']}",
+            file=sys.stderr,
+        )
     return stats
 
 
@@ -501,18 +532,48 @@ def syllable_coverage(conn: sqlite3.Connection) -> dict:
     }
 
 
+# SW-l3: maximum senses stored per word. Kaikki entries for common words
+# carry far more; only the first MAX_SENSES_PER_WORD are kept and the tail
+# is counted in the ingest stats (see ingest_kaikki), not dropped silently.
+MAX_SENSES_PER_WORD = 8
+
+
 def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn):
+    """Ingest a Kaikki English JSONL dump into words/senses and related tables.
+    Returns (lemma_to_ids, stats). Stats counts every drop by cause (SW-l3)
+    so a corpus change that halves the lexicon shows up in the build log
+    instead of only in a word_count nobody gates on:
+    lines, words, pie_roots, dropped_non_english, dropped_lemma_too_long,
+    dropped_no_usable_senses, dropped_senses_capped. A malformed JSONL
+    line raises ValueError naming the file and 1-based line number instead
+    of aborting with a bare JSONDecodeError and no indication of where.
+    """
     cur = conn.cursor()
     lemma_to_ids: dict[str, list[int]] = {}
     deferred_wikt_edges: list[tuple[int, str, str]] = []
     deferred_doublets: list[tuple[int, str]] = []
     etym_cache: dict[tuple[str, str], int] = {}
     morpheme_cache: dict[tuple[str, str], int] = {}
+    stats = {
+        "lines": 0,
+        "words": 0,
+        "pie_roots": 0,
+        "dropped_non_english": 0,
+        "dropped_lemma_too_long": 0,
+        "dropped_no_usable_senses": 0,
+        "dropped_senses_capped": 0,
+    }
 
     opener = gzip.open if kaikki_path.suffix == ".gz" else open
     with opener(kaikki_path, "rt", encoding="utf-8") as fh:
-        for line in fh:
-            entry = json.loads(line)
+        for lineno, line in enumerate(fh, start=1):
+            stats["lines"] += 1
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    f"ingest_kaikki: {kaikki_path}: invalid JSON on line {lineno}: {exc}"
+                ) from exc
             lang_code = entry.get("lang_code")
 
             # Capture PIE reconstruction entries for the PIE Root Atlas
@@ -528,19 +589,23 @@ def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn):
                         "INSERT OR IGNORE INTO pie_roots (root_lemma, core_meaning, notes, etym_node_id) VALUES (?, ?, ?, ?)",
                         (root_lemma, gloss, entry.get("etymology_text"), enode),
                     )
+                    stats["pie_roots"] += 1
                 continue
 
             if lang_code != "en":
+                stats["dropped_non_english"] += 1
                 continue
 
             lemma = (entry.get("word") or "").strip()
             pos = (entry.get("pos") or "other").strip().lower()
             if not lemma or len(lemma) > 45:
+                stats["dropped_lemma_too_long"] += 1
                 continue
 
             senses = entry.get("senses") or []
             real_senses = [s for s in senses if not s.get("form_of") and s.get("glosses")]
             if not real_senses:
+                stats["dropped_no_usable_senses"] += 1
                 continue
 
             ipa = next((s.get("ipa") for s in (entry.get("sounds") or []) if s.get("ipa")), None)
@@ -557,8 +622,16 @@ def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn):
             cur.execute("SELECT id FROM words WHERE lemma_lower = ? AND pos = ?", (lemma.lower(), pos))
             word_id = cur.fetchone()[0]
             lemma_to_ids.setdefault(lemma.lower(), []).append(word_id)
+            stats["words"] += 1
 
-            for idx, s in enumerate(real_senses[:8]):
+            # SW-l3: senses are capped at MAX_SENSES_PER_WORD per word.
+            # Kaikki entries for common words carry far more senses than
+            # the lexicon stores; the tail senses are dropped deliberately
+            # (storage / slim-cut bounds), and the count is reported in the
+            # ingest stats so the cut is visible, not silent.
+            if len(real_senses) > MAX_SENSES_PER_WORD:
+                stats["dropped_senses_capped"] += len(real_senses) - MAX_SENSES_PER_WORD
+            for idx, s in enumerate(real_senses[:MAX_SENSES_PER_WORD]):
                 definition = s["glosses"][0]
                 tags = "|".join(s.get("tags") or []) or None
                 example = (s.get("examples") or [{}])[0].get("text")
@@ -641,15 +714,43 @@ def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn):
                 cur.execute("INSERT OR IGNORE INTO doublet_pairs (word_id_a, word_id_b) VALUES (?, ?)", (a, b))
 
     conn.commit()
-    return lemma_to_ids
+    print(
+        f"kaikki: {stats['words']:,} words from {stats['lines']:,} lines "
+        f"({stats['pie_roots']} pie_roots); dropped: "
+        f"non_english={stats['dropped_non_english']} "
+        f"lemma_too_long={stats['dropped_lemma_too_long']} "
+        f"no_usable_senses={stats['dropped_no_usable_senses']} "
+        f"senses_capped={stats['dropped_senses_capped']}"
+    )
+    return lemma_to_ids, stats
 
 
 def ingest_cmudict(conn: sqlite3.Connection, cmu_path: Path, lemma_to_ids: dict[str, list[int]]):
+    """Ingest CMUdict pronunciations into phonetics.
+
+    Returns stats: lines, inserted (phonetics rows), undecodable_lines.
+    SW-l5: the file is read as bytes and each line decoded strict UTF-8.
+    A line that does not decode is counted and skipped — never silently
+    dropped by errors="ignore" — and the first offending line numbers are
+    reported on stderr (a corrupt download degrades phonetics coverage
+    with a signal now; cmudict still has no checksum — DP-M4 — so this
+    count is the only tripwire).
+    """
     cur = conn.cursor()
     variant_counts: dict[str, int] = {}
+    stats = {"lines": 0, "inserted": 0, "undecodable_lines": 0}
+    undecodable_linenos: list[int] = []
 
-    with open(cmu_path, "r", encoding="utf-8", errors="ignore") as fh:
-        for line in fh:
+    with open(cmu_path, "rb") as fh:
+        for lineno, raw in enumerate(fh, start=1):
+            stats["lines"] += 1
+            try:
+                line = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                stats["undecodable_lines"] += 1
+                if len(undecodable_linenos) < 10:
+                    undecodable_linenos.append(lineno)
+                continue
             line = line.strip()
             if not line or line.startswith(";;;"):
                 continue
@@ -683,12 +784,25 @@ def ingest_cmudict(conn: sqlite3.Connection, cmu_path: Path, lemma_to_ids: dict[
                         parsed["tail_vowels"], parsed["consonant_tail"], parsed["onset"],
                     ),
                 )
+                stats["inserted"] += 1
                 if variant == 0:
                     cur.execute(
                         "UPDATE words SET syllable_count = ?, stress_pattern = ? WHERE id = ?",
                         (parsed["syllable_count"], parsed["stress_pattern"], wid),
                     )
     conn.commit()
+    if stats["undecodable_lines"]:
+        print(
+            f"warning: cmudict: skipped {stats['undecodable_lines']} undecodable "
+            f"line(s) (first line numbers: {undecodable_linenos}); the file may "
+            f"be corrupt — cmudict has no checksum (DP-M4)",
+            file=sys.stderr,
+        )
+    print(
+        f"cmudict: {stats['lines']} lines, {stats['inserted']} phonetics rows, "
+        f"{stats['undecodable_lines']} undecodable lines"
+    )
+    return stats
 
 
 def ingest_oewn(conn: sqlite3.Connection, lemma_to_ids: dict[str, list[int]]):
@@ -872,6 +986,7 @@ def finalize_db(conn: sqlite3.Connection):
     print(
         f"syllables: filled={syl['filled']} repaired={syl['repaired']} "
         f"still_missing={syl['still_missing']} inconsistent_remaining={syl['inconsistent_remaining']} "
+        f"pyphen_failures={syl['pyphen_failures']} "
         f"coverage_of_phonetic={cov['pct_of_phonetic']:.1f}% "
         f"({cov['with_text_and_phonetics']}/{cov['with_phonetics']})"
     )
@@ -931,7 +1046,7 @@ def main():
     conn.executescript("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY;")
     conn.executescript(args.schema.read_text(encoding="utf-8"))
 
-    lemma_to_ids = ingest_kaikki(conn, args.kaikki, freq_fn)
+    lemma_to_ids, _kaikki_stats = ingest_kaikki(conn, args.kaikki, freq_fn)
     ingest_cmudict(conn, args.cmudict, lemma_to_ids)
     if not args.skip_oewn:
         ingest_oewn(conn, lemma_to_ids)

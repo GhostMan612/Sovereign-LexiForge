@@ -6,22 +6,28 @@ Reads manifests/tcs_audio_manifest.json and synthesizes every cue into
 android/app/src/main/res/raw/ as Vorbis OGG at the manifest's sample rate.
 Only the six UI SFX ship, peak-normalised to -3 dBFS.
 """
-import json
+from __future__ import annotations
+
 import hashlib
+import json
+import os
 import subprocess
 import tempfile
 from pathlib import Path
-
-import imageio_ffmpeg
-import numpy as np
-import soundfile as sf
 
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "manifests" / "tcs_audio_manifest.json"
 RAW = ROOT / "android/app/src/main/res/raw"
 
+# SW-l7: OggS capture-pattern magic. A written .ogg must start with it;
+# a truncated or mis-encoded file will not, so the magic check catches a
+# bad encode that ffmpeg still exited 0 on (or a stale partial write).
+OGG_MAGIC = b"OggS"
+
 
 def envelope(n: int, attack: float, decay: float, sr: int) -> np.ndarray:
+    import numpy as np
+
     a = max(1, int(attack * sr))
     d = max(1, int(decay * sr))
     a = min(a, n)
@@ -36,6 +42,8 @@ def envelope(n: int, attack: float, decay: float, sr: int) -> np.ndarray:
 
 
 def normalize_peak(data: np.ndarray, dbfs: float = -3.0) -> np.ndarray:
+    import numpy as np
+
     peak = np.max(np.abs(data))
     if peak == 0:
         return data
@@ -43,6 +51,8 @@ def normalize_peak(data: np.ndarray, dbfs: float = -3.0) -> np.ndarray:
 
 
 def synth_sfx(cue_id: str, duration_ms: int, sr: int) -> np.ndarray:
+    import numpy as np
+
     n = int(duration_ms / 1000 * sr)
     t = np.arange(n) / sr
     rng = np.random.default_rng(int.from_bytes(hashlib.sha256(cue_id.encode()).digest()[:4], "big"))
@@ -77,7 +87,52 @@ def synth_sfx(cue_id: str, duration_ms: int, sr: int) -> np.ndarray:
     return normalize_peak(data)
 
 
+def validate_ogg(path: Path) -> int:
+    """Post-write validation for a written .ogg target (SW-l7).
+
+    Checks existence, non-zero size, and the OggS capture-pattern magic
+    in the first four bytes — the cheap decodable-header check. Returns
+    the size in bytes. Raises ValueError naming the path and the failed
+    check, so a bad encode fails loud instead of shipping a corrupt
+    .ogg into res/raw for a later build to bundle.
+    """
+    if not path.is_file():
+        raise ValueError(f"ogg validation failed: {path} does not exist")
+    size = path.stat().st_size
+    if size == 0:
+        raise ValueError(f"ogg validation failed: {path} is empty (0 bytes)")
+    with open(path, "rb") as fh:
+        magic = fh.read(4)
+    if magic != OGG_MAGIC:
+        raise ValueError(
+            f"ogg validation failed: {path} has bad magic {magic!r}, expected {OGG_MAGIC!r}"
+        )
+    return size
+
+
+def publish_ogg(tmp_path: Path, target: Path) -> int:
+    """Atomically install a validated .ogg (SW-l7).
+
+    Validates the temp file, renames it over the target (same directory,
+    so the rename is atomic), then validates the installed target itself
+    and returns its size. The previous good target is untouched if
+    validation fails before the rename.
+    """
+    validate_ogg(tmp_path)
+    os.replace(tmp_path, target)
+    try:
+        return validate_ogg(target)
+    except ValueError:
+        # The installed file failed its own post-write check: remove it
+        # rather than leaving a corrupt .ogg in res/raw.
+        target.unlink(missing_ok=True)
+        raise
+
+
 def main() -> None:
+    import imageio_ffmpeg
+    import soundfile as sf
+
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     sr = manifest["sfx_spec"]["sample_rate"]
     RAW.mkdir(parents=True, exist_ok=True)
@@ -89,16 +144,25 @@ def main() -> None:
         else:
             raise SystemExit(f"Unknown cue category: {cue['category']}")
         target = RAW / f"{cue_id}.ogg"
-        # Use the same ffmpeg encoder on all supported build hosts.
-        with tempfile.TemporaryDirectory() as tmp:
-            wav = Path(tmp) / f"{cue_id}.wav"
-            sf.write(wav, data.astype("float32"), sr, format="WAV", subtype="PCM_16")
-            subprocess.run(
-                [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error",
-                 "-i", str(wav), "-c:a", "libvorbis", "-q:a", "5", str(target)],
-                check=True,
-            )
-        print(f"wrote {target.relative_to(ROOT)} ({target.stat().st_size // 1024} KB, {channels}ch)")
+        # SW-l7: encode to a temp file in the same directory, validate it,
+        # then atomically rename over the target — a failed/partial encode
+        # never leaves a corrupt .ogg in res/raw.
+        fd, tmp_name = tempfile.mkstemp(dir=RAW, prefix=f".{cue_id}.", suffix=".ogg.tmp")
+        os.close(fd)
+        tmp_ogg = Path(tmp_name)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                wav = Path(tmp) / f"{cue_id}.wav"
+                sf.write(wav, data.astype("float32"), sr, format="WAV", subtype="PCM_16")
+                subprocess.run(
+                    [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error",
+                     "-i", str(wav), "-c:a", "libvorbis", "-q:a", "5", str(tmp_ogg)],
+                    check=True,
+                )
+            size = publish_ogg(tmp_ogg, target)
+        finally:
+            tmp_ogg.unlink(missing_ok=True)
+        print(f"wrote {target.relative_to(ROOT)} ({size // 1024} KB, {channels}ch, validated)")
 
 
 if __name__ == "__main__":
