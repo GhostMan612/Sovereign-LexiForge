@@ -12,10 +12,10 @@
 ## End-to-End Build & Install Checklist
 
 ```bash
-# 1. Verify Python ETL suite (33 tests)
+# 1. Verify Python ETL suite (98 tests)
 python -m pytest etl -q
 
-# 2. Run Android JVM tests (154 active, 1 gated cloud skipped; 155 @Test annotations total) & compile arm64 APK
+# 2. Run Android JVM tests (381 active, 1 gated cloud skipped; 382 @Test annotations total across 41 files) & compile arm64 APK
 cd android
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 
