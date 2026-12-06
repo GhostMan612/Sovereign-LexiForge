@@ -39,6 +39,34 @@ object DownloadIntegrity {
         }
     }
 
+    /**
+     * Incremental SHA-256 accumulator. Feed bytes as they are written so a
+     * download can be verified without a second full-file re-read (SW-k3:
+     * the GGUF path used to re-stream up to 2.1 GB through [requireSha256]
+     * after the write loop). [requireSha256] remains for callers that only
+     * have a finished file (e.g. the lexicon path).
+     */
+    class StreamingSha256 {
+        private val digest = MessageDigest.getInstance("SHA-256")
+
+        fun update(bytes: ByteArray, offset: Int, length: Int) {
+            digest.update(bytes, offset, length)
+        }
+
+        /** Finalises the digest; the accumulator must not be reused afterwards. */
+        fun hexDigest(): String =
+            digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
+
+        fun requireHex(expectedHex: String) {
+            val normalized = expectedHex.trim().lowercase(Locale.ROOT)
+            require(normalized.length == 64) { "Invalid expected SHA-256 digest" }
+            val actual = hexDigest()
+            require(actual == normalized) {
+                "SHA-256 mismatch: expected $normalized, got $actual"
+            }
+        }
+    }
+
     fun validateGguf(file: File, expected: Long) {
         requireLength(file.length(), expected)
         val header = ByteArray(GGUF_HEADER_BYTES)

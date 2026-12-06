@@ -108,6 +108,10 @@ class ModelDownloadManager internal constructor(
                         return
                     }
                     val expected = tierBytes
+                    // SW-k3: accumulate the SHA-256 as bytes are written, so
+                    // verification needs no second full-file re-read.
+                    val expectedSha = expectedSha256ForTier(tier)
+                    val streamingSha = expectedSha?.let { DownloadIntegrity.StreamingSha256() }
                     val buffer = ByteArray(128 * 1024)
                     var copied = 0L
                     try {
@@ -118,6 +122,7 @@ class ModelDownloadManager internal constructor(
                                     val read = input.read(buffer)
                                     if (read < 0) break
                                     output.write(buffer, 0, read)
+                                    streamingSha?.update(buffer, 0, read)
                                     copied += read
                                     publish(call, DownloadState.Downloading(tier, copied, expected))
                                 }
@@ -130,9 +135,13 @@ class ModelDownloadManager internal constructor(
                         }
                         DownloadIntegrity.requireLength(copied, expected)
                         DownloadIntegrity.validateGguf(temporary, expected)
-                        expectedSha256ForTier(tier)?.let { sha ->
-                            DownloadIntegrity.requireSha256(temporary, sha)
-                        }
+                        // The streamed digest is compared here. No post-write
+                        // requireSha256 fallback remains in this path: every
+                        // byte that reaches the file passes through the write
+                        // loop above, and a cancelled/failed download never
+                        // reaches verification. (validateGguf still reads the
+                        // 24-byte header; that is not a full-file pass.)
+                        expectedSha?.let { sha -> streamingSha?.requireHex(sha) }
                         synchronized(this@ModelDownloadManager) {
                         if (currentCall !== call || call.isCanceled()) {
                             temporary.delete()

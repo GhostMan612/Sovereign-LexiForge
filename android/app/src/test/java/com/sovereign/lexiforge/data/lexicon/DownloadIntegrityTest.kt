@@ -68,6 +68,37 @@ class DownloadIntegrityTest {
         }
     }
 
+    @Test fun `streaming SHA-256 equals whole-file hash across chunk boundaries`() {
+        val payload = ByteArray(200_000) { (it * 31 % 251).toByte() }
+        val file = temporary.newFile("payload.bin").apply { writeBytes(payload) }
+
+        // Feed in growing chunks so the digest crosses buffer boundaries.
+        val streamed = DownloadIntegrity.StreamingSha256()
+        var offset = 0
+        var chunk = 1
+        while (offset < payload.size) {
+            val length = minOf(chunk, payload.size - offset)
+            streamed.update(payload, offset, length)
+            offset += length
+            chunk = chunk * 2 + 1
+        }
+        assertEquals(DownloadIntegrity.sha256Hex(file), streamed.hexDigest())
+
+        // Empty input hashes to the well-known SHA-256 of nothing.
+        assertEquals(
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            DownloadIntegrity.StreamingSha256().hexDigest(),
+        )
+
+        // requireHex accepts a matching digest (case-insensitive) and rejects a mismatch.
+        val matching = DownloadIntegrity.StreamingSha256().apply { update(payload, 0, payload.size) }
+        matching.requireHex(DownloadIntegrity.sha256Hex(file).uppercase())
+        val mismatched = DownloadIntegrity.StreamingSha256().apply { update(payload, 0, payload.size) }
+        assertThrows(IllegalArgumentException::class.java) { mismatched.requireHex("0".repeat(64)) }
+        val invalid = DownloadIntegrity.StreamingSha256()
+        assertThrows(IllegalArgumentException::class.java) { invalid.requireHex("abc") }
+    }
+
     @Test fun `gzip progress uses compressed bytes and reserves completion for validation`() {
         val plain = ByteArray(500_000) { 42 }
         val encoded = ByteArrayOutputStream().apply { GZIPOutputStream(this).use { it.write(plain) } }.toByteArray()
