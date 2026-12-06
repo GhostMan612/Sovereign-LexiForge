@@ -91,7 +91,10 @@ class StudioViewModel internal constructor(
                     app.metronome.setBpm(map.bpm ?: 92)
                     _uiState.update { it.copy(bpm = app.metronome.bpm.value) }
                 }
-            }.onFailure { _uiState.update { state -> state.copy(error = "Could not open studio map: ${it.message}") } }
+            }.onFailure {
+                if (it is CancellationException) throw it
+                _uiState.update { state -> state.copy(error = "Could not open studio map: ${it.message}") }
+            }
         }
         viewModelScope.launch {
             dao.observeNodes(mapId).collect { nodes ->
@@ -172,7 +175,10 @@ class StudioViewModel internal constructor(
         if (word.isBlank()) return
         viewModelScope.launch(ioDispatcher) {
             runCatching { pinInternal(word.trim().lowercase(Locale.ROOT), nodeType) }
-                .onFailure { _uiState.update { state -> state.copy(error = "Could not pin node: ${it.message}") } }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    _uiState.update { state -> state.copy(error = "Could not pin node: ${it.message}") }
+                }
         }
     }
 
@@ -188,6 +194,7 @@ class StudioViewModel internal constructor(
         viewModelScope.launch(ioDispatcher) {
             runCatching { dao.updateNodePosition(nodeId, x, y) }
                 .onFailure { error ->
+                    if (error is CancellationException) throw error
                     _uiState.update { state ->
                         val restored = previous?.let { (oldX, oldY) ->
                             state.nodes.map { if (it.id == nodeId) it.copy(x = oldX, y = oldY) else it }
@@ -203,7 +210,10 @@ class StudioViewModel internal constructor(
         viewModelScope.launch(ioDispatcher) {
             runCatching {
                 dao.deleteNodeWithEdges(nodeId)
-            }.onFailure { _uiState.update { state -> state.copy(error = "Could not delete node: ${it.message}") } }
+            }.onFailure {
+                if (it is CancellationException) throw it
+                _uiState.update { state -> state.copy(error = "Could not delete node: ${it.message}") }
+            }
         }
     }
 
@@ -235,7 +245,10 @@ class StudioViewModel internal constructor(
                 words.distinct().filter { it.lowercase(Locale.ROOT) != source }.take(6).forEach {
                     pinInternal(it.lowercase(Locale.ROOT), action.branchType)
                 }
-            }.onFailure { _uiState.update { state -> state.copy(error = "Quick-spawn failed: ${it.message}") } }
+            }.onFailure {
+                if (it is CancellationException) throw it
+                _uiState.update { state -> state.copy(error = "Quick-spawn failed: ${it.message}") }
+            }
         }
     }
 
@@ -279,7 +292,10 @@ class StudioViewModel internal constructor(
                 bpmSaveMutex.withLock {
                     withContext(ioDispatcher) { dao.setBpm(mapId, app.metronome.bpm.value) }
                 }
-            }.onFailure { _uiState.update { state -> state.copy(error = "Could not save tempo: ${it.message}") } }
+            }.onFailure {
+                if (it is CancellationException) throw it
+                _uiState.update { state -> state.copy(error = "Could not save tempo: ${it.message}") }
+            }
         }
     }
 

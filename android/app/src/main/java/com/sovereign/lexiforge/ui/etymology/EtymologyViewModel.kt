@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.sovereign.lexiforge.LexiForgeApp
 import com.sovereign.lexiforge.data.lexicon.EtymologyNode
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -83,7 +84,13 @@ class EtymologyViewModel internal constructor(
             )
         }
         loadJob = viewModelScope.launch {
-            val dossier = withContext(ioDispatcher) { runCatching { lexicon.lookupDossier(word) }.getOrNull() }
+            val dossier = try {
+                withContext(ioDispatcher) { lexicon.lookupDossier(word) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            }
             ensureActive()
             if (dossier == null) {
                 _uiState.update {
@@ -91,7 +98,13 @@ class EtymologyViewModel internal constructor(
                 }
                 return@launch
             }
-            val nodes = withContext(ioDispatcher) { runCatching { lexicon.traceEtymology(dossier.id) }.getOrDefault(emptyList()) }
+            val nodes = try {
+                withContext(ioDispatcher) { lexicon.traceEtymology(dossier.id) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                emptyList()
+            }
             ensureActive()
             _uiState.update { it.copy(seedWord = dossier.lemma, nodes = nodes, isLoading = false) }
         }
@@ -108,7 +121,13 @@ class EtymologyViewModel internal constructor(
         }
         bloomJob?.cancel()
         bloomJob = viewModelScope.launch {
-            val cousins = withContext(ioDispatcher) { runCatching { lexicon.findRootCousins(node.id) }.getOrDefault(emptyList()) }
+            val cousins = try {
+                withContext(ioDispatcher) { lexicon.findRootCousins(node.id) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                emptyList()
+            }
             ensureActive()
             _uiState.update { it.copy(bloomedCousins = it.bloomedCousins + (node.id to cousins)) }
         }
