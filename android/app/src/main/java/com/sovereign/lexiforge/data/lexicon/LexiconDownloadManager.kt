@@ -116,21 +116,75 @@ class LexiconDownloadManager(
     private val _state = MutableStateFlow<LexiconDownloadState>(LexiconDownloadState.Idle)
     val state: StateFlow<LexiconDownloadState> = _state.asStateFlow()
 
-    /** Starts a download on the app-scoped job; survives sheet dismissal and rotation. */
-    fun downloadAsync(tier: LexiconTier): Job = downloadScope.launch {
-        _state.value = LexiconDownloadState.Downloading(tier, 0f)
-        try {
-            val result = downloadLexicon(tier) { progress ->
-                _state.value = LexiconDownloadState.Downloading(tier, progress)
+    // SW-j4: the in-flight download, retained so a second start coalesces
+    // onto it instead of confusing the shared state with a second job.
+    // Guarded by jobLock: downloadAsync/cancel run on the UI thread while
+    // the job's publish/finally run on IO.
+    private val jobLock = Any()
+    private var currentJob: Job? = null
+    private var currentTier: LexiconTier? = null
+
+    /**
+     * Starts a download on the app-scoped job; survives sheet dismissal and rotation.
+     *
+     * SW-j4: if a download is already in flight, the existing [Job] is returned
+     * (coalescing either tier) and no second download starts. All `_state`
+     * publishes go through [publishIfCurrent], so a cancelled/finishing job
+     * can never clobber a newer job's `Downloading`/`Done`.
+     */
+    fun downloadAsync(tier: LexiconTier): Job {
+        synchronized(jobLock) {
+            currentJob?.takeIf { it.isActive }?.let { return it }
+            val job = downloadScope.launch {
+                val self = coroutineContext[Job]!!
+                publishIfCurrent(self, LexiconDownloadState.Downloading(tier, 0f))
+                try {
+                    val result = downloadLexicon(tier) { progress ->
+                        publishIfCurrent(self, LexiconDownloadState.Downloading(tier, progress))
+                    }
+                    publishIfCurrent(
+                        self,
+                        result.fold(
+                            onSuccess = { LexiconDownloadState.Done(tier, it) },
+                            onFailure = { LexiconDownloadState.Failed(it.message ?: "download failed") },
+                        ),
+                    )
+                } catch (error: CancellationException) {
+                    publishIfCurrent(self, LexiconDownloadState.Cancelled)
+                    throw error
+                } finally {
+                    synchronized(jobLock) {
+                        if (currentJob === self) {
+                            currentJob = null
+                            currentTier = null
+                        }
+                    }
+                }
             }
-            _state.value = result.fold(
-                onSuccess = { LexiconDownloadState.Done(tier, it) },
-                onFailure = { LexiconDownloadState.Failed(it.message ?: "download failed") },
-            )
-        } catch (error: CancellationException) {
-            _state.value = LexiconDownloadState.Cancelled
-            throw error
+            currentJob = job
+            currentTier = tier
+            return job
         }
+    }
+
+    /** Publishes [state] only if [job] is still the in-flight download. */
+    private fun publishIfCurrent(job: Job, state: LexiconDownloadState) {
+        synchronized(jobLock) {
+            if (currentJob === job) _state.value = state
+        }
+    }
+
+    /**
+     * SW-j5: cancels the in-flight lexicon download, if any.
+     * Mirrors `ModelDownloadManager.cancel()`. The cancelled job publishes
+     * `Cancelled` itself (via [publishIfCurrent]) once its `CancellationException`
+     * surfaces; partial `.download` files are deleted by the failure path in
+     * `downloadSpec`. A no-op when nothing is downloading.
+     */
+    fun cancel() {
+        val job = synchronized(jobLock) { currentJob } ?: return
+        if (!job.isActive) return
+        job.cancel()
     }
 
     /** One-shot: clears a terminal [LexiconDownloadState.Done] so reopening UI never replays it. */

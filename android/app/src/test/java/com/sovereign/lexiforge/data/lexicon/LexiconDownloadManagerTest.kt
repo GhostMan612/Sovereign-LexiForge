@@ -3,6 +3,7 @@ package com.sovereign.lexiforge.data.lexicon
 import android.content.Context
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -14,6 +15,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.sql.DriverManager
+import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPOutputStream
 
 class LexiconDownloadManagerTest {
@@ -749,6 +751,102 @@ class LexiconDownloadManagerTest {
             assertTrue("Expected SLIM to succeed at 1000 MB free, got ${slimAllowed.exceptionOrNull()}", slimAllowed.isSuccess)
             assertEquals(1, server.requestCount)
             assertEquals("mobile-slim", repo.readMeta()["profile"])
+        }
+        repo.invalidate()
+    }
+
+    @Test fun `concurrent downloadAsync calls coalesce onto one in-flight job`() = runTest {
+        // SW-j4: a second start while a download is in flight returns the
+        // existing Job (either tier) and the server sees exactly one request.
+        val filesDir = temporary.newFolder("files_dedup")
+        createLexiconDb(File(filesDir, "lexicon.db"), tag = "good-seed")
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+
+        val candidate = temporary.newFile("dedup.db")
+        createLexiconDb(candidate, tag = "dedup-new")
+        val gzBytes = gzipFileBytes(candidate)
+
+        MockWebServer().use { server ->
+            // Throttle so the first download is still in flight for the second call.
+            server.enqueue(
+                MockResponse().setBody(Buffer().write(gzBytes))
+                    .throttleBody(1024, 50, TimeUnit.MILLISECONDS),
+            )
+            val manager = LexiconDownloadManager(
+                context = mockContext(filesDir),
+                repository = repo,
+                tierSpecs = mapOf(
+                    LexiconTier.SLIM to LexiconSourceSpec(
+                        assetUrl = server.url("/lexicon_slim.db.gz").toString(),
+                        expectedCompressedBytes = gzBytes.size.toLong(),
+                        expectedSha256 = sha256(gzBytes),
+                        requiredFreeMb = LexiconTier.SLIM.requiredFreeMb,
+                    ),
+                ),
+                downloadScope = backgroundScope,
+            )
+            val first = manager.downloadAsync(LexiconTier.SLIM)
+            val second = manager.downloadAsync(LexiconTier.FULL)
+            assertSame("Second start must return the in-flight job", first, second)
+            first.join()
+            assertEquals(1, server.requestCount)
+            val done = manager.state.value as LexiconDownloadState.Done
+            assertEquals(LexiconTier.SLIM, done.tier)
+            assertEquals("dedup-new", repo.readMeta()["profile"])
+        }
+        repo.invalidate()
+    }
+
+    @Test fun `cancel aborts in-flight download, cleans partial files, preserves old DB, and allows a fresh download`() = runTest {
+        // SW-j5: cancel stops the job, the failure path deletes the partial
+        // `.download` files, the installed DB is untouched, and a new
+        // download can start afterwards.
+        val filesDir = temporary.newFolder("files_cancel")
+        createLexiconDb(File(filesDir, "lexicon.db"), tag = "good-seed")
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+
+        val candidate = temporary.newFile("cancel.db")
+        createLexiconDb(candidate, tag = "cancel-new")
+        val gzBytes = gzipFileBytes(candidate)
+        val digest = sha256(gzBytes)
+
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse().setBody(Buffer().write(gzBytes))
+                    .throttleBody(1024, 50, TimeUnit.MILLISECONDS),
+            )
+            server.enqueue(MockResponse().setBody(Buffer().write(gzBytes)))
+            val manager = LexiconDownloadManager(
+                context = mockContext(filesDir),
+                repository = repo,
+                tierSpecs = mapOf(
+                    LexiconTier.SLIM to LexiconSourceSpec(
+                        assetUrl = server.url("/lexicon_slim.db.gz").toString(),
+                        expectedCompressedBytes = gzBytes.size.toLong(),
+                        expectedSha256 = digest,
+                        requiredFreeMb = LexiconTier.SLIM.requiredFreeMb,
+                    ),
+                ),
+                downloadScope = backgroundScope,
+            )
+            val job = manager.downloadAsync(LexiconTier.SLIM)
+            // Wait until the download is actually streaming before cancelling.
+            while (manager.state.value !is LexiconDownloadState.Downloading) {
+                delay(10)
+            }
+            manager.cancel()
+            job.join()
+            assertTrue("Expected Cancelled, got ${manager.state.value}", manager.state.value is LexiconDownloadState.Cancelled)
+            assertFalse(File(filesDir, "lexicon.db.gz.download").exists())
+            assertFalse(File(filesDir, "lexicon.db.download").exists())
+            assertEquals("good-seed", repo.readMeta()["profile"])
+
+            val retry = manager.downloadAsync(LexiconTier.SLIM)
+            assertNotSame("Fresh start after cancel must be a new job", job, retry)
+            retry.join()
+            assertTrue("Expected Done, got ${manager.state.value}", manager.state.value is LexiconDownloadState.Done)
+            assertEquals(2, server.requestCount)
+            assertEquals("cancel-new", repo.readMeta()["profile"])
         }
         repo.invalidate()
     }
