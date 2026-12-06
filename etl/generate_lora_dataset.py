@@ -127,17 +127,18 @@ def root_cousins(cur, word_id, limit=10):
         return []
     deepest = chain[-1][0]
     rows = cur.execute(
-        """WITH RECURSIVE descendants(node_id, depth) AS (
-               SELECT ?, 0
+        """WITH RECURSIVE descendants(node_id, depth, path) AS (
+               SELECT ?, 0, ',' || ? || ','
                UNION ALL
-               SELECT e.child_id, d.depth + 1 FROM etymology_edges e
-               JOIN descendants d ON e.parent_id = d.node_id WHERE d.depth < 10
+               SELECT e.child_id, d.depth + 1, d.path || e.child_id || ',' FROM etymology_edges e
+               JOIN descendants d ON e.parent_id = d.node_id
+               WHERE d.depth < 10 AND instr(d.path, ',' || e.child_id || ',') = 0
            )
            SELECT n.lemma FROM descendants d JOIN etymology_nodes n ON n.id = d.node_id
            JOIN words w ON w.id = n.word_id
            WHERE d.depth > 0 AND n.word_id IS NOT NULL
            ORDER BY d.depth ASC, n.lemma ASC""",
-        (deepest,),
+        (deepest, deepest),
     ).fetchall()
     word_lemma = cur.execute("SELECT lemma FROM words WHERE id = ?", (word_id,)).fetchone()
     seen = set()

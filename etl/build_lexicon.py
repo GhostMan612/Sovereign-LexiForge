@@ -14,6 +14,7 @@ Usage:
 import argparse
 import gzip
 import json
+import os
 import re
 import sqlite3
 import sys
@@ -961,8 +962,14 @@ def finalize_db(conn: sqlite3.Connection):
         "CREATE INDEX IF NOT EXISTS idx_phon_slant ON phonetics(tail_vowels)",
         "CREATE INDEX IF NOT EXISTS idx_phon_onset ON phonetics(onset)",
         "CREATE INDEX IF NOT EXISTS idx_onto_src ON ontology_edges(src_word_id, rel_type)",
+        # KG-P2: covering reverse edge index — inbound lookups (1-hop reverse
+        # expansion, the slim-build dst delete) full-scanned without it.
+        "CREATE INDEX IF NOT EXISTS idx_onto_rev ON ontology_edges(dst_word_id, rel_type, src_word_id, source)",
         "CREATE INDEX IF NOT EXISTS idx_etym_child ON etymology_edges(child_id)",
         "CREATE INDEX IF NOT EXISTS idx_etym_parent ON etymology_edges(parent_id)",
+        # KG-P2: covering parent-led index for the recursive CTE join
+        # (e.parent_id = d.node_id) and the lineage walk.
+        "CREATE INDEX IF NOT EXISTS idx_etym_parent_cov ON etymology_edges(parent_id, rel_type, child_id)",
         "CREATE INDEX IF NOT EXISTS idx_etym_word ON etymology_nodes(word_id)",
         "CREATE INDEX IF NOT EXISTS idx_word_morph ON word_morphemes(word_id, position)",
     ]
@@ -994,6 +1001,24 @@ def finalize_db(conn: sqlite3.Connection):
     cur.execute("PRAGMA journal_mode = DELETE")
     cur.execute("ANALYZE")
     cur.execute("VACUUM")
+
+    # KG-P3: build gate — a corrupt build must fail here, before gzip/push,
+    # never downstream. integrity_check is the full gate (push_lexicon's
+    # quick_check is only its faster subset and runs at sideload time).
+    # foreign_key_check covers the REFERENCES declared in schema.sql; it
+    # reports violations whether or not foreign_keys enforcement is on.
+    integrity = cur.execute("PRAGMA integrity_check").fetchone()[0]
+    if integrity != "ok":
+        raise ValueError(
+            f"refusing to finalize: PRAGMA integrity_check failed: {integrity!r} — "
+            "the built database is corrupt and must not ship"
+        )
+    fk_violations = cur.execute("PRAGMA foreign_key_check").fetchall()
+    if fk_violations:
+        raise ValueError(
+            f"refusing to finalize: PRAGMA foreign_key_check found "
+            f"{len(fk_violations)} violation(s) (first 5): {fk_violations[:5]!r}"
+        )
 
 
 def main():
@@ -1039,21 +1064,31 @@ def main():
         )
         freq_fn = lambda w: SENTINEL_FREQ_RANK
 
-    if args.out.exists():
-        args.out.unlink()
+    # DP-P1/DP-M2: build to a temp file and rename into place only after the
+    # finalize gate (KG-P3 integrity_check) passes. A killed build leaves the
+    # previous good artifact untouched; the old unconditional unlink() here
+    # used to destroy it before a single byte was written. The temp file is
+    # removed on any failure, including a gate failure.
+    build_path = args.out.with_name(args.out.name + ".tmp")
+    if build_path.exists():
+        build_path.unlink()
+    try:
+        conn = sqlite3.connect(build_path)
+        conn.executescript("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY;")
+        conn.executescript(args.schema.read_text(encoding="utf-8"))
 
-    conn = sqlite3.connect(args.out)
-    conn.executescript("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY;")
-    conn.executescript(args.schema.read_text(encoding="utf-8"))
-
-    lemma_to_ids, _kaikki_stats = ingest_kaikki(conn, args.kaikki, freq_fn)
-    ingest_cmudict(conn, args.cmudict, lemma_to_ids)
-    if not args.skip_oewn:
-        ingest_oewn(conn, lemma_to_ids)
-    if args.mobile_slim:
-        apply_mobile_slim(conn, extra_words=tuple(args.keep_word))
-    finalize_db(conn)
-    conn.close()
+        lemma_to_ids, _kaikki_stats = ingest_kaikki(conn, args.kaikki, freq_fn)
+        ingest_cmudict(conn, args.cmudict, lemma_to_ids)
+        if not args.skip_oewn:
+            ingest_oewn(conn, lemma_to_ids)
+        if args.mobile_slim:
+            apply_mobile_slim(conn, extra_words=tuple(args.keep_word))
+        finalize_db(conn)
+        conn.close()
+    except BaseException:
+        build_path.unlink(missing_ok=True)
+        raise
+    os.replace(build_path, args.out)
     print(f"Built {args.out} ({args.out.stat().st_size / (1024 * 1024):.1f} MB)")
 
 

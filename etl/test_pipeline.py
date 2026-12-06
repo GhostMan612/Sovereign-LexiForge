@@ -571,3 +571,214 @@ def test_slim_from_full_writes_gz_atomically(tmp_path, monkeypatch):
     assert gz.exists()
     assert not Path(str(gz) + ".tmp").exists()
     assert gzip.decompress(gz.read_bytes()) == out.read_bytes()
+
+
+# KG-P3: the finalize_db integrity gate.
+def _heart_jsonl(tmp_path):
+    kaikki = tmp_path / "sample.jsonl"
+    entry = {
+        "lang_code": "en",
+        "word": "heart",
+        "pos": "noun",
+        "senses": [{"glosses": ["A muscular organ that pumps blood."]}],
+        "etymology_templates": [
+            {"name": "inh", "args": {"1": "en", "2": "ine-pro", "3": "ḱḗr", "4": "heart"}},
+        ],
+    }
+    kaikki.write_text(json.dumps(entry) + "\n", encoding="utf-8")
+    return kaikki
+
+
+def test_finalize_db_passes_integrity_and_foreign_key_checks(tmp_path):
+    conn = sqlite3.connect(tmp_path / "gate_ok.db")
+    conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
+    builder.ingest_kaikki(conn, _heart_jsonl(tmp_path), lambda _: 100)
+    builder.finalize_db(conn)
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    conn.close()
+
+
+def test_finalize_db_rejects_dangling_foreign_key(tmp_path):
+    conn = sqlite3.connect(tmp_path / "gate_fk.db")
+    conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
+    builder.ingest_kaikki(conn, _heart_jsonl(tmp_path), lambda _: 100)
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute("INSERT INTO ontology_edges VALUES (99999, 99998, 'SYN', 'test')")
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = ON")
+    with pytest.raises(ValueError, match="foreign_key_check"):
+        builder.finalize_db(conn)
+    conn.close()
+
+
+def test_finalize_db_rejects_corrupt_page(tmp_path):
+    db_path = tmp_path / "gate_corrupt.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
+    builder.ingest_kaikki(conn, _heart_jsonl(tmp_path), lambda _: 100)
+    builder.finalize_db(conn)
+    conn.close()
+    # Corrupt the page-1 b-tree header (offset 100): flip the page type
+    # (leaf 0x0D <-> interior 0x05). Any loud failure counts — the gate
+    # must fail here, before gzip/push, never downstream.
+    raw = bytearray(db_path.read_bytes())
+    raw[100] = 0x0D if raw[100] != 0x0D else 0x05
+    db_path.write_bytes(bytes(raw))
+    conn = sqlite3.connect(db_path)
+    with pytest.raises((ValueError, sqlite3.DatabaseError)):
+        builder.finalize_db(conn)
+    conn.close()
+
+
+# KG-P2: the two covering indexes exist and the planner uses them.
+def test_finalize_db_creates_covering_edge_indexes(tmp_path):
+    conn = sqlite3.connect(tmp_path / "idx.db")
+    conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
+    conn.executemany(
+        "INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (?, ?, ?, 'noun', ?)",
+        [(i, f"w{i}", f"w{i}", i) for i in range(1, 501)],
+    )
+    conn.executemany(
+        "INSERT INTO senses (word_id, sense_order, definition) VALUES (?, 0, 'def')",
+        [(i,) for i in range(1, 501)],
+    )
+    conn.executemany(
+        "INSERT INTO ontology_edges VALUES (?, ?, 'SYN', 'wikt')",
+        [(s, d) for s in range(1, 501) for d in range(1, 5) if s != d],
+    )
+    conn.executemany(
+        "INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (?, 'en', 'Era', ?, NULL, ?)",
+        [(i, f"n{i}", i) for i in range(1, 501)],
+    )
+    conn.executemany(
+        "INSERT INTO etymology_edges VALUES (?, ?, 'der')",
+        [(s, d) for s in range(1, 501) for d in range(5, 9) if s != d],
+    )
+    builder.finalize_db(conn)
+    names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+    assert "idx_onto_rev" in names
+    assert "idx_etym_parent_cov" in names
+
+    def plan(sql, params=()):
+        return "\n".join(row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}", params))
+
+    # Parent-led CTE join (findRootCousins / traceEtymology recursive step).
+    assert "USING COVERING INDEX idx_etym_parent_cov" in plan(
+        "SELECT e.child_id FROM etymology_edges e WHERE e.parent_id = ?", (6,)
+    )
+    # Reverse edge lookup (1-hop reverse expansion, slim dst delete).
+    assert "USING COVERING INDEX idx_onto_rev" in plan(
+        "SELECT src_word_id FROM ontology_edges WHERE dst_word_id = ?", (2,)
+    )
+    # A dst-led lookup is served by the reverse index. (The slim delete's
+    # IN-subquery form still plans a SCAN at fixture scale — SQLite prices
+    # one scan over driving index probes from a 100-row subquery — so the
+    # DELETE shape is not pinned here; the index existing and serving
+    # dst-led lookups is what this gate asserts.)
+    assert "USING COVERING INDEX idx_onto_rev" in plan(
+        "DELETE FROM ontology_edges WHERE dst_word_id IN (401, 402, 403)"
+    )
+    conn.close()
+
+
+# DP-P1: atomic build output — a failed build leaves the previous DB alone.
+def test_build_main_leaves_previous_db_untouched_on_mid_build_failure(tmp_path, monkeypatch):
+    out = tmp_path / "lexicon.db"
+    build(pipeline.HERE / "schema.sql", out)
+    before = out.read_bytes()
+    cmu = tmp_path / "cmudict.dict"
+    cmu.write_text("", encoding="utf-8")
+
+    def fail_mid_build(*args, **kwargs):
+        raise RuntimeError("simulated mid-build kill")
+
+    monkeypatch.setattr(builder, "ingest_oewn", fail_mid_build)
+    # The venv has no wordfreq; stand one in so ingest assigns real ranks
+    # instead of the sentinel finalize_db would refuse.
+    monkeypatch.setitem(
+        sys.modules, "wordfreq",
+        SimpleNamespace(zipf_frequency=lambda word, lang: 5.0),
+    )
+    monkeypatch.setattr(sys, "argv", [
+        "build_lexicon.py",
+        "--kaikki", str(_heart_jsonl(tmp_path)),
+        "--cmudict", str(cmu),
+        "--schema", str(pipeline.HERE / "schema.sql"),
+        "--out", str(out),
+        "--allow-no-wordfreq",
+    ])
+    with pytest.raises(RuntimeError, match="simulated mid-build kill"):
+        builder.main()
+    assert out.read_bytes() == before
+    assert not (tmp_path / "lexicon.db.tmp").exists()
+
+
+def test_build_main_promotes_tmp_only_after_finalize(tmp_path, monkeypatch):
+    out = tmp_path / "lexicon.db"
+    cmu = tmp_path / "cmudict.dict"
+    cmu.write_text("", encoding="utf-8")
+    monkeypatch.setitem(
+        sys.modules, "wordfreq",
+        SimpleNamespace(zipf_frequency=lambda word, lang: 5.0),
+    )
+    monkeypatch.setattr(sys, "argv", [
+        "build_lexicon.py",
+        "--kaikki", str(_heart_jsonl(tmp_path)),
+        "--cmudict", str(cmu),
+        "--schema", str(pipeline.HERE / "schema.sql"),
+        "--out", str(out),
+        "--skip-oewn",
+        "--allow-no-wordfreq",
+    ])
+    builder.main()
+    assert out.exists()
+    assert not (tmp_path / "lexicon.db.tmp").exists()
+    conn = sqlite3.connect(out)
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert conn.execute("SELECT COUNT(*) FROM words").fetchone()[0] == 1
+    conn.close()
+
+
+# DP-P1: verify-before-gzip in fetch_and_build_full.main().
+def test_fetch_and_build_full_verifies_before_gzipping(monkeypatch):
+    calls = []
+    monkeypatch.setattr(pipeline, "report", lambda: calls.append("report"))
+    monkeypatch.setattr(pipeline, "gzip_db", lambda: calls.append("gzip"))
+    monkeypatch.setattr(pipeline.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(sys, "argv", ["fetch_and_build_full.py", "--skip-download", "--skip-oewn"])
+    pipeline.main()
+    assert calls == ["report", "gzip"]
+
+
+def test_fetch_and_build_full_failed_verification_writes_no_gz(monkeypatch):
+    def failing_report():
+        raise SystemExit(1)
+
+    gzip_called = []
+    monkeypatch.setattr(pipeline, "report", failing_report)
+    monkeypatch.setattr(pipeline, "gzip_db", lambda: gzip_called.append(True))
+    monkeypatch.setattr(pipeline.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(sys, "argv", ["fetch_and_build_full.py", "--skip-download", "--skip-oewn"])
+    with pytest.raises(SystemExit):
+        pipeline.main()
+    assert gzip_called == []
+
+
+# DP-P1: atomic slim derivation — a failed finalize leaves the previous slim alone.
+def test_slim_from_full_leaves_previous_slim_untouched_on_failure(tmp_path, monkeypatch):
+    import slim_from_full
+
+    seed = build(pipeline.HERE / "schema.sql", tmp_path / "full.db")
+    out = tmp_path / "slim.db"
+    out.write_bytes(b"previous good slim")
+
+    def failing_finalize(conn):
+        raise RuntimeError("simulated finalize failure")
+
+    monkeypatch.setattr(slim_from_full, "finalize_db", failing_finalize)
+    monkeypatch.setattr(sys, "argv", ["slim_from_full.py", "--full", str(seed), "--out", str(out)])
+    with pytest.raises(RuntimeError, match="simulated finalize failure"):
+        slim_from_full.main()
+    assert out.read_bytes() == b"previous good slim"
+    assert not (tmp_path / "slim.db.tmp").exists()

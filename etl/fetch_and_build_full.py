@@ -76,11 +76,16 @@ def download(name: str, url: str) -> Path:
 def gzip_db() -> None:
     # SW-l1: write to a temp file and rename, so an interrupted run never
     # truncates/destroys the previous good release artifact in place.
+    # DP-P1: re-read the temp file (gzip CRC/end-of-stream check) before the
+    # rename, so a truncated gzip can never be promoted to the release path.
     print(f"gzipping {DB.name} ...", flush=True)
     tmp = GZ.with_name(GZ.name + ".tmp")
     try:
         with DB.open("rb") as source, gzip.open(tmp, "wb", compresslevel=6) as target:
             shutil.copyfileobj(source, target, length=1024 * 1024)
+        with gzip.open(tmp, "rb") as check:
+            while check.read(1024 * 1024):
+                pass
         os.replace(tmp, GZ)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -169,8 +174,11 @@ def main() -> None:
     if args.skip_oewn:
         command.append("--skip-oewn")
     subprocess.run(command, cwd=HERE, check=True)
-    gzip_db()
+    # DP-P1/DP-M1: verify (report: counts, probe words, and the finalize
+    # integrity gate inside the build) BEFORE any .gz exists. A failed
+    # verification must not leave a release candidate behind.
     report()
+    gzip_db()
 
 
 if __name__ == "__main__":
