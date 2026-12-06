@@ -5,6 +5,14 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+ksp {
+    // K6: Room schema JSON export location. android/app/schemas/1.json is
+    // generated on the next build and committed from a laptop build — see
+    // docs/studio-migration-policy.md. Without this arg, exportSchema = true
+    // warns and writes nothing.
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 android {
     // Android Gradle requires dot-separated lowercase namespace; project name is SovereignLexiForge
     namespace = "com.sovereign.lexiforge"
