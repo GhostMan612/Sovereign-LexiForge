@@ -1,7 +1,6 @@
 package com.sovereign.lexiforge.ai
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.runBlocking
 import java.util.Locale
 
 import com.sovereign.lexiforge.data.lexicon.EtymologyNode
@@ -80,7 +79,14 @@ class FastPathRouter(
     private val onPinWord: suspend (String) -> Result<Unit> = { Result.success(Unit) },
     private val onOpenWord: (String, NavigationTarget) -> Unit = { _, _ -> Unit },
 ) {
-    fun tryHandle(utterance: String, activeWord: String? = null): AssistantTurn? {
+    /**
+     * Suspends: the pin path is a suspending Room write, and the old
+     * runBlocking bridge was cancellation-opaque (a cancelled turn waited
+     * out the whole write) and main-thread-hostile (SW-j9). The sole
+     * production caller, AiOrchestrator.handleUserUtterance, is already
+     * suspend, so no bridging is needed anywhere.
+     */
+    suspend fun tryHandle(utterance: String, activeWord: String? = null): AssistantTurn? {
         // Must precede rhyme/root/definition detection: those words can occur inside a preference.
         val remember = Regex("""^\s*remember\s+(?:that\s+(.+)|((?:I|I['’]m)\b.*))\s*$""",
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).matchEntire(utterance)
@@ -232,12 +238,13 @@ class FastPathRouter(
      * second pin path. The tool pins any word without a lexicon lookup, and
      * so does this handler.
      */
-    private fun handlePin(word: String): AssistantTurn {
-        // tryHandle is synchronous (called from the orchestrator's IO turn), so
-        // bridge the suspending pin with runBlocking and only confirm success
-        // after the Room write has committed.
+    private suspend fun handlePin(word: String): AssistantTurn {
+        // tryHandle is suspend, so the pin runs directly: no runBlocking
+        // bridge, and a cancelled turn now cancels the Room write instead
+        // of waiting it out. Success is still confirmed only after the
+        // write has committed.
         val result = try {
-            runBlocking { onPinWord(word) }
+            onPinWord(word)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {

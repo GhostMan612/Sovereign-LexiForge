@@ -142,6 +142,7 @@ fun WordDossierScreen(
         Spacer(Modifier.height(12.dp))
         if (state.isLoading) Text("Loading…", color = InkMuted, fontSize = 13.sp)
         state.error?.let { Text(it, color = DoubletCoral, fontSize = 13.sp) }
+        state.companionNote?.let { Text(it, color = LivingGold, fontSize = 13.sp) }
         state.ttsError?.let { Text(it, color = DoubletCoral, fontSize = 13.sp) }
         state.starterSeedWords?.let { words ->
             Card(

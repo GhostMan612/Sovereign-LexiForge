@@ -3,6 +3,7 @@ package com.sovereign.lexiforge.ai
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.util.Log
 import java.security.InvalidKeyException
 import java.security.KeyStore
 import java.security.UnrecoverableKeyException
@@ -58,15 +59,23 @@ class KeystoreApiKeyStore(context: Context) : ApiKeyStore {
         }.generateKey()
     }
 
-    private fun deleteAlias() {
-        runCatching {
-            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS)
-        }
-    }
+    /**
+     * Deletes the stored key alias. Returns false — and logs — when the
+     * delete itself fails, so the self-heal can tell "alias unrecoverable"
+     * apart from "key unreadable" instead of silently retrying against the
+     * same broken alias (SW-j6: the old bare runCatching swallowed this).
+     */
+    private fun deleteAlias(): Boolean = runCatching {
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS)
+    }.onFailure { error ->
+        Log.w("KeystoreApiKeyStore", "Could not delete broken alias $ALIAS; self-heal cannot proceed", error)
+    }.isSuccess
 
     private fun encryptCipher(): Cipher = retryOnceAfterInvalidKey(
         first = { Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key(true)) } },
-        recover = { deleteAlias() },
+        recover = {
+            check(deleteAlias()) { "Saved API key could not be removed from the keystore; the stored key remains unreadable." }
+        },
         second = { Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key(true)) } },
     )
 
@@ -75,7 +84,9 @@ class KeystoreApiKeyStore(context: Context) : ApiKeyStore {
             Cipher.getInstance("AES/GCM/NoPadding")
                 .apply { init(Cipher.DECRYPT_MODE, key(false), GCMParameterSpec(128, iv)) }
         },
-        recover = { deleteAlias() },
+        recover = {
+            check(deleteAlias()) { "Saved API key could not be removed from the keystore; the stored key remains unreadable." }
+        },
         second = {
             // Fresh key: init succeeds; old ciphertext then fails authentication in
             // doFinal, which callers surface as "re-enter your key" — but the alias

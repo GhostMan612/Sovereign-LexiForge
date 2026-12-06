@@ -10,8 +10,12 @@ import com.sovereign.lexiforge.voice.VoiceOutputEngine
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.Rule
@@ -34,7 +38,7 @@ class FastPathRouterTest {
         onOpenWord = { word, target -> opened += word to target },
     )
 
-    @Test fun `remember I persists a preference offline before rhyme detection without speaking twice`() {
+    @Test fun `remember I persists a preference offline before rhyme detection without speaking twice`() = runTest {
         val directory = File(temporary.root, "persona")
         val store = PersonaMemoryStore(directory)
         val learning = FastPathRouter(lexicon, voice, store)
@@ -46,7 +50,7 @@ class FastPathRouterTest {
         verify(exactly = 0) { voice.speakNormal(any()) }
     }
 
-    @Test fun `remember that preserves casing and duplicate learning confirms without adding a line`() {
+    @Test fun `remember that preserves casing and duplicate learning confirms without adding a line`() = runTest {
         val store = PersonaMemoryStore(File(temporary.root, "persona"))
         val learning = FastPathRouter(lexicon, voice, store)
         learning.tryHandle("remember that I love Bone Thugs triplet flows")
@@ -71,7 +75,7 @@ class FastPathRouterTest {
     )
 
     @Test
-    fun `define command is answered from local lexicon without double speaking`() {
+    fun `define command is answered from local lexicon without double speaking`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy()
         val turn = router.tryHandle("define melancholy")
         assertEquals("melancholy: a gloomy mood", turn?.spokenReply)
@@ -79,7 +83,7 @@ class FastPathRouterTest {
     }
 
     @Test
-    fun `sound out command splits hyphenation and returns empty spoken reply`() {
+    fun `sound out command splits hyphenation and returns empty spoken reply`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy()
         val turn = router.tryHandle("sound out melancholy")
         assertEquals("", turn?.spokenReply)
@@ -89,7 +93,7 @@ class FastPathRouterTest {
     }
 
     @Test
-    fun `pronounce command delegates speech to view model via spokenReply`() {
+    fun `pronounce command delegates speech to view model via spokenReply`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy()
         val turn = router.tryHandle("pronounce melancholy")
         assertEquals("melancholy", turn?.spokenReply)
@@ -98,7 +102,7 @@ class FastPathRouterTest {
     }
 
     @Test
-    fun `rhyme command reports an empty local result without double speaking`() {
+    fun `rhyme command reports an empty local result without double speaking`() = runTest {
         every { lexicon.findRhymes(any(), any(), any()) } returns emptyList()
         val turn = router.tryHandle("rhymes with melancholy")
         assertEquals("No rhymes found for melancholy in lexicon.", turn?.spokenReply)
@@ -106,12 +110,12 @@ class FastPathRouterTest {
     }
 
     @Test
-    fun `unrecognised utterance falls through to the AI layer`() {
+    fun `unrecognised utterance falls through to the AI layer`() = runTest {
         assertNull(router.tryHandle("tell me something strange"))
     }
 
     @Test
-    fun `natural rhyme phrasing from the orb screenshot is answered`() {
+    fun `natural rhyme phrasing from the orb screenshot is answered`() = runTest {
         every { lexicon.findRhymes(any(), any(), any()) } returns listOf(
             RhymeMatch(2, "holly", 2, "10", RhymeTier.PERFECT),
             RhymeMatch(3, "molly", 2, "10", RhymeTier.PERFECT),
@@ -124,7 +128,7 @@ class FastPathRouterTest {
     }
 
     @Test
-    fun `etymology question is answered from the dossier summary`() {
+    fun `etymology question is answered from the dossier summary`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy().copy(
             etymologySummary = "From Greek melas, black, and khole, bile.",
         )
@@ -135,7 +139,7 @@ class FastPathRouterTest {
     }
 
     @Test
-    fun `rhymes for this resolves to the on-screen word`() {
+    fun `rhymes for this resolves to the on-screen word`() = runTest {
         every { lexicon.findRhymes(any(), any(), any()) } returns emptyList()
         val turn = router.tryHandle("rhymes for this", "melancholy")
         assertEquals("No rhymes found for melancholy in lexicon.", turn?.spokenReply)
@@ -143,14 +147,14 @@ class FastPathRouterTest {
     }
 
     @Test
-    fun `define this resolves to the on-screen word`() {
+    fun `define this resolves to the on-screen word`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy()
         val turn = router.tryHandle("define this", "melancholy")
         assertEquals("melancholy: a gloomy mood", turn?.spokenReply)
     }
 
     @Test
-    fun `synonyms are answered from ontology neighbours`() {
+    fun `synonyms are answered from ontology neighbours`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy()
         every { lexicon.getOntology(any(), "SYN") } returns listOf(
             OntologyNeighbor(2, "gloomy", "SYN"),
@@ -162,7 +166,7 @@ class FastPathRouterTest {
     }
 
     @Test
-    fun `sound out with no syllable data speaks the whole word once, never an empty list`() {
+    fun `sound out with no syllable data speaks the whole word once, never an empty list`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy().copy(syllableText = null)
         val turn = router.tryHandle("sound out melancholy")
         assertEquals("", turn?.spokenReply)
@@ -173,7 +177,7 @@ class FastPathRouterTest {
     // -- M9: pin_to_mindmap -------------------------------------------------
 
     @Test
-    fun `pin to mind map pins the named word and confirms it`() {
+    fun `pin to mind map pins the named word and confirms it`() = runTest {
         val turn = actionRouter.tryHandle("pin melancholy to my mind map")
         assertEquals("Pinned melancholy to your mind map.", turn?.spokenReply)
         assertEquals(listOf("melancholy"), turn?.suggestedWords)
@@ -183,7 +187,7 @@ class FastPathRouterTest {
     }
 
     @Test
-    fun `pin failure is reported instead of falsely confirming success`() {
+    fun `pin failure is reported instead of falsely confirming success`() = runTest {
         val failingRouter = FastPathRouter(
             lexicon, voice,
             onPinWord = { Result.failure(IllegalStateException("db full")) },
@@ -195,14 +199,14 @@ class FastPathRouterTest {
     }
 
     @Test
-    fun `pin this to the mind map pins the on-screen word`() {
+    fun `pin this to the mind map pins the on-screen word`() = runTest {
         val turn = actionRouter.tryHandle("pin this to the mind map", "melancholy")
         assertEquals("Pinned melancholy to your mind map.", turn?.spokenReply)
         assertEquals(listOf("melancholy"), pinned)
     }
 
     @Test
-    fun `pin the mind map with no word and no on-screen word falls through`() {
+    fun `pin the mind map with no word and no on-screen word falls through`() = runTest {
         assertNull(actionRouter.tryHandle("pin the mind map"))
         assertTrue(pinned.isEmpty())
     }
@@ -210,7 +214,7 @@ class FastPathRouterTest {
     // -- M9: open_word ------------------------------------------------------
 
     @Test
-    fun `open command navigates to the dossier`() {
+    fun `open command navigates to the dossier`() = runTest {
         val turn = actionRouter.tryHandle("open melancholy")
         assertEquals("Opened the dossier for melancholy.", turn?.spokenReply)
         assertEquals(listOf("melancholy"), turn?.suggestedWords)
@@ -220,21 +224,21 @@ class FastPathRouterTest {
     }
 
     @Test
-    fun `show me the root map navigates to the root map`() {
+    fun `show me the root map navigates to the root map`() = runTest {
         val turn = actionRouter.tryHandle("show me the root map for melancholy")
         assertEquals("Opened the root map for melancholy.", turn?.spokenReply)
         assertEquals(listOf("melancholy" to NavigationTarget.ROOT_MAP), opened)
     }
 
     @Test
-    fun `show me the dossier for this resolves to the on-screen word`() {
+    fun `show me the dossier for this resolves to the on-screen word`() = runTest {
         val turn = actionRouter.tryHandle("show me the dossier for this", "melancholy")
         assertEquals("Opened the dossier for melancholy.", turn?.spokenReply)
         assertEquals(listOf("melancholy" to NavigationTarget.DOSSIER), opened)
     }
 
     @Test
-    fun `open this resolves to the on-screen word`() {
+    fun `open this resolves to the on-screen word`() = runTest {
         val turn = actionRouter.tryHandle("open this", "melancholy")
         assertEquals("Opened the dossier for melancholy.", turn?.spokenReply)
         assertEquals(listOf("melancholy" to NavigationTarget.DOSSIER), opened)
@@ -243,7 +247,7 @@ class FastPathRouterTest {
     // -- M9: reverse_search -------------------------------------------------
 
     @Test
-    fun `what smells like rain reverse-searches and returns matches as reply and chips`() {
+    fun `what smells like rain reverse-searches and returns matches as reply and chips`() = runTest {
         every { lexicon.reverseSearch(any(), any()) } returns listOf(
             1L to "petrichor",
             2L to "rain",
@@ -257,7 +261,7 @@ class FastPathRouterTest {
     }
 
     @Test
-    fun `what's the word for the smell of rain reverse-searches instead of defining smell`() {
+    fun `what's the word for the smell of rain reverse-searches instead of defining smell`() = runTest {
         every { lexicon.reverseSearch(any(), any()) } returns listOf(
             1L to "petrichor",
             2L to "rain",
@@ -271,7 +275,7 @@ class FastPathRouterTest {
     }
 
     @Test
-    fun `what word means phrasing reverse-searches instead of defining the trailing word`() {
+    fun `what word means phrasing reverse-searches instead of defining the trailing word`() = runTest {
         every { lexicon.reverseSearch(any(), any()) } returns listOf(1L to "sorrowful")
         val turn = router.tryHandle("what word means a deep sadness")
         assertEquals("Top matches for \"a deep sadness\": sorrowful.", turn?.spokenReply)
@@ -280,7 +284,7 @@ class FastPathRouterTest {
     }
 
     @Test
-    fun `describe phrasing reverse-searches the description`() {
+    fun `describe phrasing reverse-searches the description`() = runTest {
         every { lexicon.reverseSearch(any(), any()) } returns listOf(1L to "acrophobia")
         val turn = router.tryHandle("describe: a fear of heights")
         assertEquals("Top matches for \"a fear of heights\": acrophobia.", turn?.spokenReply)
@@ -288,7 +292,7 @@ class FastPathRouterTest {
     }
 
     @Test
-    fun `reverse search with no matches says so without chips`() {
+    fun `reverse search with no matches says so without chips`() = runTest {
         every { lexicon.reverseSearch(any(), any()) } returns emptyList()
         val turn = router.tryHandle("what smells like rain")
         assertEquals("No words found for \"smell of rain\" in lexicon.", turn?.spokenReply)
@@ -296,10 +300,24 @@ class FastPathRouterTest {
     }
 
     @Test
-    fun `what does X mean still defines and is not stolen by reverse search`() {
+    fun `what does X mean still defines and is not stolen by reverse search`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy()
         val turn = router.tryHandle("what does melancholy mean")
         assertEquals("melancholy: a gloomy mood", turn?.spokenReply)
         verify(exactly = 0) { lexicon.reverseSearch(any(), any()) }
+    }
+
+    // -- SW-j9: tryHandle is suspend; cancellation must propagate, not
+    // masquerade as a pin failure --------------------------------------
+
+    @Test fun `a cancelled pin propagates cancellation instead of reporting a pin failure`() {
+        val cancellingRouter = FastPathRouter(
+            lexicon, voice,
+            onPinWord = { throw CancellationException("turn cancelled") },
+        )
+        assertThrows(CancellationException::class.java) {
+            runBlocking { cancellingRouter.tryHandle("pin melancholy to my mind map") }
+        }
+        assertTrue(pinned.isEmpty())
     }
 }

@@ -353,10 +353,27 @@ class LocalGgufLlmProvider(
             RegexOption.DOT_MATCHES_ALL,
         )
 
+        /**
+         * Native sentinels the JNI generate entry can return (jni.cpp),
+         * matched exactly. The old `GGUF_[A-Z_]+` regex over-matched: any
+         * exact-match all-caps `GGUF_…` model reply threw instead of being
+         * spoken (SW-a1). Note the audit named three sentinels; the set
+         * below is all six the generate entry actually returns — the
+         * tokenize failure is reachable from the same entry point.
+         */
+        private val NATIVE_SENTINELS = setOf(
+            "GGUF_LOAD_FAILED",
+            "GGUF_INVALID_CONFIG",
+            "GGUF_TOKENIZE_FAILED",
+            "GGUF_CANCELLED",
+            "GGUF_DEADLINE",
+            "GGUF_DECODE_FAILED",
+        )
+
         /** Splits <tool_call>{json}</tool_call> blocks from the spoken reply. */
         fun parseGenerated(raw: String): LlmResponse {
             val result = raw.trim()
-            if (Regex("GGUF_[A-Z_]+").matches(result)) {
+            if (result in NATIVE_SENTINELS) {
                 throw OnDeviceAiException(
                     when (result) {
                         "GGUF_LOAD_FAILED" -> "The on-device model could not be loaded. Check storage or download it again in Settings."

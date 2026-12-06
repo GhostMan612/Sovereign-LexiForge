@@ -6,6 +6,7 @@ import com.sovereign.lexiforge.ai.ToolSpec
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -44,5 +45,17 @@ class ProviderSwapperTest {
         assertTrue(closeStarted.await(5, TimeUnit.SECONDS))
         releaseClose.countDown()
         assertTrue(closeFinished.await(5, TimeUnit.SECONDS))
+    }
+
+    // SW-j8: the synchronous teardown close runs before returning, so it
+    // cannot be dropped by the scope cancellation that follows it.
+    @Test fun `closeActiveSync closes before returning`() {
+        var closed = false
+        val provider = FakeProvider("old") { closed = true }
+        val swapper = ProviderSwapper(CoroutineScope(SupervisorJob() + Dispatchers.IO))
+        swapper.swapTo(provider)
+        swapper.closeActiveSync()
+        assertTrue(closed)
+        assertNull(swapper.active)
     }
 }

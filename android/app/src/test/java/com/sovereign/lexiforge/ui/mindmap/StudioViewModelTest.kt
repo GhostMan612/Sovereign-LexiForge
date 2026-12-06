@@ -427,6 +427,32 @@ class StudioViewModelTest {
         assertEquals(listOf(0, 1, 2), captured.captured.map { it.lineOrder })
     }
 
+    // SW-j7: trailing blank lines are a trailing newline, not a verse;
+    // interior stanza breaks are still preserved.
+    @Test fun `lyric save drops trailing empty lines but keeps interior stanza breaks`() = runTest(dispatcher) {
+        val vm = vm()
+        advanceUntilIdle()
+        vm.onLyricsChange("one\n\nthree\n\n")
+        advanceTimeBy(300L)
+        advanceUntilIdle()
+        val captured = slot<List<LyricLineEntity>>()
+        coVerify(exactly = 1) { dao.replaceLyrics(1, capture(captured)) }
+        assertEquals(listOf("one", "", "three"), captured.captured.map { it.text })
+        assertEquals(listOf(0, 1, 2), captured.captured.map { it.lineOrder })
+    }
+
+    // SW-j7: blank-only text saves as zero lines, not one phantom empty row.
+    @Test fun `blank-only lyrics save as zero lines`() = runTest(dispatcher) {
+        val vm = vm()
+        advanceUntilIdle()
+        vm.onLyricsChange("")
+        advanceTimeBy(300L)
+        advanceUntilIdle()
+        val captured = slot<List<LyricLineEntity>>()
+        coVerify(exactly = 1) { dao.replaceLyrics(1, capture(captured)) }
+        assertTrue(captured.captured.isEmpty())
+    }
+
     @Test fun `a new lemma seeds again after every node is deleted`() = runTest(dispatcher) {
         val vm = vm()
         advanceUntilIdle()

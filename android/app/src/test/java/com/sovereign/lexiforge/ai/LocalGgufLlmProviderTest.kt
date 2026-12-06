@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -82,6 +83,29 @@ class LocalGgufLlmProviderTest {
     @Test(expected = OnDeviceAiException::class)
     fun `native failures are errors not speakable content`() {
         LocalGgufLlmProvider.parseGenerated("GGUF_LOAD_FAILED")
+    }
+
+    // SW-a1: the old GGUF_[A-Z_]+ regex over-matched; only the real native
+    // sentinels throw, a GGUF-looking model reply is spoken.
+    @Test fun `an exact-match GGUF-looking model reply is spoken, not treated as a native failure`() {
+        val response = LocalGgufLlmProvider.parseGenerated("GGUF_SOMETHING_ELSE")
+        assertEquals("GGUF_SOMETHING_ELSE", response.content)
+        assertTrue(response.toolCalls.isEmpty())
+    }
+
+    @Test fun `all real native sentinels are still errors`() {
+        for (sentinel in listOf(
+            "GGUF_LOAD_FAILED",
+            "GGUF_INVALID_CONFIG",
+            "GGUF_TOKENIZE_FAILED",
+            "GGUF_CANCELLED",
+            "GGUF_DEADLINE",
+            "GGUF_DECODE_FAILED",
+        )) {
+            assertThrows(OnDeviceAiException::class.java) {
+                LocalGgufLlmProvider.parseGenerated(sentinel)
+            }
+        }
     }
 
     private val tools = listOf(

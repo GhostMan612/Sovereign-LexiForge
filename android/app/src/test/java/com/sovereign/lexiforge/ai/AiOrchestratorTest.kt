@@ -26,7 +26,7 @@ class AiOrchestratorTest {
         store.appendMemory("I like chopper flow")
         var telemetry = PersonaTelemetry(97, "2-1-4-2")
         val aware = AiOrchestrator(router, tools, llm, contextBudgetChars = 1000, personaStore = store, liveSession = { telemetry })
-        every { router.tryHandle(any(), any()) } returns null
+        coEvery { router.tryHandle(any(), any()) } returns null
         val captured = mutableListOf<String>()
         val call = ToolCall("remember_preference", mapOf("fact" to "I love Greek roots"))
         coEvery { llm.complete(any(), capture(captured), any()) } returnsMany listOf(
@@ -85,7 +85,7 @@ class AiOrchestratorTest {
 
     @Test
     fun `fast path bypasses the language model`() = runTest {
-        every { router.tryHandle(any()) } returns AssistantTurn("fast answer")
+        coEvery { router.tryHandle(any()) } returns AssistantTurn("fast answer")
         val result = orchestrator.handleUserUtterance("define heart")
         assertEquals("fast answer", result.spokenReply)
         coVerify(exactly = 0) { llm.complete(any(), any(), any()) }
@@ -93,7 +93,7 @@ class AiOrchestratorTest {
 
     @Test
     fun `tool results are fed back before the final answer`() = runTest {
-        every { router.tryHandle(any()) } returns null
+        coEvery { router.tryHandle(any()) } returns null
         val call = ToolCall("lookup_word", mapOf("lemma" to "heart"))
         coEvery { llm.complete(any(), any(), any()) } returnsMany listOf(
             LlmResponse(toolCalls = listOf(call)),
@@ -110,7 +110,7 @@ class AiOrchestratorTest {
 
     @Test
     fun `loop is bounded to max hops`() = runTest {
-        every { router.tryHandle(any()) } returns null
+        coEvery { router.tryHandle(any()) } returns null
         val call = ToolCall("find_rhymes", mapOf("word" to "night"))
         coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(toolCalls = listOf(call))
         coEvery { tools.execute(any()) } returns "light"
@@ -123,7 +123,7 @@ class AiOrchestratorTest {
 
     @Test
     fun `refusal prose triggers a deterministic tool answer, never a spoken refusal`() = runTest {
-        every { router.tryHandle(any()) } returns null
+        coEvery { router.tryHandle(any()) } returns null
         val call = ToolCall("find_rhymes", mapOf("word" to "melancholy"))
         every { router.detectPrefetch(any(), any()) } returns call
         coEvery { tools.execute(call) } returns "holly,molly,jolly"
@@ -140,7 +140,7 @@ class AiOrchestratorTest {
 
     @Test
     fun `rag-lite prefetch grounds hop zero and the guard speaks the grounded answer`() = runTest {
-        every { router.tryHandle(any()) } returns null
+        coEvery { router.tryHandle(any()) } returns null
         val call = ToolCall("lookup_word", mapOf("lemma" to "heart"))
         every { router.detectPrefetch(any(), any()) } returns call
         coEvery { tools.execute(call) } returns "heart (noun, 1 syl): organ"
@@ -158,7 +158,7 @@ class AiOrchestratorTest {
 
     @Test
     fun `guard applies with non-empty history, ungrounded prose never spoken verbatim`() = runTest {
-        every { router.tryHandle(any()) } returns null
+        coEvery { router.tryHandle(any()) } returns null
         val call = ToolCall("find_rhymes", mapOf("word" to "melancholy"))
         every { router.detectPrefetch(any(), any()) } returns call
         coEvery { tools.execute(call) } returns "holly,molly,jolly"
@@ -178,7 +178,7 @@ class AiOrchestratorTest {
 
     @Test
     fun `duplicate speak_word from the model is skipped, not spoken twice`() = runTest {
-        every { router.tryHandle(any()) } returns null
+        coEvery { router.tryHandle(any()) } returns null
         val speakCall = ToolCall("speak_word", mapOf("word" to "melancholy", "mode" to "sound_it_out"))
         every { router.detectPrefetch(any(), any()) } returns speakCall
         coEvery { tools.execute(speakCall) } returns "spoken:melancholy"
@@ -197,7 +197,7 @@ class AiOrchestratorTest {
 
     @Test
     fun `prose after a speak_word in the history is silenced, guard path`() = runTest {
-        every { router.tryHandle(any()) } returns null
+        coEvery { router.tryHandle(any()) } returns null
         val prefetchCall = ToolCall("lookup_word", mapOf("lemma" to "melancholy"))
         every { router.detectPrefetch(any(), any()) } returns prefetchCall
         coEvery { tools.execute(prefetchCall) } returns "melancholy (noun, 4 syl): a gloomy mood"
@@ -217,7 +217,7 @@ class AiOrchestratorTest {
 
     @Test
     fun `prose with no prefetch is silenced when history holds speak_word`() = runTest {
-        every { router.tryHandle(any()) } returns null
+        coEvery { router.tryHandle(any()) } returns null
         val speakCall = ToolCall("speak_word", mapOf("word" to "heart", "mode" to "sound_it_out"))
         val lookupCall = ToolCall("lookup_word", mapOf("lemma" to "heart"))
         coEvery { tools.execute(speakCall) } returns "spoken:heart"
@@ -235,7 +235,7 @@ class AiOrchestratorTest {
 
     @Test
     fun `quoted chips are validated against the lexicon`() = runTest {
-        every { router.tryHandle(any()) } returns null
+        coEvery { router.tryHandle(any()) } returns null
         coEvery { tools.execute(ToolCall("lookup_word", mapOf("lemma" to "zebra"))) } returns "not_found"
         coEvery { tools.execute(ToolCall("lookup_word", mapOf("lemma" to "heart"))) } returns
             "heart (noun, 1 syl): organ"
@@ -251,7 +251,7 @@ class AiOrchestratorTest {
 
     @Test
     fun `widened refusal patterns trigger the grounded path`() = runTest {
-        every { router.tryHandle(any()) } returns null
+        coEvery { router.tryHandle(any()) } returns null
         val call = ToolCall("find_rhymes", mapOf("word" to "melancholy"))
         every { router.detectPrefetch(any(), any()) } returns call
         coEvery { tools.execute(call) } returns "holly,molly,jolly"
@@ -273,7 +273,7 @@ class AiOrchestratorTest {
 
     @Test
     fun `refusal with no resolvable target word gets the generic grounded fallback`() = runTest {
-        every { router.tryHandle(any()) } returns null
+        coEvery { router.tryHandle(any()) } returns null
         every { router.detectDomain(any()) } returns LexiconDomain.RHYME
         coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(
             content = "I don't know.",
@@ -289,7 +289,7 @@ class AiOrchestratorTest {
 
     @Test
     fun `refusal for a non-domain question is spoken as-is`() = runTest {
-        every { router.tryHandle(any()) } returns null
+        coEvery { router.tryHandle(any()) } returns null
         every { router.detectDomain(any()) } returns null
         coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(
             content = "I don't know.",
@@ -301,7 +301,7 @@ class AiOrchestratorTest {
 
     @Test
     fun `tool context is trimmed to the LITE budget`() = runTest {
-        every { router.tryHandle(any()) } returns null
+        coEvery { router.tryHandle(any()) } returns null
         val lite = AiOrchestrator(router, tools, llm, contextBudgetChars = ToolContextBudget.LITE_CONTEXT_BUDGET_CHARS)
         val call = ToolCall("lookup_word", mapOf("lemma" to "heart"))
         val capturedContext = mutableListOf<String>()
