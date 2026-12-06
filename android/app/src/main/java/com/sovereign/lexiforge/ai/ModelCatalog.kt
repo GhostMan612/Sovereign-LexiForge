@@ -10,6 +10,8 @@ enum class GgufTier(
     val expectedSha256: String,
     val nCtx: Int,
     val description: String,
+    /** Parameter count in billions — the suggester's fit input (0.5 / 1.5 / 3.0). */
+    val paramsB: Double,
 ) {
     LITE(
         label = "LITE",
@@ -20,6 +22,7 @@ enum class GgufTier(
         expectedSha256 = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
         nCtx = 1024,
         description = "0.5B · ~0.5 GB · fastest on 4 GB devices",
+        paramsB = 0.5,
     ),
     BALANCED(
         label = "BALANCED",
@@ -30,6 +33,7 @@ enum class GgufTier(
         expectedSha256 = "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
         nCtx = 2048,
         description = "1.5B · ~1.1 GB · best quality/size balance",
+        paramsB = 1.5,
     ),
     PRO(
         label = "PRO",
@@ -40,11 +44,36 @@ enum class GgufTier(
         expectedSha256 = "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d",
         nCtx = 2048,
         description = "3B · ~2.1 GB · highest quality, 8 GB+ devices",
+        paramsB = 3.0,
     ),
     ;
 
     companion object {
         fun fromFileName(name: String): GgufTier? =
             values().firstOrNull { it.fileName.equals(name, ignoreCase = true) }
+
+        /**
+         * Shared-store scan/suggest (spec §6, §12): the catalog's tiers as
+         * download candidates — present files come from the shared-folder
+         * scan ([SharedGgufStore.scan]) and are passed in as [present].
+         * Never suggests a 3B+ model on a device with 8 GB RAM or less.
+         */
+        fun catalogCandidates(): List<ModelCandidate> = values().map { tier ->
+            ModelCandidate(
+                file = tier.fileName,
+                name = tier.label,
+                paramsB = tier.paramsB,
+                bytes = tier.expectedBytes,
+                quant = "Q4_K_M",
+                fileType = 15, // GGUF MOSTLY_Q4_K_M
+                verified = false,
+                present = false,
+                tier = tier,
+            )
+        }
+
+        /** Suggest the best-fitting model for [profile] from [present] scanned files plus the catalog. */
+        fun suggest(profile: DeviceProfile, present: List<ModelCandidate>): Suggestion =
+            ModelSuggester.suggest(catalogCandidates() + present, profile)
     }
 }

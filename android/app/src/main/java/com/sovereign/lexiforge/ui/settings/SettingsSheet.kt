@@ -1,5 +1,7 @@
 package com.sovereign.lexiforge.ui.settings
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -54,10 +56,14 @@ import androidx.compose.ui.unit.dp
 import com.sovereign.lexiforge.LexiForgeApp
 import com.sovereign.lexiforge.R
 import com.sovereign.lexiforge.ai.AiEngineMode
+import com.sovereign.lexiforge.ai.DeviceProfile
 import com.sovereign.lexiforge.ai.DeviceSpecInspector
 import com.sovereign.lexiforge.ai.DownloadState
 import com.sovereign.lexiforge.ai.GgufTier
 import com.sovereign.lexiforge.ai.LocalGgufLlmProvider
+import com.sovereign.lexiforge.ai.ModelCandidate
+import com.sovereign.lexiforge.ai.SharedGgufStore
+import com.sovereign.lexiforge.ai.Suggestion
 import com.sovereign.lexiforge.ai.PersonaFile
 import com.sovereign.lexiforge.ai.PersonaMemoryStore
 import com.sovereign.lexiforge.data.lexicon.LexiconTier
@@ -132,6 +138,58 @@ fun SettingsSheet(
     var selectedBackground by remember { mutableStateOf(app.settings.loadBackgroundTheme()) }
     var showFontLicenses by rememberSaveable { mutableStateOf(false) }
 
+    // ---- Shared GGUF store (spec §2, §10) ----
+    val sharedStore = app.sharedGgufStore
+    var hasSharedGrant by remember { mutableStateOf(sharedStore.hasGrant()) }
+    var sharedFolderLabel by remember { mutableStateOf<String?>(null) }
+    var sharedScan by remember { mutableStateOf<SharedGgufStore.ScanResult?>(null) }
+    var sharedSuggestion by remember { mutableStateOf<Suggestion?>(null) }
+    var pendingMigrations by remember { mutableStateOf<List<SharedGgufStore.LegacyModel>>(emptyList()) }
+    /** (file, sha256) awaiting the §11 unknown-model confirmation dialog. */
+    var unknownToConfirm by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    fun refreshShared() {
+        scope.launch {
+            hasSharedGrant = sharedStore.hasGrant()
+            sharedFolderLabel = withContext(Dispatchers.IO) { sharedStore.parentDisplayName() }
+            pendingMigrations = withContext(Dispatchers.IO) { sharedStore.pendingMigrations() }
+            if (hasSharedGrant) {
+                val scan = withContext(Dispatchers.IO) { sharedStore.scan() }
+                sharedScan = scan
+                val present = scan.models.map { info ->
+                    ModelCandidate(
+                        file = info.file,
+                        name = info.name,
+                        paramsB = info.paramsB,
+                        bytes = info.bytes,
+                        quant = info.quant,
+                        fileType = 15, // GGUF MOSTLY_Q4_K_M
+                        verified = info.verified,
+                        present = true,
+                        tier = GgufTier.fromFileName(info.file),
+                    )
+                }
+                sharedSuggestion = GgufTier.suggest(
+                    DeviceProfile(totalRamMb = spec.totalRamMb, availableRamMb = spec.availableRamMb, cpuCores = spec.cpuCores),
+                    present,
+                )
+            } else {
+                sharedScan = null
+                sharedSuggestion = null
+            }
+        }
+    }
+
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching { sharedStore.adoptTreeUri(uri) }
+            .onSuccess {
+                hasSharedGrant = true
+                refreshShared()
+            }
+            .onFailure { settingsError = it.message ?: "Could not use that folder" }
+    }
+
     fun refreshMeta() {
         scope.launch {
             meta = withContext(Dispatchers.IO) { app.lexiconRepo.readMeta() }
@@ -141,7 +199,7 @@ fun SettingsSheet(
         }
     }
 
-    LaunchedEffect(Unit) { refreshMeta() }
+    LaunchedEffect(Unit) { refreshMeta(); refreshShared() }
     LaunchedEffect(lexDownloadState) {
         if (lexDownloadState is com.sovereign.lexiforge.data.lexicon.LexiconDownloadState.Done) {
             app.lexiconDownloadManager.consumeDone()
@@ -151,12 +209,17 @@ fun SettingsSheet(
     LaunchedEffect(Unit, downloadState) {
         ggufModels.clear()
         ggufModels.addAll(LocalGgufLlmProvider(app).modelInfo())
+        // A SAF scan on every progress tick would hammer the provider
+        // mid-download; refresh only on terminal states (and first open).
+        if (downloadState !is DownloadState.Downloading) refreshShared()
         // A finished download becomes the selected model so the next turn uses it.
         val done = downloadState as? DownloadState.Done
-        if (done != null) {
-            app.settings.saveSelectedGgufFile(done.file.name)
-            config = config.copy(selectedGgufFile = done.file.name)
-            selectedTier = GgufTier.fromFileName(done.file.name) ?: selectedTier
+        val doneShared = downloadState as? DownloadState.DoneShared
+        val doneName = done?.file?.name ?: doneShared?.fileName
+        if (doneName != null) {
+            app.settings.saveSelectedGgufFile(doneName)
+            config = config.copy(selectedGgufFile = doneName)
+            selectedTier = GgufTier.fromFileName(doneName) ?: selectedTier
             app.configureAi(app.settings.load())
             // One-shot: reopening Settings must never replay this completion.
             app.modelDownloadManager.consumeDone()
@@ -299,11 +362,14 @@ fun SettingsSheet(
                         when (config.engineMode) {
                             AiEngineMode.OFFLINE_FAST_PATH -> "No network: deterministic dictionary, rhyme and root lookup."
                             AiEngineMode.CLOUD_AI -> "Optional hybrid path: grounded tool loop over an OpenAI-compatible cloud endpoint."
-                            AiEngineMode.ONBOARD_GGUF -> if (ggufModels.isEmpty()) {
-                                "No model installed. Download your recommended GGUF in On-Device AI below."
-                            } else {
-                                "Detected: " + ggufModels.joinToString(", ") { (name, bytes) ->
-                                    "$name (${"%.0f".format(bytes / 1_048_576f)} MB)"
+                            AiEngineMode.ONBOARD_GGUF -> {
+                                val allModels = ggufModels + (sharedScan?.models?.map { it.file to it.bytes } ?: emptyList())
+                                if (allModels.isEmpty()) {
+                                    "No model installed. Download your recommended GGUF in On-Device AI below."
+                                } else {
+                                    "Detected: " + allModels.joinToString(", ") { (name, bytes) ->
+                                        "$name (${"%.0f".format(bytes / 1_048_576f)} MB)"
+                                    }
                                 }
                             }
                         },
@@ -362,6 +428,130 @@ fun SettingsSheet(
                     }
                     Spacer(Modifier.height(8.dp))
                     Text("Recommended: ${spec.tier.label} — ${spec.tier.description}", color = LivingGold)
+                    Spacer(Modifier.height(8.dp))
+                    // Shared GGUF store (spec §2, §10): one .Sovereign_GGUFs
+                    // folder shared by every Sovereign app. Models download
+                    // into it and load from it by file descriptor — never
+                    // copied to app cache, never downloaded privately.
+                    Text("Shared Model Folder", color = LivingGold, fontWeight = FontWeight.SemiBold)
+                    if (!hasSharedGrant) {
+                        Text(
+                            "Models live in one shared folder (.Sovereign_GGUFs) so every Sovereign app " +
+                                "can use them without re-downloading. Pick a folder — Documents is recommended.",
+                            color = InkMuted,
+                        )
+                        OutlinedButton(
+                            onClick = { folderPicker.launch(null) },
+                            border = BorderStroke(1.dp, LivingGold),
+                        ) { Text("Choose Shared Folder", color = LivingGold) }
+                    } else {
+                        Text("Folder: ${sharedFolderLabel ?: "…"} / .Sovereign_GGUFs", color = InkMuted)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { folderPicker.launch(null) }) { Text("Change folder") }
+                            TextButton(onClick = { refreshShared() }) { Text("Rescan") }
+                        }
+                        when (val suggestion = sharedSuggestion) {
+                            is Suggestion.Recommended -> Text(
+                                "Suggested: ${suggestion.candidate.name ?: suggestion.candidate.file} — ${suggestion.reason}",
+                                color = LivingGold,
+                            )
+                            is Suggestion.NoneAvailable -> Text(
+                                suggestion.reason,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            null -> Unit
+                        }
+                        val scan = sharedScan
+                        if (scan != null && scan.models.isNotEmpty()) {
+                            Text("Shared models:", color = InkMuted)
+                            scan.models.forEach { info ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "${info.name ?: info.file} (${info.bytes / 1_048_576} MB" +
+                                            (info.quant?.let { " · $it" } ?: "") +
+                                            (if (info.verified) " · verified" else " · unverified") +
+                                            ")" +
+                                            if (info.file == config.selectedGgufFile) " · selected" else "",
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    val sha = info.sha256
+                                    val isUnknown = GgufTier.fromFileName(info.file) == null &&
+                                        sha != null && !sharedStore.isUnknownConfirmed(sha)
+                                    if (isUnknown && sha != null) {
+                                        TextButton(onClick = { unknownToConfirm = info.file to sha }) {
+                                            Text("Confirm")
+                                        }
+                                    }
+                                    TextButton(onClick = {
+                                        scope.launch(Dispatchers.IO) {
+                                            app.modelDownloadManager.delete(info.file)
+                                            refreshShared()
+                                        }
+                                        if (info.file == config.selectedGgufFile) {
+                                            app.settings.saveSelectedGgufFile(null)
+                                            config = config.copy(selectedGgufFile = null)
+                                            app.configureAi(app.settings.load())
+                                        }
+                                    }) { Text("Delete") }
+                                }
+                            }
+                        }
+                        if (scan != null && scan.unrecognized.isNotEmpty()) {
+                            Text(
+                                "Unrecognized files (not GGUF — never suggested or loaded): " +
+                                    scan.unrecognized.joinToString(", "),
+                                color = InkMuted,
+                            )
+                        }
+                        // One-time migration (spec §9): legacy filesDir/models
+                        // models move into the shared folder — copy, verify,
+                        // delete the original. A declined model re-prompts
+                        // only on the next app update, never on every launch.
+                        pendingMigrations.forEach { legacy ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "Move ${legacy.file.name} (${legacy.bytes / 1_048_576} MB) to the shared folder?",
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = {
+                                    scope.launch(Dispatchers.IO) {
+                                        runCatching { sharedStore.migrateOne(legacy) }
+                                            .onFailure { settingsError = it.message ?: "Migration failed" }
+                                        refreshShared()
+                                    }
+                                }) { Text("Move") }
+                                TextButton(onClick = {
+                                    sharedStore.markDeclined(legacy.file.name)
+                                    pendingMigrations = pendingMigrations - legacy
+                                }) { Text("Not now") }
+                            }
+                        }
+                    }
+                    // §11: a file no catalog knows loads only after the user
+                    // confirms its hash, naming the file and its SHA-256.
+                    unknownToConfirm?.let { (file, sha) ->
+                        AlertDialog(
+                            onDismissRequest = { unknownToConfirm = null },
+                            title = { Text("Load an unknown model?") },
+                            text = {
+                                Text(
+                                    "$file is not a known catalog model. Its SHA-256 is:\n$sha\n\n" +
+                                        "Only confirm if you put this file there yourself and trust its source. " +
+                                        "The confirmation is recorded so you are not asked again.",
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    sharedStore.confirmUnknown(sha)
+                                    unknownToConfirm = null
+                                    refreshShared()
+                                }) { Text("Confirm") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { unknownToConfirm = null }) { Text("Cancel") }
+                            },
+                        )
+                    }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -386,12 +576,20 @@ fun SettingsSheet(
                     }
                     Spacer(Modifier.height(8.dp))
                     Button(
-                        onClick = { app.modelDownloadManager.download(selectedTier) },
+                        onClick = {
+                            // Shared flow: with a folder set up the download
+                            // lands in .Sovereign_GGUFs; without one the
+                            // button opens the folder picker — models are
+                            // never downloaded privately as a silent fallback.
+                            if (hasSharedGrant) app.modelDownloadManager.downloadShared(selectedTier)
+                            else folderPicker.launch(null)
+                        },
                         enabled = downloadState !is DownloadState.Downloading,
                         colors = ButtonDefaults.buttonColors(containerColor = LivingGold, contentColor = ObsidianBg),
                     ) {
                         Text(
-                            if (selectedTier == spec.tier) "Download Recommended Model"
+                            if (!hasSharedGrant) "Choose Shared Folder to Download"
+                            else if (selectedTier == spec.tier) "Download Recommended Model"
                             else "Download ${selectedTier.label} (${selectedTier.sizeMb} MB)"
                         )
                     }
@@ -407,6 +605,7 @@ fun SettingsSheet(
                         }
                         is DownloadState.Failed -> Text(state.message, color = MaterialTheme.colorScheme.error)
                         is DownloadState.Done -> Text("Installed ${state.file.name}", color = InkMuted)
+                        is DownloadState.DoneShared -> Text("Installed ${state.fileName} in the shared folder", color = InkMuted)
                         is DownloadState.Cancelled, DownloadState.Idle -> Unit
                     }
                     if (ggufModels.isNotEmpty()) {
@@ -420,7 +619,10 @@ fun SettingsSheet(
                                     modifier = Modifier.weight(1f),
                                 )
                                 TextButton(onClick = {
-                                    app.modelDownloadManager.delete(name)
+                                    scope.launch(Dispatchers.IO) {
+                                        app.modelDownloadManager.delete(name)
+                                        refreshShared()
+                                    }
                                     ggufModels.removeAll { it.first == name }
                                     if (name == config.selectedGgufFile) {
                                         app.settings.saveSelectedGgufFile(null)

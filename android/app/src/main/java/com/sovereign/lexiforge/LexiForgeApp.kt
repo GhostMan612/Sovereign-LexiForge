@@ -13,6 +13,7 @@ import com.sovereign.lexiforge.ai.DeviceSpec
 import com.sovereign.lexiforge.ai.DeviceSpecInspector
 import com.sovereign.lexiforge.ai.FastPathRouter
 import com.sovereign.lexiforge.ai.ModelDownloadManager
+import com.sovereign.lexiforge.ai.SharedGgufStore
 import com.sovereign.lexiforge.ai.LocalGgufLlmProvider
 import com.sovereign.lexiforge.ai.LexiconToolRegistry
 import com.sovereign.lexiforge.ai.NavigationEvent
@@ -99,7 +100,9 @@ class LexiForgeApp : Application() {
 
     val settings: AiSettings by lazy { AiSettings(this) }
     val deviceSpec: DeviceSpec by lazy { DeviceSpecInspector(this).inspect() }
-    val modelDownloadManager: ModelDownloadManager by lazy { ModelDownloadManager(this) }
+    /** The shared GGUF store (spec §2): one `.Sovereign_GGUFs` folder picked once by the user, shared by every Sovereign app. */
+    val sharedGgufStore: SharedGgufStore by lazy { SharedGgufStore(this) }
+    val modelDownloadManager: ModelDownloadManager by lazy { ModelDownloadManager(this, sharedStore = sharedGgufStore) }
     val personaStore: PersonaMemoryStore by lazy { PersonaMemoryStore(this) }
 
     private lateinit var fastPath: FastPathRouter
@@ -237,6 +240,7 @@ class LexiForgeApp : Application() {
                 recommendedTier = deviceSpec.tier,
                 onDebugLog = { msg -> if (BuildConfig.DEBUG) Log.d("LexiForgeAI", msg) },
                 personaStore = personaStore,
+                sharedStore = sharedGgufStore,
             )
             AiEngineMode.OFFLINE_FAST_PATH -> StubOfflineLlmProvider()
         }

@@ -1,6 +1,7 @@
 package com.sovereign.lexiforge.ai
 
 import android.content.Context
+import android.os.ParcelFileDescriptor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,10 +32,30 @@ class LocalGgufLlmProvider(
     private val recommendedTier: GgufTier = GgufTier.LITE,
     private val onDebugLog: ((String) -> Unit)? = null,
     private val personaStore: PersonaMemoryStore? = null,
+    /** When set, models resolve from the shared folder first (spec §8, §12); legacy filesDir/models is the fallback. */
+    private val sharedStore: SharedGgufStore? = null,
 ) : LlmProvider {
     override val providerName: String = "On-Board GGUF (llama.cpp)"
 
     private val modelDir = File(context.filesDir, "models")
+
+    /**
+     * Shared-store fd hold (spec §8): the native engine loads from a
+     * `/proc/self/fd/<n>` path and stats it on later turns, so the
+     * ParcelFileDescriptor must stay open for the model's lifetime. It is
+     * closed only in [close] (after nativeClose) or when a different model
+     * is resolved. Reused across turns for the same file.
+     */
+    private var heldModelPfd: ParcelFileDescriptor? = null
+    private var heldModelFile: String? = null
+
+    /** A model resolved to a loadable path — legacy file or shared-folder fd. */
+    sealed interface ResolvedModel {
+        val displayName: String
+        val path: String
+        data class Legacy(override val path: String, override val displayName: String) : ResolvedModel
+        data class Shared(override val path: String, override val displayName: String, val sha256: String?) : ResolvedModel
+    }
 
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
@@ -109,13 +130,124 @@ class LocalGgufLlmProvider(
             ?.sortedBy { it.first }
             ?: emptyList()
 
+    /**
+     * Resolve the model for this turn (spec §8, §12). When a shared folder
+     * grant is held, the shared scan wins: the explicit [selectedModel] when
+     * it is present there, otherwise the suggester's pick. Verification
+     * failures throw [OnDeviceAiException] — a mismatched file is never
+     * loaded, and never silently replaced by another model. When no shared
+     * model resolves (no grant, nothing present, suggestion is a download),
+     * the legacy filesDir/models selection is the fallback, so un-migrated
+     * models keep working until the user moves them.
+     */
+    private suspend fun resolveModel(): ResolvedModel? {
+        val store = sharedStore
+        if (store != null && store.hasGrant()) {
+            val scan = store.scan()
+            val profile = runCatching { DeviceSpecInspector(context).inspect() }
+                .map { DeviceProfile(totalRamMb = it.totalRamMb, availableRamMb = it.availableRamMb, cpuCores = it.cpuCores) }
+                .getOrElse { DeviceProfile(totalRamMb = 0L, availableRamMb = 0L, cpuCores = 0) }
+            val chosen: SharedGgufStore.ModelInfo? = if (selectedModel != null) {
+                scan.models.firstOrNull { it.file == selectedModel }
+            } else {
+                val present = scan.models.map { info ->
+                    ModelCandidate(
+                        file = info.file,
+                        name = info.name,
+                        paramsB = info.paramsB,
+                        bytes = info.bytes,
+                        quant = info.quant,
+                        fileType = 15, // GGUF MOSTLY_Q4_K_M
+                        verified = info.verified,
+                        present = true,
+                        tier = GgufTier.fromFileName(info.file),
+                    )
+                }
+                when (val suggestion = GgufTier.suggest(profile, present)) {
+                    // Only a present model can load; a download recommendation
+                    // or nothing-fitting falls through to the legacy dir.
+                    is Suggestion.Recommended ->
+                        if (suggestion.candidate.present) scan.models.firstOrNull { it.file == suggestion.candidate.file } else null
+                    is Suggestion.NoneAvailable -> null
+                }
+            }
+            if (chosen != null) return verifyAndOpenShared(store, chosen)
+        }
+        val selected = selectModelFile(modelInfo(), selectedModel, recommendedTier) ?: return null
+        return ResolvedModel.Legacy(File(modelDir, selected).absolutePath, selected)
+    }
+
+    /**
+     * Verify-before-load (spec §8) + fd hold. The catalog SHA-256 is
+     * authoritative for catalog tiers: a file the index already marks
+     * verified against that pin loads without a re-hash; any other file is
+     * stream-hashed and compared, then recorded verified on a match. A
+     * mismatch throws — the file is never loaded. A file no catalog knows
+     * loads only after the user confirms its hash in Settings (§11).
+     * The model is never copied to app cache for loading.
+     */
+    private fun verifyAndOpenShared(store: SharedGgufStore, info: SharedGgufStore.ModelInfo): ResolvedModel {
+        val tier = GgufTier.fromFileName(info.file)
+        val expectedSha = tier?.expectedSha256
+        val sha: String? = when {
+            info.verified && expectedSha != null &&
+                info.sha256?.equals(expectedSha, ignoreCase = true) == true -> info.sha256
+            expectedSha != null -> {
+                // The index's recorded SHA is advisory, never trusted here:
+                // a false entry claiming the pin would bypass verification.
+                // Stream-hash the actual file, compare to the catalog pin,
+                // record verified on a match (later loads then skip the hash).
+                val actual = runCatching { store.sha256Of(info.uri) }.getOrNull()
+                    ?: throw OnDeviceAiException("Model failed verification: ${info.file} could not be read for hashing.")
+                if (!actual.equals(expectedSha, ignoreCase = true)) {
+                    throw OnDeviceAiException(
+                        "Model failed verification: ${info.file} does not match the expected SHA-256. It will not be loaded.",
+                    )
+                }
+                store.recordVerified(info.file, actual)
+                actual
+            }
+            else -> {
+                // No catalog pin exists for this file, so the recorded SHA
+                // (computed by a scan streaming the file) is what the
+                // confirmation dialog shows. Re-hashing a multi-GB file on
+                // every turn would make confirmed-unknown models unusable.
+                val actual = info.sha256 ?: runCatching { store.sha256Of(info.uri) }.getOrNull()
+                    ?: throw OnDeviceAiException("Model failed verification: ${info.file} could not be read for hashing.")
+                if (!store.isUnknownConfirmed(actual)) {
+                    throw UnknownModelConfirmationRequired(info.file, actual)
+                }
+                actual
+            }
+        }
+        // Reuse the held fd across turns for the same file; open a new one
+        // only when the model changes. The fd stays open while the model is
+        // loaded — the native engine stats the /proc/self/fd path.
+        if (heldModelFile != info.file || heldModelPfd == null) {
+            heldModelPfd?.let { runCatching { it.close() } }
+            heldModelPfd = store.openModelFd(info)
+            heldModelFile = info.file
+        }
+        val pfd = heldModelPfd
+            ?: throw OnDeviceAiException("Could not open ${info.file} in the shared folder.")
+        return ResolvedModel.Shared(store.fdPath(pfd), info.file, sha)
+    }
+
     override suspend fun complete(
         prompt: String,
         toolContextJson: String,
         tools: List<ToolSpec>,
     ): LlmResponse = withContext(Dispatchers.Default) {
-        val selected = selectModelFile(modelInfo(), selectedModel, recommendedTier)
-        if (selected == null) {
+        val resolved = try {
+            resolveModel()
+        } catch (e: UnknownModelConfirmationRequired) {
+            return@withContext LlmResponse(
+                content = "The model ${e.file} is not a known catalog model (SHA-256 ${e.sha256}). " +
+                    "Confirm it in Settings → Models before loading.",
+                requiresModelSetup = true,
+            )
+        }
+        if (resolved == null) {
             return@withContext LlmResponse(content = MODEL_SETUP_MESSAGE, requiresModelSetup = true)
         }
         if (!nativeAvailable) {
@@ -133,7 +265,7 @@ class LocalGgufLlmProvider(
             // generation — never a later one.
             val generationKey = beginGeneration()
             try {
-                val modelPath = File(modelDir, selected).absolutePath
+                val modelPath = resolved.path
                 // PF-1 (PF-M1): prompt budgeting (includes the native token
                 // count, which touches the model) and the native generate
                 // call, which loads the GGUF on the first turn and generates
@@ -169,9 +301,9 @@ class LocalGgufLlmProvider(
                     )
                 }
                 ensureActive()
-                onDebugLog?.invoke("model=$selected raw=${raw.take(500)}")
+                onDebugLog?.invoke("model=${resolved.displayName} raw=${raw.take(500)}")
                 val parsed = parseGenerated(raw)
-                onDebugLog?.invoke("model=$selected parsed calls=${parsed.toolCalls.map { it.name }} content=${parsed.content.take(200)}")
+                onDebugLog?.invoke("model=${resolved.displayName} parsed calls=${parsed.toolCalls.map { it.name }} content=${parsed.content.take(200)}")
                 parsed
             } finally {
                 endGeneration(generationKey)
@@ -203,6 +335,11 @@ class LocalGgufLlmProvider(
         // on a swapped-in provider; the key is what guarantees it.
         val key = currentGenerationKey
         if (nativeAvailable) runCatching { nativeClose(key) }
+        // Shared-store fd hold: close only after nativeClose — the engine
+        // stats the /proc/self/fd path while the model is loaded.
+        heldModelPfd?.let { runCatching { it.close() } }
+        heldModelPfd = null
+        heldModelFile = null
     }
 
     companion object {
@@ -452,3 +589,21 @@ class LocalGgufLlmProvider(
         private external fun nativeCancelGeneration(generationKey: Long)
     }
 }
+
+/**
+ * The chosen model is not in the catalog and the user has not confirmed its
+ * hash yet (spec §11). [complete] turns this into a "confirm it in
+ * Settings → Models" reply; the Settings screen shows the file and its
+ * SHA-256 and records the confirmation via
+ * [SharedGgufStore.confirmUnknown].
+ *
+ * Extends [IllegalStateException] directly: [OnDeviceAiException] is final
+ * and cannot be subclassed, and this is caught by name in [complete]
+ * before it could propagate anywhere an [OnDeviceAiException] catch
+ * would matter.
+ */
+class UnknownModelConfirmationRequired(val file: String, val sha256: String) :
+    IllegalStateException(
+        "Model $file is not a known catalog model (SHA-256 $sha256). " +
+            "Confirm it in Settings → Models before loading.",
+    )
