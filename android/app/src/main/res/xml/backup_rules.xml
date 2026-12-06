@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- BU-P1 (audit #25): API 26-30 companion to data_extraction_rules.xml.
+     The API 31+ rules file is ignored on Android 11 and lower, so this
+     <full-backup-content> file carries the same exclude-everything posture
+     for those devices (BU-m1). All nine platform domains excluded; see
+     BackupRulesTest for the contents assertion. -->
+<full-backup-content>
+    <exclude domain="root" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="external" path="." />
+    <exclude domain="device_root" path="." />
+    <exclude domain="device_file" path="." />
+    <exclude domain="device_database" path="." />
+    <exclude domain="device_sharedpref" path="." />
+</full-backup-content>
