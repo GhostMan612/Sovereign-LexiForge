@@ -27,6 +27,20 @@ set(GGML_VULKAN          OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(llama_cpp)
 
 add_library(lexiforge_llama SHARED jni.cpp)
+# GD-P1 (16 KB ELF alignment; Play blocks API 35+ updates from 1 Feb 2027):
+# pass the page-size linker flags explicitly. NDK r27 defaults to 4 KB, so
+# the flags stay explicit even if the NDK is later bumped to r28+ (whose
+# 16 KB default is only trusted once scripts/check_16kb.py proves it for
+# this exact toolchain -- see GD-M1). These flags cover only libraries built
+# by this CMake project (lexiforge_llama and the llama.cpp static libs
+# linked into it). Prebuilt .so files shipped inside AARs (the NDK's
+# libc++_shared.so, androidx.sqlite's bundled SQLite) are NOT rebuilt by
+# this flag; the gate script checks every .so in the assembled APK, so a
+# 4 KB prebuilt .so fails the gate instead of shipping silently.
+target_link_options(lexiforge_llama PRIVATE
+    "-Wl,-z,max-page-size=16384"
+    "-Wl,-z,common-page-size=16384"
+)
 target_include_directories(lexiforge_llama PRIVATE
     ${llama_cpp_SOURCE_DIR}/include
     ${llama_cpp_SOURCE_DIR}/ggml/include

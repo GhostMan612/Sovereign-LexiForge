@@ -1,6 +1,7 @@
 package com.sovereign.lexiforge.ui.etymology
 
 import android.app.Application
+import androidx.annotation.Keep
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sovereign.lexiforge.LexiForgeApp
@@ -19,6 +20,7 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 
 /** Loads the recursive ancestor chain for a seed word and manages bloomed descendant cousins. */
+@Keep
 class EtymologyViewModel internal constructor(
     application: Application,
     private val lexicon: LexiconRepository,

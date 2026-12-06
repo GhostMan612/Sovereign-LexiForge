@@ -43,6 +43,13 @@ android {
             // per Pack 3 §3.4's non-negotiable block.
             isShrinkResources = true
             isDebuggable = false
+            // GD-P2/GD-M3: keep full native debug symbols so release crashes
+            // stay retraceable via the mapping.txt / symbol upload. (SE-P4
+            // #73 already landed isShrinkResources + the proguard trim, so
+            // this PR adds only debugSymbolLevel here.)
+            ndk {
+                debugSymbolLevel = "FULL"
+            }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
