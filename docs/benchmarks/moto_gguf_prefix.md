@@ -6,6 +6,11 @@
 - Device: Moto G 2025, USB ADB serial `ZT4222BMWN`.
 - Engine: CPU-only llama.cpp, `qwen2.5-0.5b-instruct-q4_k_m.gguf` (491,400,032 bytes).
 - `nCtx=1024`, `nThreads=4`, `maxTokens=128`, optimized native Debug build (`-O3`).
+  > **Note (audit #15 H-LA-13 / LA-P1):** `nThreads=4` was the wrong thread
+  > count for this phone — the Dimensity 6300 has exactly 2 performance
+  > cores (2× A76 + 6× A55), so the figures below were measured with
+  > 2× P-core oversubscription (LA-M1). They may not reproduce at `-t 2`;
+  > the re-run at the corrected count is LA-P8 / LA-D10 (Glenn-side).
 - APK SHA-256: `7a5874ac9f03a6d18762e50b7530363f760500f97380b4549ffdf92ba944ae33`.
 - Both turns used PID **17820**; no engine switch or force-stop between turns.
 

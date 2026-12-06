@@ -30,11 +30,38 @@ class DeviceSpecInspectorTest {
     }
 
     @Test
-    fun `thread count is clamped to two through four`() {
-        assertEquals(2, DeviceSpecInspector.safeThreadsFor(2))
-        assertEquals(2, DeviceSpecInspector.safeThreadsFor(4))
-        assertEquals(3, DeviceSpecInspector.safeThreadsFor(6))
-        assertEquals(4, DeviceSpecInspector.safeThreadsFor(8))
-        assertEquals(4, DeviceSpecInspector.safeThreadsFor(16))
+    fun `detector returns 2 for a stubbed 2P+6E freq table`() {
+        // Dimensity 6300 shape: 2x 2.4 GHz A76 + 6x 2.0 GHz A55, in kHz.
+        // 2.0 / 2.4 = 83.3% < 85% threshold, so only the 2 fast cores count.
+        val freqs = listOf(2_400_000L, 2_400_000L) + List(6) { 2_000_000L }
+        assertEquals(2, DeviceSpecInspector.performanceCoresFromFreqs(freqs))
+    }
+
+    @Test
+    fun `unreadable freqs fall back to 2, never cores over 2`() {
+        // BG-M1: the empty-table case is the SELinux / missing-sysfs case.
+        assertEquals(2, DeviceSpecInspector.performanceCoresFromFreqs(emptyList()))
+        assertEquals(2, DeviceSpecInspector.FALLBACK_PERFORMANCE_CORES)
+    }
+
+    @Test
+    fun `detector never derives its answer from the table size`() {
+        // Regression guard for the LA-M1 shape: an 8-entry table must not
+        // yield 4 by halving, and a 16-entry table must not yield 8/4.
+        val eightSlow = List(8) { 1_000_000L } // single cluster -> capped 4 by count, not by /2
+        assertEquals(4, DeviceSpecInspector.performanceCoresFromFreqs(eightSlow))
+        val sixteenMixed = listOf(2_400_000L, 2_400_000L) + List(14) { 2_000_000L }
+        assertEquals(2, DeviceSpecInspector.performanceCoresFromFreqs(sixteenMixed))
+    }
+
+    @Test
+    fun `single fast core returns 1, single cluster caps at 4`() {
+        assertEquals(
+            1,
+            DeviceSpecInspector.performanceCoresFromFreqs(
+                listOf(2_400_000L) + List(7) { 2_000_000L },
+            ),
+        )
+        assertEquals(4, DeviceSpecInspector.performanceCoresFromFreqs(List(6) { 2_400_000L }))
     }
 }
