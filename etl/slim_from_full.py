@@ -86,8 +86,16 @@ def main() -> None:
     conn.close()
 
     gz = Path(str(args.out) + ".gz")
-    with args.out.open("rb") as source, gzip.open(gz, "wb", compresslevel=6) as target:
-        shutil.copyfileobj(source, target, length=1024 * 1024)
+    # SW-l1: write to a temp file and rename, so an interrupted run never
+    # truncates/destroys the previous good release artifact in place.
+    gz_tmp = Path(str(gz) + ".tmp")
+    try:
+        with args.out.open("rb") as source, gzip.open(gz_tmp, "wb", compresslevel=6) as target:
+            shutil.copyfileobj(source, target, length=1024 * 1024)
+        gz_tmp.replace(gz)
+    except BaseException:
+        gz_tmp.unlink(missing_ok=True)
+        raise
 
     conn = sqlite3.connect(args.out)
     print(f"slim DB: {args.out.stat().st_size / 1e6:.1f} MB (gzipped {gz.stat().st_size / 1e6:.1f} MB)")

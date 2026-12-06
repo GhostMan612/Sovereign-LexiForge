@@ -14,7 +14,15 @@ CREATE TABLE words (
     syllable_text TEXT,                 -- e.g. "mel·an·chol·y" for Sound-It-Out UI
     syllable_count INTEGER,
     stress_pattern TEXT,                -- e.g. "1020" (1=primary, 2=secondary, 0=unstressed)
-    freq_rank INTEGER NOT NULL DEFAULT 999999,
+    freq_rank INTEGER NOT NULL DEFAULT 80000,  -- SW-L3: was 999999, the same
+    -- value as the wordfreq-missing fallback sentinel (build_lexicon.py
+    -- SENTINEL_FREQ_RANK). That made "no rank supplied" indistinguishable
+    -- from "degraded build", so check_rank_distribution() could not gate on
+    -- it exactly. 80000 is wordfreq's own rank for an unknown word
+    -- (zipf_frequency() returns 0.0 -> int((8.0 - 0.0) * 10000)), i.e. the
+    -- honest "no frequency information" value. All production inserts set
+    -- freq_rank explicitly, so no shipped row changes; the app fingerprint
+    -- (REQUIRED_COLUMNS) checks column names only and is unaffected.
     first_era TEXT,                     -- e.g. "14c Middle English", "Old English"
     etymology_summary TEXT,
     UNIQUE(lemma_lower, pos)

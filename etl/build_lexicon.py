@@ -25,6 +25,15 @@ ETYM_TEMPLATES = {"inh", "inherited", "bor", "borrowed", "der", "derived", "cog"
 MORPHEME_TEMPLATES = {"affix", "af", "prefix", "pre", "suffix", "suf", "confix", "compound", "com"}
 REL_MAP = {"synonyms": "SYN", "antonyms": "ANT", "hypernyms": "HYPER", "hyponyms": "HYPO", "derived": "DERIVED"}
 
+# SW-L3: the freq_rank value main() assigns when wordfreq is unavailable
+# (--allow-no-wordfreq). A genuine wordfreq build never produces it:
+# zipf_frequency() returns 0.0 for unknown words, i.e. rank 80000 at most
+# (verified against the shipped lexicon.db: 933,629 words, max rank 80000,
+# zero rows at this value) — and the schema default is 80000 too, so no row
+# can acquire it by omission either. Any row carrying it means the build ran
+# degraded, so check_rank_distribution() refuses to finalize such a DB.
+SENTINEL_FREQ_RANK = 999999
+
 ERA_BY_LANG = {
     "en": "Modern English",
     "enm": "Middle English",
@@ -777,6 +786,36 @@ def apply_mobile_slim(
     print(f"mobile-slim: kept {len(keep):,} of {len(all_ids):,} words (dropped {len(remove):,})")
 
 
+def check_rank_distribution(conn: sqlite3.Connection) -> None:
+    """Acceptance gate (SW-L3): refuse to finalize a degraded lexicon.
+
+    Fails when the DB is empty, or when any word carries the
+    SENTINEL_FREQ_RANK fallback value — i.e. the build ran without wordfreq
+    and every rank is tied, which would make apply_mobile_slim()'s top-N
+    cut arbitrary (rowid order) instead of a frequency cut. There is no
+    flag that ships such a database: --allow-no-wordfreq only lets the
+    ingest stages run for debugging; finalize_db() still refuses it.
+    """
+    cur = conn.cursor()
+    word_count = cur.execute("SELECT COUNT(*) FROM words").fetchone()[0]
+    if word_count == 0:
+        raise ValueError(
+            "refusing to finalize an empty lexicon: word_count is 0 — "
+            "the ingest stages produced no words, so this database must not ship"
+        )
+    sentinel = cur.execute(
+        "SELECT COUNT(*) FROM words WHERE freq_rank = ?", (SENTINEL_FREQ_RANK,)
+    ).fetchone()[0]
+    if sentinel:
+        raise ValueError(
+            f"refusing to finalize: {sentinel:,}/{word_count:,} words carry "
+            f"freq_rank={SENTINEL_FREQ_RANK}, the wordfreq-missing fallback "
+            "sentinel — rebuild with wordfreq installed (see "
+            "etl/requirements.txt); an all-sentinel rank distribution makes "
+            "the mobile-slim cut arbitrary"
+        )
+
+
 def finalize_db(conn: sqlite3.Connection):
     cur = conn.cursor()
     # Backfill PIE Root Atlas from glossed Proto-Indo-European ancestor nodes extracted
@@ -817,6 +856,9 @@ def finalize_db(conn: sqlite3.Connection):
         cur.execute(ddl)
 
     word_count = cur.execute("SELECT COUNT(*) FROM words").fetchone()[0]
+    # SW-L3 acceptance gate: refuse an empty lexicon or one whose ranks are
+    # the wordfreq-missing fallback sentinel, before any db_meta is written.
+    check_rank_distribution(conn)
     cur.execute("INSERT OR REPLACE INTO db_meta VALUES ('built_at', ?)", (datetime.now(timezone.utc).isoformat(),))
     cur.execute("INSERT OR REPLACE INTO db_meta VALUES ('schema_version', '2')")
     cur.execute("INSERT OR REPLACE INTO db_meta VALUES ('word_count', ?)", (str(word_count),))
@@ -848,14 +890,39 @@ def main():
     parser.add_argument("--skip-oewn", action="store_true", help="Skip Open English WordNet stage")
     parser.add_argument("--mobile-slim", action="store_true", help="Keep only active English lemmas + all grounded links")
     parser.add_argument("--keep-word", action="append", default=[], help="Extra lemma to retain in --mobile-slim (repeatable)")
+    parser.add_argument(
+        "--allow-no-wordfreq", action="store_true",
+        help="Proceed without wordfreq (all freq_rank values become 999999). "
+        "Debug aid only: check_rank_distribution() in finalize_db() still "
+        "refuses to finalize such a database, so this flag can never ship a "
+        "degraded lexicon.",
+    )
     args = parser.parse_args()
 
     try:
         from wordfreq import zipf_frequency
         freq_fn = lambda w: int((8.0 - zipf_frequency(w, "en")) * 10000)
     except ImportError:
-        print("warning: wordfreq is not installed; all freq_rank values will default to 999999", file=sys.stderr)
-        freq_fn = lambda w: 999999
+        # SW-L3: a wordfreq-less build used to succeed with exit 0 and ship
+        # an arbitrary slim cut (every rank tied at 999999). Fail closed
+        # unless the operator explicitly opts into the degraded path.
+        if not args.allow_no_wordfreq:
+            print(
+                "error: wordfreq is not installed; every freq_rank would "
+                "default to 999999 and the mobile-slim cut would be arbitrary. "
+                "Install it (pip install -r etl/requirements.txt) or re-run "
+                "with --allow-no-wordfreq to proceed anyway (finalize_db() "
+                "will still refuse to finalize the degraded database).",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
+        print(
+            "warning: wordfreq is not installed and --allow-no-wordfreq was "
+            "passed; all freq_rank values will default to 999999 and "
+            "finalize_db() will refuse to finalize this database",
+            file=sys.stderr,
+        )
+        freq_fn = lambda w: SENTINEL_FREQ_RANK
 
     if args.out.exists():
         args.out.unlink()

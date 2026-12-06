@@ -489,3 +489,85 @@ def test_reverse_search_dedupes_mixed_case_and_multi_pos(tmp_path):
     hits = test_queries.reverse_search(conn, "prickly evergreen shrub", limit=10)
     assert hits == [(2, "holly")]
     conn.close()
+
+
+# SW-L3: the wordfreq-missing acceptance gate.
+def test_finalize_db_rejects_all_sentinel_ranks(tmp_path):
+    conn = sqlite3.connect(tmp_path / "sentinel.db")
+    conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
+    conn.executemany(
+        "INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (?, ?, ?, 'noun', ?)",
+        [(1, "alpha", "alpha", 999999), (2, "beta", "beta", 999999)],
+    )
+    for wid in (1, 2):
+        conn.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (?, 0, 'def')", (wid,))
+    with pytest.raises(ValueError, match="999999"):
+        builder.finalize_db(conn)
+    conn.close()
+
+
+def test_finalize_db_rejects_empty_lexicon(tmp_path):
+    conn = sqlite3.connect(tmp_path / "empty.db")
+    conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
+    with pytest.raises(ValueError, match="word_count is 0"):
+        builder.finalize_db(conn)
+    conn.close()
+
+
+def _wordfreq_missing_argv(tmp_path, extra=()):
+    return [
+        "build_lexicon.py",
+        "--kaikki", str(tmp_path / "missing.jsonl.gz"),
+        "--cmudict", str(tmp_path / "missing.dict"),
+        "--schema", str(pipeline.HERE / "schema.sql"),
+        "--out", str(tmp_path / "out.db"),
+        *extra,
+    ]
+
+
+def test_build_lexicon_fails_without_wordfreq(tmp_path, monkeypatch, capsys):
+    # Simulate a wordfreq-less environment regardless of what is installed.
+    monkeypatch.setitem(sys.modules, "wordfreq", None)
+    monkeypatch.setattr(sys, "argv", _wordfreq_missing_argv(tmp_path))
+    with pytest.raises(SystemExit) as error:
+        builder.main()
+    assert error.value.code == 1
+    err = capsys.readouterr().err
+    assert "wordfreq" in err and "--allow-no-wordfreq" in err
+
+
+def test_build_lexicon_allow_no_wordfreq_passes_import_check(tmp_path, monkeypatch, capsys):
+    # The hatch only defers the failure: ingest still runs, so a missing
+    # corpus file — not the wordfreq check — is what fails, and finalize_db
+    # would still refuse the all-sentinel database (test above).
+    monkeypatch.setitem(sys.modules, "wordfreq", None)
+    monkeypatch.setattr(sys, "argv", _wordfreq_missing_argv(tmp_path, ["--allow-no-wordfreq"]))
+    with pytest.raises(FileNotFoundError):
+        builder.main()
+    assert "--allow-no-wordfreq" in capsys.readouterr().err
+
+
+# SW-l1: atomic .gz writes.
+def test_gzip_db_writes_atomically(tmp_path, monkeypatch):
+    db = tmp_path / "lexicon.db"
+    db.write_bytes(b"fake db bytes")
+    gz = tmp_path / "lexicon.db.gz"
+    gz.write_bytes(b"previous good release")
+    monkeypatch.setattr(pipeline, "DB", db)
+    monkeypatch.setattr(pipeline, "GZ", gz)
+    pipeline.gzip_db()
+    assert gzip.decompress(gz.read_bytes()) == b"fake db bytes"
+    assert not tmp_path.joinpath("lexicon.db.gz.tmp").exists()
+
+
+def test_slim_from_full_writes_gz_atomically(tmp_path, monkeypatch):
+    import slim_from_full
+
+    seed = build(pipeline.HERE / "schema.sql", tmp_path / "full.db")
+    out = tmp_path / "slim.db"
+    monkeypatch.setattr(sys, "argv", ["slim_from_full.py", "--full", str(seed), "--out", str(out)])
+    slim_from_full.main()
+    gz = Path(str(out) + ".gz")
+    assert gz.exists()
+    assert not Path(str(gz) + ".tmp").exists()
+    assert gzip.decompress(gz.read_bytes()) == out.read_bytes()

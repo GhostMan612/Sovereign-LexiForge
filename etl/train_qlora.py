@@ -19,12 +19,19 @@ Push to the device:
 """
 import argparse
 import importlib.util
+import random
+import sys
 from pathlib import Path
 
 REQUIRED = ["torch", "transformers", "peft", "trl", "datasets", "bitsandbytes", "accelerate"]
 
 
-def check_env() -> None:
+def check_env() -> list[str]:
+    """Print the training-environment status; return the missing modules.
+
+    SW-l6: callers must fail closed on a non-empty return — a CI gate on
+    --check-env used to pass on a machine missing torch.
+    """
     print("QLoRA environment check")
     missing = []
     for module in REQUIRED:
@@ -38,9 +45,15 @@ def check_env() -> None:
         import torch
         cuda = torch.cuda.is_available()
         print(f"  CUDA available    {'YES (' + torch.cuda.get_device_name(0) + ')' if cuda else 'NO (CPU only)'}")
+        if not cuda:
+            # SW-l6: bf16 4-bit training requires CUDA; main() refuses a
+            # CPU-only run rather than failing late inside the model load.
+            print("  WARNING: bf16 4-bit QLoRA training requires CUDA — "
+                  "a CPU-only run will be refused, not started")
     print()
     if missing:
         print("Install: pip install " + " ".join(missing))
+    return missing
 
     base = "Qwen/Qwen2.5-1.5B-Instruct"
     print("\nExact commands:")
@@ -68,16 +81,47 @@ def main() -> None:
     parser.add_argument("--epochs", type=float, default=1.0)
     parser.add_argument("--batch", type=int, default=2)
     parser.add_argument("--max-seq-len", type=int, default=2048)
+    parser.add_argument("--seed", type=int, default=42,
+                        help="Seed for Python, torch (+CUDA) and numpy RNGs (SW-l6: "
+                        "training runs were previously unseeded and non-reproducible)")
     args = parser.parse_args()
 
     if args.check_env:
-        check_env()
+        # SW-l6: fail closed — exit non-zero when anything is missing.
+        missing = check_env()
+        if missing:
+            print(f"error: {len(missing)} required module(s) missing: {', '.join(missing)}", file=sys.stderr)
+            raise SystemExit(1)
         return
 
     from datasets import load_dataset
     from peft import LoraConfig
     from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
     from trl import SFTConfig, SFTTrainer
+
+    import torch
+
+    # SW-l6: seed every RNG up front so runs are reproducible.
+    random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(args.seed)
+    try:
+        import numpy as np
+
+        np.random.seed(args.seed % (2**32))
+    except ImportError:
+        pass
+
+    # SW-l6: bf16 4-bit QLoRA requires CUDA — refuse a CPU-only run here
+    # with a clear message instead of failing late inside the model load.
+    if not torch.cuda.is_available():
+        print(
+            "error: no CUDA device found — this script trains 4-bit QLoRA "
+            "with bf16 compute, which requires CUDA. Refusing a CPU-only run.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
 
     dataset = load_dataset("json", data_files=str(args.data), split="train")
     tokenizer = AutoTokenizer.from_pretrained(args.model, use_fast=True)
