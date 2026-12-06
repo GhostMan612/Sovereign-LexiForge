@@ -813,7 +813,12 @@ class LexiconDownloadManagerTest {
         MockWebServer().use { server ->
             server.enqueue(
                 MockResponse().setBody(Buffer().write(gzBytes))
-                    .throttleBody(1024, 50, TimeUnit.MILLISECONDS),
+                    // Throttle slow enough that the cancel below always lands
+                    // mid-stream: the 1,888-byte body is 4 chunks at
+                    // 512 B / 100 ms (~400 ms total), so ~300 ms of stream
+                    // remain after the first chunk while cancel propagates
+                    // within one chunk-period via ensureActive.
+                    .throttleBody(512, 100, TimeUnit.MILLISECONDS),
             )
             server.enqueue(MockResponse().setBody(Buffer().write(gzBytes)))
             val manager = LexiconDownloadManager(
@@ -830,8 +835,26 @@ class LexiconDownloadManagerTest {
                 downloadScope = backgroundScope,
             )
             val job = manager.downloadAsync(LexiconTier.SLIM)
-            // Wait until the download is actually streaming before cancelling.
-            while (manager.state.value !is LexiconDownloadState.Downloading) {
+            // Wait until the download is provably mid-stream before
+            // cancelling. `Downloading` is published before the first byte
+            // is read, so cancelling on it alone races the real-time IO
+            // download against this virtual-time test body: on a loaded CI
+            // runner the small throttled body could finish before cancel()
+            // landed, and the assertions below (Cancelled + old DB
+            // preserved) are only valid if cancel lands strictly before
+            // the swap. progress > 0 proves at least one chunk was copied;
+            // with the throttle above ~300 ms of stream remain after the
+            // first chunk while cancel propagates within ~100 ms, and the
+            // ensureActive guard before replaceDatabase is the backstop.
+            // Fail fast (instead of spinning forever) if the download ends
+            // before the first chunk is ever observed.
+            while (true) {
+                when (val state = manager.state.value) {
+                    is LexiconDownloadState.Downloading -> if (state.progress > 0f) break
+                    is LexiconDownloadState.Failed -> error("Download failed before first chunk: ${state.message}")
+                    is LexiconDownloadState.Done -> error("Download completed before cancel could be issued")
+                    else -> { /* Idle/Cancelled: keep waiting */ }
+                }
                 delay(10)
             }
             manager.cancel()
