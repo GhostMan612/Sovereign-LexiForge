@@ -145,19 +145,20 @@ def main():
         ])
 
         bench(f"Recursive etymology lineage for '{args.word}'", lambda: cur.execute(
-            """WITH RECURSIVE lineage(node_id, parent_id, rel_type, depth) AS (
-                   SELECT e.child_id, e.parent_id, e.rel_type, 1
+            """WITH RECURSIVE lineage(node_id, parent_id, rel_type, depth, path) AS (
+                   SELECT e.child_id, e.parent_id, e.rel_type, 1, ',' || e.child_id || ',' || e.parent_id || ','
                    FROM etymology_edges e
                    JOIN etymology_nodes n ON n.id = e.child_id
                    WHERE n.word_id = ?
                    UNION ALL
-                   SELECT e.child_id, e.parent_id, e.rel_type, l.depth + 1
+                   SELECT e.child_id, e.parent_id, e.rel_type, l.depth + 1, l.path || e.parent_id || ','
                    FROM etymology_edges e
                    JOIN lineage l ON e.child_id = l.parent_id
-                   WHERE l.depth < 10
+                   WHERE l.depth < 10 AND instr(l.path, ',' || e.parent_id || ',') = 0
                )
                SELECT l.depth, l.rel_type, p.era_label, p.lemma, p.gloss
-               FROM lineage l JOIN etymology_nodes p ON p.id = l.parent_id""",
+               FROM lineage l JOIN etymology_nodes p ON p.id = l.parent_id
+               LIMIT 100""",
             (wid,),
         ).fetchall())
 

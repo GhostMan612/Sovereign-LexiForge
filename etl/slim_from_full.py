@@ -79,22 +79,38 @@ def main() -> None:
     # m24: copyfile() copies only the main file, so the source must be
     # DELETE-mode (and have no -wal sidecar) or the slim DB silently loses
     # uncheckpointed data. Fail before copying, not after.
+    # DP-P1/DP-M2: copy to a temp file and rename into place only after
+    # finalize_db (with the KG-P3 integrity gate) passes, so a killed or
+    # failed slim derivation never replaces the previous good slim artifact.
     require_delete_journal_mode(args.full)
-    shutil.copyfile(args.full, args.out)
-    conn = sqlite3.connect(args.out)
-    apply_mobile_slim(conn, extra_words=tuple(args.keep_word))
-    finalize_db(conn)
-    conn.execute("INSERT OR REPLACE INTO db_meta VALUES ('profile', 'mobile-slim')")
-    conn.commit()
-    conn.close()
+    tmp_db = args.out.with_name(args.out.name + ".tmp")
+    if tmp_db.exists():
+        tmp_db.unlink()
+    try:
+        shutil.copyfile(args.full, tmp_db)
+        conn = sqlite3.connect(tmp_db)
+        apply_mobile_slim(conn, extra_words=tuple(args.keep_word))
+        finalize_db(conn)
+        conn.execute("INSERT OR REPLACE INTO db_meta VALUES ('profile', 'mobile-slim')")
+        conn.commit()
+        conn.close()
+        tmp_db.replace(args.out)
+    except BaseException:
+        tmp_db.unlink(missing_ok=True)
+        raise
 
     gz = Path(str(args.out) + ".gz")
     # SW-l1: write to a temp file and rename, so an interrupted run never
     # truncates/destroys the previous good release artifact in place.
+    # DP-P1: re-read the temp file (gzip CRC/end-of-stream check) before the
+    # rename, so a truncated gzip can never be promoted to the release path.
     gz_tmp = Path(str(gz) + ".tmp")
     try:
         with args.out.open("rb") as source, gzip.open(gz_tmp, "wb", compresslevel=6) as target:
             shutil.copyfileobj(source, target, length=1024 * 1024)
+        with gzip.open(gz_tmp, "rb") as check:
+            while check.read(1024 * 1024):
+                pass
         gz_tmp.replace(gz)
     except BaseException:
         gz_tmp.unlink(missing_ok=True)

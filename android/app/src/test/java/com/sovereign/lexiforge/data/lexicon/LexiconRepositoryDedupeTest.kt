@@ -236,4 +236,58 @@ class LexiconRepositoryDedupeTest {
         assertEquals((101L..110L).toSet(), chain.map { it.id }.toSet())
         repo.invalidate()
     }
+
+    @Test fun `traceEtymology returns an 8-hop lineage the book depth of 3 would truncate`() {
+        // KG-P1: maxDepth stays 10, not the book's < 3 — etymology chains run
+        // word -> ... -> PIE. An 8-hop chain must survive intact.
+        val repo = buildRepo { st ->
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'deep', 'deep', 'noun', 100)")
+            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (100, 'en', 'Modern English', 'deep', NULL, 1)")
+            for (i in 1..8) {
+                st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (${100 + i}, 'x', 'Era $i', 'node$i', NULL, NULL)")
+                st.execute("INSERT INTO etymology_edges VALUES (${99 + i}, ${100 + i}, 'der')")
+            }
+        }
+
+        val chain = repo.traceEtymology(1L)
+        assertEquals(8, chain.size)
+        assertEquals((1..8).toSet(), chain.map { it.depth }.toSet())
+        assertEquals((101L..108L).toSet(), chain.map { it.id }.toSet())
+        repo.invalidate()
+    }
+
+    @Test fun `cyclic etymology edges terminate with each node once in both CTEs`() {
+        // KG-P1: a -> b -> a must not re-walk. traceEtymology walks up from
+        // the word node; findRootCousins walks down from the root node.
+        val repo = buildRepo { st ->
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'loop', 'loop', 'noun', 100)")
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (2, 'loopy', 'loopy', 'noun', 200)")
+            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (100, 'en', 'Modern English', 'loop', NULL, 1)")
+            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (101, 'x', 'Era', 'node101', NULL, NULL)")
+            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (102, 'en', 'Modern English', 'loopy', NULL, 2)")
+            // Cycle: 100 -> 101 -> 102 -> 100.
+            st.execute("INSERT INTO etymology_edges VALUES (100, 101, 'der')")
+            st.execute("INSERT INTO etymology_edges VALUES (101, 102, 'der')")
+            st.execute("INSERT INTO etymology_edges VALUES (102, 100, 'der')")
+        }
+
+        val chain = repo.traceEtymology(1L)
+        // The guard blocks the re-walk to 100: 101 @ depth 1, 102 @ depth 2,
+        // and the (102 -> 100) edge is refused because 100 is already in path.
+        assertEquals(listOf(101L, 102L), chain.sortedBy { it.depth }.map { it.id })
+        assertEquals(2, chain.map { it.id }.toSet().size)
+
+        // Downward from the root of the same cycle: 102 carries word 2, 101
+        // carries no word (excluded); the (100 -> 101) step is refused
+        // because 100 is already in path, so 101's wordless node is the end.
+        val cousins = repo.findRootCousins(100L)
+        assertEquals(listOf(102L), cousins.map { it.id })
+        assertEquals(setOf(2L), cousins.map { it.wordId }.toSet())
+        assertEquals(1, cousins.size)
+        assertEquals(listOf("loopy"), cousins.map { it.lemma })
+
+        // The limit applies after dedup: 1 row max, no matter the cycle.
+        assertEquals(1, repo.findRootCousins(100L, limit = 1).size)
+        repo.invalidate()
+    }
 }

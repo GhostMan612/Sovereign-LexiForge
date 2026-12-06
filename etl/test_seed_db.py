@@ -96,13 +96,14 @@ def test_morphemes_and_doublets(db):
 
 def test_recursive_pie_lineage(db):
     nodes = db.execute(
-        """WITH RECURSIVE lineage(id, depth) AS (
-               SELECT e.parent_id, 1 FROM etymology_edges e
+        """WITH RECURSIVE lineage(id, depth, path) AS (
+               SELECT e.parent_id, 1, ',' || e.child_id || ',' || e.parent_id || ',' FROM etymology_edges e
                JOIN etymology_nodes n ON n.id = e.child_id
                WHERE n.word_id = (SELECT id FROM words WHERE lemma_lower = 'heart')
                UNION ALL
-               SELECT e.parent_id, lineage.depth + 1 FROM etymology_edges e
-               JOIN lineage ON e.child_id = lineage.id WHERE lineage.depth < 10
+               SELECT e.parent_id, lineage.depth + 1, lineage.path || e.parent_id || ',' FROM etymology_edges e
+               JOIN lineage ON e.child_id = lineage.id
+               WHERE lineage.depth < 10 AND instr(lineage.path, ',' || e.parent_id || ',') = 0
            ) SELECT n.lang_code, n.lemma FROM lineage
            JOIN etymology_nodes n ON n.id = lineage.id ORDER BY lineage.depth"""
     ).fetchall()
@@ -117,13 +118,14 @@ def test_downward_root_cousins(db):
         "SELECT id FROM etymology_nodes WHERE lemma = '*ḱḗr'"
     ).fetchone()[0]
     cousins = db.execute(
-        """WITH RECURSIVE descendants(node_id, depth) AS (
-               SELECT ?, 0 UNION ALL
-               SELECT e.child_id, d.depth + 1 FROM etymology_edges e
-               JOIN descendants d ON e.parent_id = d.node_id WHERE d.depth < 10
+        """WITH RECURSIVE descendants(node_id, depth, path) AS (
+               SELECT ?, 0, ',' || ? || ',' UNION ALL
+               SELECT e.child_id, d.depth + 1, d.path || e.child_id || ',' FROM etymology_edges e
+               JOIN descendants d ON e.parent_id = d.node_id
+               WHERE d.depth < 10 AND instr(d.path, ',' || e.child_id || ',') = 0
            ) SELECT n.lemma FROM descendants d JOIN etymology_nodes n ON n.id = d.node_id
-           WHERE d.depth > 0 AND n.word_id IS NOT NULL ORDER BY n.lemma""",
-        (node_id,),
+           WHERE d.depth > 0 AND n.word_id IS NOT NULL ORDER BY n.lemma LIMIT 100""",
+        (node_id, node_id),
     ).fetchall()
     assert {row[0] for row in cousins} == {"cordial", "heart"}
 

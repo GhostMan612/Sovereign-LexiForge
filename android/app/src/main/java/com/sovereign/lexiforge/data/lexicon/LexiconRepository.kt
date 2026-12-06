@@ -978,19 +978,27 @@ class LexiconRepository internal constructor(
         val database = ensureOpen() ?: return emptyList()
         val out = mutableListOf<EtymologyNode>()
         database.rawQuery(
-            """WITH RECURSIVE lineage(node_id, parent_id, rel_type, depth) AS (
-                   SELECT e.child_id, e.parent_id, e.rel_type, 1
+            // KG-P1: `path` + instr() cycle guard. UNION ALL dedupes nothing
+            // across depths (same node at a different depth is a different
+            // row), so without the guard a cyclic edge set re-walks forever
+            // up to the depth cap, materializing duplicates. Depth stays 10:
+            // etymology chains run word -> ... -> PIE and the seed test pins
+            // a 3-hop chain the book's < 3 would truncate. LIMIT 100 bounds
+            // materialization; Kotlin-side dedup (min depth per node) stays.
+            """WITH RECURSIVE lineage(node_id, parent_id, rel_type, depth, path) AS (
+                   SELECT e.child_id, e.parent_id, e.rel_type, 1, ',' || e.child_id || ',' || e.parent_id || ','
                    FROM etymology_edges e
                    JOIN etymology_nodes n ON n.id = e.child_id
                    WHERE n.word_id = ?
                    UNION ALL
-                   SELECT e.child_id, e.parent_id, e.rel_type, l.depth + 1
+                   SELECT e.child_id, e.parent_id, e.rel_type, l.depth + 1, l.path || e.parent_id || ','
                    FROM etymology_edges e
                    JOIN lineage l ON e.child_id = l.parent_id
-                   WHERE l.depth < 10
+                   WHERE l.depth < 10 AND instr(l.path, ',' || e.parent_id || ',') = 0
                )
                SELECT p.id, l.depth, l.rel_type, p.lang_code, p.era_label, p.lemma, p.gloss, p.word_id
-               FROM lineage l JOIN etymology_nodes p ON p.id = l.parent_id""",
+               FROM lineage l JOIN etymology_nodes p ON p.id = l.parent_id
+               LIMIT 100""",
             arrayOf(wordId.toString()),
         ).use { c ->
             while (c.moveToNext()) {
@@ -1055,17 +1063,19 @@ class LexiconRepository internal constructor(
      * Walks DOWNWARD from any ancestor/PIE node to all linked modern English words.
      * etymology_edges point child -> parent, so descendants are joined on parent_id.
      */
-    fun findRootCousins(etymNodeId: Long, maxDepth: Int = 10): List<EtymologyNode> {
+    fun findRootCousins(etymNodeId: Long, maxDepth: Int = 10, limit: Int = 100): List<EtymologyNode> {
         return databaseLock.read {
         val database = ensureOpen() ?: return emptyList()
         val out = mutableListOf<EtymologyNode>()
         database.rawQuery(
-            """WITH RECURSIVE descendants(node_id, rel_type, depth) AS (
-                   SELECT ?, '', 0
+            // KG-P1: `path` + instr() cycle guard (see traceEtymology above).
+            // `limit` applies after GROUP BY so lemma dedup happens first.
+            """WITH RECURSIVE descendants(node_id, rel_type, depth, path) AS (
+                   SELECT ?, '', 0, ',' || ? || ','
                    UNION ALL
-                   SELECT e.child_id, e.rel_type, d.depth + 1
+                   SELECT e.child_id, e.rel_type, d.depth + 1, d.path || e.child_id || ','
                    FROM etymology_edges e JOIN descendants d ON e.parent_id = d.node_id
-                   WHERE d.depth < ?
+                   WHERE d.depth < ? AND instr(d.path, ',' || e.child_id || ',') = 0
                )
                SELECT id, depth, rel_type, lang_code, era_label, lemma, gloss, word_id,
                       MIN(
@@ -1094,8 +1104,9 @@ class LexiconRepository internal constructor(
                    WHERE d.depth > 0 AND n.word_id IS NOT NULL
                )
                GROUP BY lemma_lower
-               ORDER BY rank_key ASC, lemma_lower ASC""",
-            arrayOf(etymNodeId.toString(), maxDepth.toString()),
+               ORDER BY rank_key ASC, lemma_lower ASC
+               LIMIT ?""",
+            arrayOf(etymNodeId.toString(), etymNodeId.toString(), maxDepth.toString(), limit.toString()),
         ).use { c ->
             while (c.moveToNext()) {
                 out += EtymologyNode(
