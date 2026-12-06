@@ -115,7 +115,9 @@ fun MindMapStudioScreen(
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("Poem & Song Mind Map Studio", color = LivingGold, fontWeight = FontWeight.Bold)
-        state.error?.let { Text(it, color = InkMuted) }
+        // SW-l11: errors render in the error colour and weight, distinct
+        // from the muted-grey info text elsewhere on this screen.
+        state.error?.let { Text("Error: $it", color = DoubletCoral, fontWeight = FontWeight.SemiBold) }
         Spacer(Modifier.height(8.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
