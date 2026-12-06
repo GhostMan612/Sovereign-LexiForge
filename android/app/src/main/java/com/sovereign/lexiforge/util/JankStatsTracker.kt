@@ -6,6 +6,7 @@ import android.os.HandlerThread
 import android.util.Log
 import android.view.FrameMetrics
 import android.view.Window
+import androidx.metrics.performance.FrameDataApi24
 import androidx.metrics.performance.FrameDataApi31
 import androidx.metrics.performance.JankStats
 import androidx.metrics.performance.PerformanceMetricsState
@@ -122,14 +123,19 @@ class JankStatsTracker(
             window.addOnFrameMetricsAvailableListener(listener, handler)
 
             jankStats = JankStats.createAndTrack(window) { frameData ->
+                // FrameData (base) carries only frameDurationUiNanos;
+                // frameDurationCpuNanos is Api24+ and
+                // frameDurationTotalNanos / frameOverrunNanos are Api31+.
+                // There is no GPU duration in JankStats at any level
+                // (no frameDurationGpuNanos exists) — GPU is measured by
+                // the FrameMetrics GPU_DURATION bucket (recordBuckets).
+                val api24 = frameData as? FrameDataApi24
                 val api31 = frameData as? FrameDataApi31
                 telemetry.recordFrame(
-                    totalMs = frameData.frameDurationTotalNanos / NANOS_PER_MS,
-                    cpuMs = frameData.frameDurationCpuNanos / NANOS_PER_MS,
-                    gpuMs = (api31?.frameDurationGpuNanos ?: 0L) / NANOS_PER_MS,
-                    // frameDurationOverrunNanos is API 31+; below 31 the cast
-                    // is null and the overrun degrades to 0 (GX-m4).
-                    overrunMs = (api31?.frameDurationOverrunNanos ?: 0L) / NANOS_PER_MS,
+                    totalMs = (api31?.frameDurationTotalNanos ?: frameData.frameDurationUiNanos) / NANOS_PER_MS,
+                    cpuMs = (api24?.frameDurationCpuNanos ?: 0L) / NANOS_PER_MS,
+                    gpuMs = 0f,
+                    overrunMs = (api31?.frameOverrunNanos ?: 0L) / NANOS_PER_MS,
                 )
             }.also {
                 // Strict 1.0f: the 2.0f default only flags frames over
@@ -226,8 +232,10 @@ class JankStatsTracker(
         runCatching { metricsState()?.removeState(GESTURE_STATE_KEY) }
     }
 
-    private fun metricsState(): PerformanceMetricsState.State? {
+    private fun metricsState(): PerformanceMetricsState? {
         val decorView = window?.decorView ?: return null
+        // putState/removeState live on PerformanceMetricsState itself
+        // (via Holder.state); there is no nested State type.
         return runCatching { PerformanceMetricsState.getHolderForHierarchy(decorView).state }.getOrNull()
     }
 }

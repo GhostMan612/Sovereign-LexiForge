@@ -49,7 +49,9 @@ class JankTelemetry(private val capacity: Int = DEFAULT_CAPACITY) {
     @Volatile
     private var bucketSamples = 0
 
-    /** One frame. All durations in milliseconds. GPU/overrun are 0 below API 31. */
+    /** One frame. All durations in milliseconds. GPU is 0 on the JankStats
+     *  path (FrameData has no GPU duration; the GPU bucket comes from
+     *  FrameMetrics); overrun is 0 below API 31. */
     fun recordFrame(totalMs: Float, cpuMs: Float, gpuMs: Float, overrunMs: Float) {
         val slot = Math.floorMod(writeIndex.getAndIncrement(), capacity)
         totals[slot] = totalMs
