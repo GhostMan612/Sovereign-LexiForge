@@ -10,15 +10,16 @@ import com.sovereign.lexiforge.voice.AndroidVoiceInputEngine
 import com.sovereign.lexiforge.voice.AndroidVoiceOutputEngine
 import com.sovereign.lexiforge.voice.MetronomeEngine
 import com.sovereign.lexiforge.voice.SoundscapeManager
-import io.mockk.coAnswers
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.slot
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -484,7 +485,7 @@ class StudioViewModelTest {
         vm.pinWord("melancholy")
         advanceUntilIdle() // pin job is now parked inside the gated DAO call
         coVerify(exactly = 1) { dao.pinWord(1, "melancholy", "rhyme") }
-        vm.clear() // cancels viewModelScope mid-pin
+        vm.viewModelScope.cancel() // cancels viewModelScope mid-pin
         advanceUntilIdle()
         assertNull(vm.uiState.value.error)
     }
@@ -499,7 +500,7 @@ class StudioViewModelTest {
         vm.deleteNode(1)
         advanceUntilIdle() // delete job is now parked inside the gated DAO call
         coVerify(exactly = 1) { dao.deleteNodeWithEdges(1) }
-        vm.clear() // cancels viewModelScope mid-delete
+        vm.viewModelScope.cancel() // cancels viewModelScope mid-delete
         advanceUntilIdle()
         assertNull(vm.uiState.value.error)
     }
