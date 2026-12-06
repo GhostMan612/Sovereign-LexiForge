@@ -63,6 +63,12 @@ class DossierViewModel internal constructor(
         val error: String? = null,
         /** Non-null when the installed lexicon is the bundled starter seed. */
         val starterSeedWords: Int? = null,
+        /**
+         * Non-null when the installed lexicon was quarantined and the seed
+         * restored (SW-J1/SW-k1). Shown in the starter-seed banner with the
+         * re-download path via Settings; cleared by [DossierViewModel.dismissQuarantineNotice].
+         */
+        val quarantineNotice: String? = null,
         /** Latest TTS failure (locale/focus), shown instead of silently swallowing taps. */
         val ttsError: String? = null,
     )
@@ -147,6 +153,23 @@ class DossierViewModel internal constructor(
         null
     }
 
+    /**
+     * SW-J1/SW-k1: the pending quarantine notice, if the installed lexicon
+     * was set aside and the seed restored. A plain volatile read on the
+     * repository, so it is safe to call from the state-update sites below
+     * alongside [currentStarterSeedWords]. Returns null when there is no
+     * pending notice (never quarantined, dismissed, or already repaired by
+     * a fresh download).
+     */
+    private fun currentQuarantineNotice(): String? =
+        lexicon.peekQuarantineNotice()?.userMessage()
+
+    /** Dismisses the quarantine notice for this session (the quarantined file itself is deleted on the next successful re-download). */
+    fun dismissQuarantineNotice() {
+        lexicon.clearQuarantineNotice()
+        _uiState.update { it.copy(quarantineNotice = null) }
+    }
+
     private fun loadWordOfTheDay() {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
@@ -167,6 +190,7 @@ class DossierViewModel internal constructor(
                         ontology = emptyList(),
                         reverseMatches = emptyList(),
                         starterSeedWords = seedWords,
+                        quarantineNotice = currentQuarantineNotice(),
                         error = "Lexicon couldn't be read (${error.message ?: "unknown error"}). Re-download it in Settings.",
                     )
                 }
@@ -184,6 +208,7 @@ class DossierViewModel internal constructor(
                         ontology = emptyList(),
                         reverseMatches = emptyList(),
                         starterSeedWords = seedWords,
+                        quarantineNotice = currentQuarantineNotice(),
                         error = null,
                     )
                 }
@@ -230,6 +255,7 @@ class DossierViewModel internal constructor(
                     ontology = emptyList(),
                     reverseMatches = emptyList(),
                     starterSeedWords = seedWords,
+                    quarantineNotice = currentQuarantineNotice(),
                     error = "Lexicon couldn't be read (${lookupFailure.message ?: "unknown error"}). Re-download it in Settings.",
                 )
             }
@@ -261,6 +287,7 @@ class DossierViewModel internal constructor(
                     rhymes = emptyList(),
                     ontology = emptyList(),
                     starterSeedWords = seedWords,
+                    quarantineNotice = currentQuarantineNotice(),
                     reverseMatches = matches.map { it.second },
                     // When reverse matches exist the chips carry the answer;
                     // only a total miss keeps the "not found" error.
@@ -289,6 +316,7 @@ class DossierViewModel internal constructor(
                 rhymes = rhymes,
                 ontology = ontology,
                 starterSeedWords = seedWords,
+                quarantineNotice = currentQuarantineNotice(),
                 reverseMatches = emptyList(),
                 error = null,
             )

@@ -80,6 +80,10 @@ fun SettingsSheet(
 ) {
     val scope = rememberCoroutineScope()
     var meta by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    // SW-J1/SW-k1: a quarantined download, if one is pending, is shown in
+    // the Lexicon Status card below — the re-download buttons are right
+    // there, so this is the repair path, not just a notice.
+    var quarantineNotice by remember { mutableStateOf<String?>(null) }
     // App-scoped download state: closing this sheet does not cancel the job.
     val lexDownloadState by app.lexiconDownloadManager.state.collectAsStateWithLifecycle()
     val downloading = lexDownloadState is com.sovereign.lexiforge.data.lexicon.LexiconDownloadState.Downloading
@@ -108,6 +112,9 @@ fun SettingsSheet(
     fun refreshMeta() {
         scope.launch {
             meta = withContext(Dispatchers.IO) { app.lexiconRepo.readMeta() }
+            quarantineNotice = withContext(Dispatchers.IO) {
+                app.lexiconRepo.peekQuarantineNotice()?.userMessage()
+            }
         }
     }
 
@@ -189,6 +196,10 @@ fun SettingsSheet(
                     Text("words: ${meta["word_count"] ?: "seed bundle"}", color = InkMuted)
                     Text("schema: ${meta["schema_version"] ?: "seed"}", color = InkMuted)
                     Text("built: ${meta["built_at"] ?: "bundled seed"}", color = InkMuted)
+                    quarantineNotice?.let { notice ->
+                        Spacer(Modifier.height(8.dp))
+                        Text(notice, color = MaterialTheme.colorScheme.error)
+                    }
                     Spacer(Modifier.height(12.dp))
                     fun startLexiconDownload(tier: LexiconTier) {
                         app.lexiconDownloadManager.downloadAsync(tier)

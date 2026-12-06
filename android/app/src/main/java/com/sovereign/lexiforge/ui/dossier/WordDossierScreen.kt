@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -150,6 +151,17 @@ fun WordDossierScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.padding(12.dp)) {
+                    // SW-J1/SW-k1: a quarantined download is not just "starter
+                    // lexicon" — say what was lost. "Open Settings" below is
+                    // the re-download path (Slim/Full buttons live there).
+                    state.quarantineNotice?.let { notice ->
+                        Text(
+                            notice,
+                            color = DoubletCoral,
+                            fontSize = 13.sp,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
                     Text(
                         "$words-word starter lexicon — Download Slim (175k) or Full (933k) in Settings",
                         color = LivingGold,
@@ -157,7 +169,12 @@ fun WordDossierScreen(
                         fontSize = 13.sp,
                     )
                     Spacer(Modifier.height(6.dp))
-                    OutlinedButton(onClick = onOpenSettings) { Text("Open Settings") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onOpenSettings) { Text("Open Settings") }
+                        if (state.quarantineNotice != null) {
+                            OutlinedButton(onClick = vm::dismissQuarantineNotice) { Text("Dismiss") }
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(12.dp))

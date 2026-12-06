@@ -70,6 +70,13 @@ class LexiconRepository internal constructor(
         /** Word counts below this are the bundled starter seed, not a full lexicon. */
         const val STARTER_SEED_MAX_WORDS = 999L
 
+        /**
+         * Delay before the single retry open in [LexiconRepository.ensureOpen].
+         * Long enough for a transient lock / storage hiccup to clear, short
+         * enough that a genuinely corrupt install does not stall startup.
+         */
+        const val QUARANTINE_RETRY_DELAY_MS = 250L
+
         fun isStarterSeedWordCount(wordCount: Long?): Boolean =
             wordCount != null && wordCount in 1..STARTER_SEED_MAX_WORDS
 
@@ -275,9 +282,65 @@ class LexiconRepository internal constructor(
             }
     }
 
+    /**
+     * One quarantined lexicon (SW-J1/SW-k1). Armed by [ensureOpen] when the
+     * installed file is set aside and the starter seed restored, and re-armed
+     * from a leftover `lexicon.db.bad` on the next cold start so the notice
+     * survives a restart until the user re-downloads or dismisses it.
+     * [reason] is a short clause for the user-facing sentence, e.g.
+     * "could not be opened after a retry".
+     */
+    data class QuarantineEvent(
+        val quarantinedBytes: Long,
+        val reason: String,
+        val quarantinedAtMillis: Long = System.currentTimeMillis(),
+    ) {
+        /** Single user-facing sentence; the size is included when known. */
+        fun userMessage(): String {
+            val size = if (quarantinedBytes > 0L) {
+                " (${quarantinedBytes / 1_048_576} MB set aside)"
+            } else {
+                ""
+            }
+            return "Your downloaded lexicon $reason$size, so it was set aside and the " +
+                "starter lexicon was restored. Re-download it in Settings to get the full lexicon back."
+        }
+    }
+
+    /**
+     * `android.util.Log` throws `RuntimeException("Stub!")` in JVM unit
+     * tests (no `isReturnDefaultValues` in this module), so logging must
+     * never fail the operation it reports on — quarantine and seed-install
+     * failures are exactly the paths the tests exercise.
+     */
+    private fun logWarn(message: String, error: Throwable? = null) {
+        runCatching {
+            if (error != null) Log.w("LexiconRepository", message, error)
+            else Log.w("LexiconRepository", message)
+        }
+    }
+
     private var db: LexiconDatabase? = null
+    /** Pending quarantine notice, if any; read via [peekQuarantineNotice], cleared by [clearQuarantineNotice]. */
+    @Volatile private var pendingQuarantine: QuarantineEvent? = null
+    /**
+     * Delay before the single retry open in [ensureOpen]. Production uses
+     * the default; JVM tests set 0 so the retry costs no wall time. A
+     * property rather than a constructor parameter so the trailing-lambda
+     * `LexiconRepository(context) { database }` construction used by the
+     * existing tests keeps binding the lambda to [openReadOnly].
+     */
+    internal var quarantineRetryDelayMs: Long = QUARANTINE_RETRY_DELAY_MS
     @Volatile private var cachedDailyPick: Pair<Long, String>? = null
     private val databaseLock = ReentrantReadWriteLock()
+
+    /** The pending quarantine notice, if the installed lexicon was set aside; null otherwise. A plain read — does not clear. */
+    fun peekQuarantineNotice(): QuarantineEvent? = pendingQuarantine
+
+    /** Clears the pending quarantine notice (user dismissed it, or a fresh download repaired the loss). */
+    fun clearQuarantineNotice() {
+        pendingQuarantine = null
+    }
 
     /** Drop the cached handle so a newly downloaded DB is picked up on the next query. */
     fun invalidate() = databaseLock.write { invalidateLocked() }
@@ -339,6 +402,12 @@ class LexiconRepository internal constructor(
             }
             db = opened
             backupFile.delete()
+            // SW-J1/SW-k1 .bad lifecycle: a fresh download has now replaced
+            // the lexicon, so the quarantined copy has served its diagnostic
+            // purpose — delete it instead of leaving a 138–323 MB orphan in
+            // filesDir forever, and clear the notice: the loss is repaired.
+            runCatching { File(context.filesDir, "lexicon.db.bad").delete() }
+            clearQuarantineNotice()
             dbFile
         } catch (error: Throwable) {
             runCatching { db?.close() }
@@ -494,6 +563,14 @@ class LexiconRepository internal constructor(
      * An already-installed file is not re-validated here: it passed the same gate at
      * install time ([replaceDatabase]), and re-checking it on every open would
      * re-run `quick_check` over the whole asset per process start.
+     *
+     * If the installed file fails to open, it is retried once after a short
+     * delay (SW-J1/SW-k1: a first open failure may be transient) and, if the
+     * retry opens, probed with `PRAGMA quick_check` before it is served.
+     * Only a file that fails the retry (or the probe) is quarantined to
+     * `lexicon.db.bad` with the starter seed restored, and the event is
+     * recorded for the UI via [peekQuarantineNotice] instead of failing
+     * silently behind the generic starter-seed banner.
      */
     @Synchronized
     private fun ensureOpen(): LexiconDatabase? {
@@ -518,17 +595,85 @@ class LexiconRepository internal constructor(
         }.getOrNull()
         if (opened != null) {
             db = opened
+            rearmStaleQuarantineNotice()
             return opened
         }
-        // An installed file that no longer opens (truncated/corrupt) must not be
-        // served forever as a permanent failure: quarantine it for inspection and
-        // reinstall the bundled seed cleanly, once.
-        Log.w("LexiconRepository", "Installed lexicon could not be opened; quarantining and reinstalling bundled seed")
-        runCatching { moveAtomically(dbFile, File(context.filesDir, "lexicon.db.bad")) }
+        // SW-J1/SW-k1: the first open failed. An open failure is NOT proof of
+        // corruption — a transient I/O error, file lock, or storage hiccup
+        // fails openReadOnly exactly the same way, and SQLite's open carries
+        // no reliable transient-vs-corrupt code on this path, so the retry
+        // below IS the distinguisher: wait briefly, then try once more. If
+        // the retry succeeds, no quarantine happens and nothing is lost.
+        if (quarantineRetryDelayMs > 0L) {
+            runCatching { Thread.sleep(quarantineRetryDelayMs) }
+        }
+        val retried = runCatching {
+            openReadOnly(dbFile)
+        }.getOrNull()
+        if (retried != null) {
+            // The file opened on retry: confirm it is actually readable
+            // before serving it. A full `PRAGMA quick_check` cannot run on a
+            // file that fails to open at all — the open is its precondition —
+            // which is why it is not the first probe; but once the retry
+            // open succeeds it is the real corruption check, and it runs
+            // only on this failure path, never on a normal open. Cost is a
+            // full scan of the asset (seconds on a 300 MB lexicon), paid
+            // only when the first open already failed.
+            val intact = runCatching {
+                retried.rawQuery("PRAGMA quick_check", null).use { cursor ->
+                    cursor.moveToFirst() && cursor.getString(0) == "ok" && !cursor.moveToNext()
+                }
+            }.getOrDefault(false)
+            if (intact) {
+                db = retried
+                rearmStaleQuarantineNotice()
+                return retried
+            }
+            runCatching { retried.close() }
+            quarantine(dbFile, reason = "failed the SQLite integrity check after a retry")
+        } else {
+            // The retry open failed too, so no integrity probe can run: the
+            // probe needs an open handle, and the file would not open. The
+            // notice says so honestly ("could not be opened") instead of
+            // claiming a corruption verdict the code never measured.
+            quarantine(dbFile, reason = "could not be opened after a retry")
+        }
         if (!installBundledSeed(dbFile)) return null
         return runCatching {
             openReadOnly(dbFile)
         }.getOrNull().also { db = it }
+    }
+
+    /**
+     * Moves the installed file to `lexicon.db.bad` and arms the one pending
+     * quarantine notice so the splash, dossier banner, and Settings can tell
+     * the user their download was set aside and the starter seed restored
+     * (SW-J1/SW-k1). A previous `.bad` is replaced: only the latest
+     * quarantined copy is kept.
+     */
+    private fun quarantine(dbFile: File, reason: String) {
+        val quarantinedBytes = if (dbFile.exists()) dbFile.length() else 0L
+        logWarn("Installed lexicon $reason; quarantining and reinstalling bundled seed")
+        runCatching { moveAtomically(dbFile, File(context.filesDir, "lexicon.db.bad")) }
+        pendingQuarantine = QuarantineEvent(quarantinedBytes = quarantinedBytes, reason = reason)
+    }
+
+    /**
+     * A `lexicon.db.bad` left over from an earlier session (quarantine
+     * happened, app restarted before any re-download) re-arms the notice so
+     * the user is still told their download was set aside. Runs only on the
+     * cold-start open path, never while the DB is already open. The size is
+     * known; the original reason is not, so the notice says so.
+     */
+    private fun rearmStaleQuarantineNotice() {
+        if (pendingQuarantine != null) return
+        val badFile = File(context.filesDir, "lexicon.db.bad")
+        if (badFile.exists()) {
+            pendingQuarantine = QuarantineEvent(
+                quarantinedBytes = badFile.length(),
+                reason = "could not be opened on an earlier launch",
+            )
+        }
     }
 
     /** Copies + validates the bundled asset via a synced temp file. Caller holds no lock contract beyond @Synchronized ensureOpen. */
@@ -552,7 +697,7 @@ class LexiconRepository internal constructor(
             if (!tmp.renameTo(dbFile)) error("Could not move lexicon.db into place")
             true
         }.onFailure { error ->
-            Log.w("LexiconRepository", "Bundled lexicon asset could not be installed", error)
+            logWarn("Bundled lexicon asset could not be installed", error)
             tmp.delete()
         }.getOrDefault(false)
     }

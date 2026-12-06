@@ -64,7 +64,11 @@ import java.io.File
 internal sealed interface SplashReadiness {
     data object Ready : SplashReadiness
     /** Valid but only the bundled starter seed: not "ready", yet exploration is allowed. */
-    data class StarterSeed(val wordCount: Long) : SplashReadiness
+    data class StarterSeed(
+        val wordCount: Long,
+        /** Non-null when the installed lexicon was quarantined and the seed restored (SW-J1/SW-k1). */
+        val quarantineNotice: String? = null,
+    ) : SplashReadiness
     data class Failed(val kind: FailureKind, val message: String) : SplashReadiness
 }
 
@@ -154,7 +158,13 @@ internal suspend fun checkSplashReadiness(app: LexiForgeApp): SplashReadiness {
     }
     val starterWords = withContext(Dispatchers.IO) { app.lexiconRepo.starterSeedWordCount() }
     return if (starterWords != null) {
-        SplashReadiness.StarterSeed(starterWords)
+        // SW-J1/SW-k1: if ensureOpen quarantined the installed lexicon on
+        // this launch (or an earlier one left a .bad behind), carry the
+        // notice into the splash instead of showing only the generic
+        // starter-seed line — the user lost a download and must be told.
+        // peek is a plain volatile read, so no IO context is needed.
+        val quarantineNotice = app.lexiconRepo.peekQuarantineNotice()?.userMessage()
+        SplashReadiness.StarterSeed(starterWords, quarantineNotice)
     } else {
         SplashReadiness.Ready
     }
@@ -191,6 +201,7 @@ fun SplashOverlay(
     var failureMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var checking by remember { mutableStateOf(false) }
     var starterWords by rememberSaveable { mutableStateOf<Long?>(null) }
+    var quarantineNotice by rememberSaveable { mutableStateOf<String?>(null) }
     // App-scoped download: survives this overlay leaving composition.
     val lexDownloadState by app.lexiconDownloadManager.state.collectAsStateWithLifecycle()
     val downloading = lexDownloadState is LexiconDownloadState.Downloading
@@ -226,6 +237,7 @@ fun SplashOverlay(
                 failureKind = null
                 failureMessage = null
                 starterWords = (result as? SplashReadiness.StarterSeed)?.wordCount
+                quarantineNotice = (result as? SplashReadiness.StarterSeed)?.quarantineNotice
                 ready = true
                 checking = false
                 delay(450L)
@@ -236,6 +248,7 @@ fun SplashOverlay(
                 failed = true
                 failureKind = result.kind.name
                 failureMessage = result.message
+                quarantineNotice = null
                 ready = false
                 checking = false
             }
@@ -329,6 +342,39 @@ fun SplashOverlay(
                     Text("Continue anyway")
                 }
             } else {
+                // SW-J1/SW-k1: a quarantined download is not just "starter
+                // lexicon ready" — say what was lost and offer the re-download
+                // here, reusing the splash's existing download action.
+                quarantineNotice?.takeIf { ready && starterWords != null }?.let { notice ->
+                    Text(
+                        notice,
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    if (downloading) {
+                        LinearProgressIndicator(progress = { downloadProgress }, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Downloading Slim lexicon… ${(downloadProgress * 100).toInt()}%",
+                            color = InkMuted,
+                            fontSize = 13.sp,
+                        )
+                    } else {
+                        Button(
+                            onClick = { startLexiconDownload() },
+                            colors = ButtonDefaults.buttonColors(containerColor = LivingGold, contentColor = ObsidianBg),
+                        ) {
+                            Text("Re-download lexicon")
+                        }
+                    }
+                    downloadError?.let { error ->
+                        Spacer(Modifier.height(8.dp))
+                        Text(error, color = MaterialTheme.colorScheme.error, fontSize = 13.sp, textAlign = TextAlign.Center)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
                 Text(
                     when {
                         ready && starterWords != null -> "Starter lexicon ready ($starterWords words) — full lexicon in Settings"
