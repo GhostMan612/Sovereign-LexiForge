@@ -623,7 +623,10 @@ class ModelDownloadManager internal constructor(
         return removed
     }
 
-    private companion object {
+    // Companion is visible (not private): requiredFreeMbFor is pinned by
+    // ModelDownloadManagerTest (LA-M3 table: LITE 741 / BALANCED 1,676 /
+    // PRO 3,158 MB).
+    companion object {
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
