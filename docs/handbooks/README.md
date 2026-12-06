@@ -131,3 +131,15 @@ Decisions for Glenn: D1 K1 (16 KB ELF alignment — now dated 1 Feb 2027); D2 TL
 
 Working notes (tuned to this repo): `~/workspace/research_notes/android-sec-master-handbook-notes.md` (1,914 lines) on Phoenix's side.
 
+## Play Billing & Store Release Complete 10-Pack Masterbook
+
+- `play_billing_release_complete_masterbook_4_eitb.pdf` — Play Billing & Store Release Complete 10-Pack Masterbook, all 10 packs, 21 pp (Play Billing Library & Subscriptions; Play Integrity API; Asset Delivery (PAD); Play Console Release Management; Signing & App Bundles; Privacy, Data Safety & Policy; Store Listing & ASO; Testing Tracks & Staged Rollouts; Release Automation & CI/CD; Master Index & Visual Gallery)
+
+Fit here: Pack 1 (no billing surface in the repo — 303-file enumeration, zero BILLING permission in the manifest), Pack 2 (Play Integrity inapplicable — no server-side verifier), Pack 3 (PAD limits — Google's current limits: 1.5 GB/pack, 4 GB install-time, 30 GB on-demand/fast-follow, 100 packs, 34 GB total; BALANCED fits one pack, PRO fits a 2-pack split; the book's 512 MB figure is the superseded 2020 AAB limit), Pack 5 (signing — nothing anywhere; .gitignore guards verified present), Pack 6 (no crash reporting anywhere — zero Firebase/Crashlytics/Sentry/Bugsnag hits), Pack 9 (no release.yml; CI runs ONLY ./gradlew :app:testDebugUnitTest — no assembleRelease, no lint, no 16 KB gate). The repo cannot ship to Play yet, on five independent legs (PB-M1–M5).
+
+Corrections, verified in code: versionCode 1 + versionName 0.1.0-alpha (stale, no derivation scheme); targetSdk 35 is already blocked from Play updates (API 36 gate live since 31 Aug 2026); Kotlin 2.0.21 → 2.2+ bump scope fully pinnable; GGUF tier "PRO" naming collision vs a future commercial Pro edition; closed-test 12-tester/14-day rule unplannable until Glenn's Play account type is confirmed (unverifiable-from-repo).
+
+Decisions for Glenn: D2 signing route, D3 release.yml adoption order, D4 versionCode scheme, D5 targetSdk 36 (now priced), D6 Kotlin bump, D9/D10 backend, D11 monetization shape (still genuinely open — the single most consequential open decision), D12 Pack 9 gate fix-then-land; new PB-D1 (NDK r28 vs stay r27), PB-D2 (crash reporter choice), PB-D3 (ROW_NUMBER rewrite adopt-or-keep), PB-D4 (Play account type).
+
+Working notes (tuned to this repo): `~/workspace/research_notes/play-billing-release-master-handbook-notes.md` (338 lines) on Phoenix's side.
+
