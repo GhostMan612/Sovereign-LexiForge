@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Glenn Lee Clark IV
+# SPDX-License-Identifier: MIT
+
 """Tests for the ARPAbet -> rhyme-key compiler shared by the full ETL and the seed DB."""
 import pytest
 

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Glenn Lee Clark IV
+// SPDX-License-Identifier: MIT
+
 package com.sovereign.lexiforge.ui.theme
 
 import androidx.compose.material3.MaterialTheme

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Glenn Lee Clark IV
+// SPDX-License-Identifier: MIT
+
 cmake_minimum_required(VERSION 3.22.1)
 project(lexiforge_llama LANGUAGES C CXX)
 

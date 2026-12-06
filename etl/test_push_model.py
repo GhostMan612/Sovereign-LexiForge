@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Glenn Lee Clark IV
+# SPDX-License-Identifier: MIT
+
 """Tests for the SW-L2 / LC-m10 push_model verification (no device needed).
 
 * `verify_gguf_magic` must accept a GGUF header and refuse a renamed

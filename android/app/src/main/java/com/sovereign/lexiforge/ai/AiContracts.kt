@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Glenn Lee Clark IV
+// SPDX-License-Identifier: MIT
+
 package com.sovereign.lexiforge.ai
 
 enum class AiEngineMode { OFFLINE_FAST_PATH, ONBOARD_GGUF, CLOUD_AI }

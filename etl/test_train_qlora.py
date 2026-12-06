@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Glenn Lee Clark IV
+# SPDX-License-Identifier: MIT
+
 """SW-l6: train_qlora.py --check-env must fail closed when deps are missing,
 and training must be seeded and refuse a CPU-only (bf16) run."""
 

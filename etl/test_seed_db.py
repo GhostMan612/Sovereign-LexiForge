@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Glenn Lee Clark IV
+# SPDX-License-Identifier: MIT
+
 """Assertions for the compact seed lexicon produced by build_seed_db.py."""
 import sqlite3
 from pathlib import Path

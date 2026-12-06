@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Glenn Lee Clark IV
+# SPDX-License-Identifier: MIT
+
 """Sideload a GGUF model into LexiForge's on-device model directory.
 
 Validation (SW-L2, LC-m10): the script used to adb-copy a model with zero

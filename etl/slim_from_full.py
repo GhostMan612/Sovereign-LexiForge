@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Glenn Lee Clark IV
+# SPDX-License-Identifier: MIT
+
 """Derive the --mobile-slim release DB from an existing full lexicon.db.
 
 Uses the same filter and finalisation as `build_lexicon.py --mobile-slim`, but
