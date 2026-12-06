@@ -1,9 +1,13 @@
 package com.sovereign.lexiforge.ai
 
 import android.content.Context
+import com.sovereign.lexiforge.data.lexicon.DownloadIntegrity
 import com.sovereign.lexiforge.data.lexicon.DownloadIntegrityTest
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
+import io.mockk.verify
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -128,6 +132,62 @@ class ModelDownloadManagerTest {
         manager.download(GgufTier.LITE, requiredFreeMb = 1)
         assertTrue(awaitTerminal(manager) is DownloadState.Failed)
         assertFalse(File(filesDir, "models/${GgufTier.LITE.fileName}").exists())
+    }
+
+    @Test fun `tampered bytes are rejected even with valid header and length`() {
+        val filesDir = temporary.newFolder("model_tampered")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val valid = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 40)
+        // Flip one payload byte past the 24-byte header: header and length
+        // stay valid, so only the streamed SHA-256 can catch the tamper.
+        val tampered = valid.copyOf().apply { this[30] = (this[30].toInt() xor 0xFF).toByte() }
+        val manager = ModelDownloadManager(
+            context = context,
+            client = mockClient(tampered, contentLength = tampered.size.toLong()),
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { valid.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(valid) },
+        )
+        manager.download(GgufTier.LITE, requiredFreeMb = 1)
+        assertTrue(awaitTerminal(manager) is DownloadState.Failed)
+        assertFalse(File(filesDir, "models/${GgufTier.LITE.fileName}").exists())
+    }
+
+    @Test fun `happy path verifies with the streamed hash and never re-reads the file`() {
+        val filesDir = temporary.newFolder("model_streamed_hash")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        // Multi-chunk payload so the digest is fed across several write-loop iterations.
+        val valid = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 300_000)
+        val pin = sha256Hex(valid)
+        // Spy on DownloadIntegrity with original behaviour preserved: the
+        // only thing asserted about it is that the post-write full-file
+        // re-read (requireSha256) is never invoked on the happy path (SW-k3).
+        // The test's own MessageDigest helper computes the expected hash, so
+        // no test-side call to the spied object is needed.
+        mockkObject(DownloadIntegrity)
+        try {
+            every { DownloadIntegrity.requireLength(any(), any()) } answers { callOriginal() }
+            every { DownloadIntegrity.validateGguf(any(), any()) } answers { callOriginal() }
+            every { DownloadIntegrity.requireSha256(any(), any()) } answers { callOriginal() }
+            val manager = ModelDownloadManager(
+                context = context,
+                client = mockClient(valid, contentLength = valid.size.toLong()),
+                freeStorageMb = { 10_000L },
+                expectedBytesForTier = { valid.size.toLong() },
+                expectedSha256ForTier = { pin },
+            )
+            manager.download(GgufTier.LITE, requiredFreeMb = 1)
+            val terminal = awaitTerminal(manager)
+            assertTrue("Expected Done, got $terminal", terminal is DownloadState.Done)
+            val installed = File(filesDir, "models/${GgufTier.LITE.fileName}")
+            assertTrue(installed.exists())
+            // The streamed hash that gated the install equals the post-write
+            // hash of the installed file: install would have failed otherwise.
+            assertEquals(pin, sha256Hex(installed.readBytes()))
+            verify(exactly = 0) { DownloadIntegrity.requireSha256(any(), any()) }
+        } finally {
+            unmockkObject(DownloadIntegrity)
+        }
     }
 
     @Test fun `wrong SHA-256 is rejected even with correct size and header`() {
