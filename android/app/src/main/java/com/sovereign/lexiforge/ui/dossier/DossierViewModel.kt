@@ -378,7 +378,10 @@ class DossierViewModel internal constructor(
                 },
             )
         }
-        if (!isWordOfTheDay && triggerAutoRead && isAutoReadEnabled()) {
+        if (!isWordOfTheDay && triggerAutoRead && isAutoReadEnabled() && voiceOutput?.isSpeaking?.value != true) {
+            // Skip while the orb is speaking: the dossier load is async, so an
+            // orb turn can start mid-load and this auto-read would cut it off
+            // (enqueue stops anything in flight).
             voiceOutput?.speakCadence(DossierSpeechFormatter.formatOverview(dossier, maxSenses = 2))
         }
     }
