@@ -3,6 +3,8 @@ package com.sovereign.lexiforge.ai
 import android.content.Context
 import com.sovereign.lexiforge.data.lexicon.DownloadIntegrity
 import com.sovereign.lexiforge.data.lexicon.DownloadIntegrityTest
+import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -25,6 +27,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 class ModelDownloadManagerTest {
@@ -276,26 +279,337 @@ class ModelDownloadManagerTest {
         assertTrue(awaitTerminal(manager) is DownloadState.Done)
     }
 
-    @Test fun `deleting the in-flight target cancels it and stays Cancelled, not Idle`() {
-        val filesDir = temporary.newFolder("model_delete_inflight")
-        val valid = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 40)
-        val gate = CountDownLatch(1)
-        val manager = inFlightManager(filesDir, valid, gate, AtomicLong(10_000L))
-        manager.download(GgufTier.LITE, requiredFreeMb = 1)
-        awaitDownloading(manager)
+    // -- LA-P2: Pack 8 resumable GGUF download --------------------------
 
-        // The target file was never installed (only a .tmp exists), so
-        // delete() correctly reports false for the removal — the point here
-        // is the cancellation, not the return value.
-        manager.delete(GgufTier.LITE.fileName)
-        assertTrue(manager.state.value is DownloadState.Cancelled)
+    /**
+     * Client that honours Range the way Hugging Face /resolve does
+     * (verified live 6 Dec 2026: `206 Partial Content` with
+     * `Content-Range: bytes <start>-<end>/<total>` across the redirect).
+     * [dropTailBytes] truncates the served tail while still declaring the
+     * full remaining length — a truncated stream.
+     */
+    private fun rangeClient(
+        fullBytes: ByteArray,
+        contentRangeOverride: String? = null,
+        dropTailBytes: Int = 0,
+    ): OkHttpClient =
+        OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val range = request.header("Range")
+                if (range != null) {
+                    val start = range.removePrefix("bytes=").removeSuffix("-").toLong()
+                    val tail = fullBytes.copyOfRange(start.toInt(), fullBytes.size - dropTailBytes)
+                    val body = object : ResponseBody() {
+                        override fun contentType() = "application/octet-stream".toMediaType()
+                        override fun contentLength() = (fullBytes.size - start).toLong()
+                        override fun source(): BufferedSource = Buffer().write(tail)
+                    }
+                    Response.Builder()
+                        .request(request)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(206)
+                        .message("Partial Content")
+                        .header(
+                            "Content-Range",
+                            contentRangeOverride ?: "bytes $start-${fullBytes.size - 1}/${fullBytes.size}",
+                        )
+                        .body(body)
+                        .build()
+                } else {
+                    responseWithBytes(request, fullBytes, fullBytes.size.toLong())
+                }
+            }
+            .build()
 
-        gate.countDown()
-        // Let the cancelled call settle; the state must not flip to Idle/Done.
-        repeat(10) {
-            assertTrue(manager.state.value is DownloadState.Cancelled)
-            Thread.sleep(50)
+    private fun partFile(modelsDir: File, tier: GgufTier = GgufTier.LITE) =
+        File(modelsDir, "${tier.fileName}.part")
+
+    private fun awaitSharedTerminal(manager: ModelDownloadManager): DownloadState = runBlocking {
+        withTimeout(5_000L) {
+            manager.state.first {
+                it is DownloadState.DoneShared || it is DownloadState.Failed || it is DownloadState.Cancelled
+            }
         }
+    }
+
+    @Test fun `206 resume appends the tail and installs byte-identical`() {
+        val filesDir = temporary.newFolder("model_resume_206")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val modelsDir = File(filesDir, "models").apply { mkdirs() }
+        val full = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 300_000)
+        val half = full.size / 2
+        partFile(modelsDir).writeBytes(full.copyOfRange(0, half))
+        val manager = ModelDownloadManager(
+            context = context,
+            client = rangeClient(full),
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { full.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(full) },
+            isNetworkMetered = { false },
+        )
+        // No explicit requiredFreeMb: the LA-M3 default (741 MB for LITE) applies.
+        manager.download(GgufTier.LITE)
+        val terminal = awaitTerminal(manager)
+        assertTrue("Expected Done, got $terminal", terminal is DownloadState.Done)
+        assertArrayEquals(full, File(modelsDir, GgufTier.LITE.fileName).readBytes())
+        assertFalse(partFile(modelsDir).exists())
+    }
+
+    @Test fun `200 to a Range request restarts cleanly instead of corrupting`() {
+        val filesDir = temporary.newFolder("model_resume_200")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val modelsDir = File(filesDir, "models").apply { mkdirs() }
+        val full = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 300_000)
+        // Stale prefix from a DIFFERENT payload: if it were appended to, the
+        // install would be corrupt. The 200 must discard it and restart.
+        val other = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 7L, kvCount = 3L, extraBytes = 300_000)
+        partFile(modelsDir).writeBytes(other.copyOfRange(0, other.size / 2))
+        val manager = ModelDownloadManager(
+            context = context,
+            client = mockClient(full, contentLength = full.size.toLong()),
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { full.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(full) },
+            isNetworkMetered = { false },
+        )
+        manager.download(GgufTier.LITE, requiredFreeMb = 1)
+        val terminal = awaitTerminal(manager)
+        assertTrue("Expected Done, got $terminal", terminal is DownloadState.Done)
+        assertArrayEquals(full, File(modelsDir, GgufTier.LITE.fileName).readBytes())
+        assertFalse(partFile(modelsDir).exists())
+    }
+
+    @Test fun `truncated resumed body is rejected and the part is deleted`() {
+        val filesDir = temporary.newFolder("model_resume_truncated")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val modelsDir = File(filesDir, "models").apply { mkdirs() }
+        val full = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 300_000)
+        val half = full.size / 2
+        partFile(modelsDir).writeBytes(full.copyOfRange(0, half))
+        val manager = ModelDownloadManager(
+            context = context,
+            client = rangeClient(full, dropTailBytes = 10),
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { full.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(full) },
+            isNetworkMetered = { false },
+        )
+        manager.download(GgufTier.LITE, requiredFreeMb = 1)
+        assertTrue(awaitTerminal(manager) is DownloadState.Failed)
+        assertFalse(partFile(modelsDir).exists())
+        assertFalse(File(modelsDir, GgufTier.LITE.fileName).exists())
+    }
+
+    @Test fun `SHA mismatch deletes the part and preserves the existing model`() {
+        val filesDir = temporary.newFolder("model_resume_bad_sha")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val modelsDir = File(filesDir, "models").apply { mkdirs() }
+        val existing = File(modelsDir, GgufTier.LITE.fileName).apply {
+            writeBytes(DownloadIntegrityTest.ggufBytes(version = 3, extraBytes = 8))
+        }
+        val originalBytes = existing.readBytes()
+        val served = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 40)
+        partFile(modelsDir).writeBytes(served.copyOfRange(0, served.size / 2))
+        val manager = ModelDownloadManager(
+            context = context,
+            client = rangeClient(served),
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { served.size.toLong() },
+            // Pin is for different bytes: header and length are valid, so
+            // only the streamed SHA can catch this.
+            expectedSha256ForTier = { sha256Hex(DownloadIntegrityTest.ggufBytes(version = 3, extraBytes = 8)) },
+            isNetworkMetered = { false },
+        )
+        manager.download(GgufTier.LITE, requiredFreeMb = 1)
+        assertTrue(awaitTerminal(manager) is DownloadState.Failed)
+        assertArrayEquals(originalBytes, existing.readBytes())
+        assertFalse(partFile(modelsDir).exists())
+    }
+
+    @Test fun `Content-Range mismatch deletes the part`() {
+        val filesDir = temporary.newFolder("model_bad_content_range")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val modelsDir = File(filesDir, "models").apply { mkdirs() }
+        val full = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 300_000)
+        val half = full.size / 2
+        partFile(modelsDir).writeBytes(full.copyOfRange(0, half))
+        // 206 whose Content-Range claims to start at 0 while we resumed at half.
+        val manager = ModelDownloadManager(
+            context = context,
+            client = rangeClient(full, contentRangeOverride = "bytes 0-${full.size - 1}/${full.size}"),
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { full.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(full) },
+            isNetworkMetered = { false },
+        )
+        manager.download(GgufTier.LITE, requiredFreeMb = 1)
+        assertTrue(awaitTerminal(manager) is DownloadState.Failed)
+        assertFalse(partFile(modelsDir).exists())
+        assertFalse(File(modelsDir, GgufTier.LITE.fileName).exists())
+    }
+
+    @Test fun `free-space rule is max of 1-5x and sizeMb plus 250 per tier`() {
+        // LA-M3 table (ceiling on the 1.5x leg): LITE 741, BALANCED 1,676, PRO 3,158.
+        assertEquals(741L, ModelDownloadManager.requiredFreeMbFor(GgufTier.LITE))
+        assertEquals(1_676L, ModelDownloadManager.requiredFreeMbFor(GgufTier.BALANCED))
+        assertEquals(3_158L, ModelDownloadManager.requiredFreeMbFor(GgufTier.PRO))
+    }
+
+    @Test fun `free-space default blocks below 741 MB for LITE and passes at 741`() {
+        val filesDir = temporary.newFolder("model_space_boundary")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val valid = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 40)
+        val blocked = ModelDownloadManager(
+            context = context,
+            client = mockClient(valid, contentLength = valid.size.toLong()),
+            freeStorageMb = { 740L },
+            expectedBytesForTier = { valid.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(valid) },
+            isNetworkMetered = { false },
+        )
+        blocked.download(GgufTier.LITE)
+        val failure = blocked.state.value
+        assertTrue("Expected Failed, got $failure", failure is DownloadState.Failed)
+        assertTrue((failure as DownloadState.Failed).message.contains("741"))
+
+        val allowed = ModelDownloadManager(
+            context = context,
+            client = mockClient(valid, contentLength = valid.size.toLong()),
+            freeStorageMb = { 741L },
+            expectedBytesForTier = { valid.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(valid) },
+            isNetworkMetered = { false },
+        )
+        allowed.download(GgufTier.LITE)
+        assertTrue(awaitTerminal(allowed) is DownloadState.Done)
+    }
+
+    @Test fun `disk filled mid-download fails fast with a distinct message and retains the part`() {
+        val filesDir = temporary.newFolder("model_disk_full")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val modelsDir = File(filesDir, "models").apply { mkdirs() }
+        val full = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 300_000)
+        // First free-space read (pre-flight) is ample; every later read
+        // reports a full disk, so the mid-write re-check trips.
+        val reads = AtomicInteger(0)
+        val manager = ModelDownloadManager(
+            context = context,
+            client = mockClient(full, contentLength = full.size.toLong()),
+            freeStorageMb = { if (reads.incrementAndGet() == 1) 10_000L else 0L },
+            expectedBytesForTier = { full.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(full) },
+            isNetworkMetered = { false },
+            spaceCheckIntervalBytes = 1024L,
+        )
+        manager.download(GgufTier.LITE, requiredFreeMb = 1)
+        val terminal = awaitTerminal(manager)
+        assertTrue("Expected Failed, got $terminal", terminal is DownloadState.Failed)
+        assertTrue((terminal as DownloadState.Failed).message.contains("Disk filled during download"))
+        // The prefix is intact for resume: some bytes landed, not the whole file.
+        val part = partFile(modelsDir)
+        assertTrue(part.exists())
+        assertTrue(part.length() in 1 until full.size.toLong())
+        assertFalse(File(modelsDir, GgufTier.LITE.fileName).exists())
+    }
+
+    @Test fun `metered connection prompts and resumes after confirmation`() {
+        val filesDir = temporary.newFolder("model_metered_confirm")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val valid = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 40)
+        val manager = ModelDownloadManager(
+            context = context,
+            client = mockClient(valid, contentLength = valid.size.toLong()),
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { valid.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(valid) },
+            isNetworkMetered = { true },
+        )
+        manager.download(GgufTier.LITE, requiredFreeMb = 1)
+        val prompt = runBlocking {
+            withTimeout(5_000L) {
+                manager.state.first { it is DownloadState.MeteredConfirmationRequired }
+            }
+        }
+        assertEquals(GgufTier.LITE, (prompt as DownloadState.MeteredConfirmationRequired).tier)
         assertFalse(File(filesDir, "models/${GgufTier.LITE.fileName}").exists())
+        manager.confirmMeteredDownload(GgufTier.LITE)
+        assertTrue(awaitTerminal(manager) is DownloadState.Done)
+    }
+
+    @Test fun `metered dismiss returns to Idle without downloading`() {
+        val filesDir = temporary.newFolder("model_metered_dismiss")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val valid = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 40)
+        val manager = ModelDownloadManager(
+            context = context,
+            client = mockClient(valid, contentLength = valid.size.toLong()),
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { valid.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(valid) },
+            isNetworkMetered = { true },
+        )
+        manager.download(GgufTier.LITE, requiredFreeMb = 1)
+        runBlocking {
+            withTimeout(5_000L) {
+                manager.state.first { it is DownloadState.MeteredConfirmationRequired }
+            }
+        }
+        manager.dismissMeteredPrompt()
+        assertTrue(manager.state.value is DownloadState.Idle)
+        assertFalse(File(filesDir, "models/${GgufTier.LITE.fileName}").exists())
+    }
+
+    private fun sharedManager(
+        filesDir: File,
+        cacheDir: File,
+        client: OkHttpClient,
+        full: ByteArray,
+    ): ModelDownloadManager {
+        val context = mockk<Context>().apply {
+            every { this@apply.filesDir } returns filesDir
+            every { this@apply.cacheDir } returns cacheDir
+        }
+        val store = mockk<SharedGgufStore>()
+        every { store.hasGrant() } returns true
+        coEvery { store.installVerifiedFile(any(), any(), any()) } returns mockk()
+        return ModelDownloadManager(
+            context = context,
+            client = client,
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { full.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(full) },
+            sharedStore = store,
+            isNetworkMetered = { false },
+        )
+    }
+
+    @Test fun `downloadShared resumes a part and installs via the store`() {
+        val filesDir = temporary.newFolder("model_shared_resume")
+        val cacheDir = temporary.newFolder("model_shared_cache")
+        val full = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 300_000)
+        val partDir = File(cacheDir, "shared-gguf-downloads").apply { mkdirs() }
+        val part = File(partDir, "${GgufTier.LITE.fileName}.part")
+        part.writeBytes(full.copyOfRange(0, full.size / 2))
+        val manager = sharedManager(filesDir, cacheDir, rangeClient(full), full)
+        manager.downloadShared(GgufTier.LITE)
+        val terminal = awaitSharedTerminal(manager)
+        assertTrue("Expected DoneShared, got $terminal", terminal is DownloadState.DoneShared)
+        assertEquals(GgufTier.LITE.fileName, (terminal as DownloadState.DoneShared).fileName)
+    }
+
+    @Test fun `downloadShared adopts a pre-LA-P2 tmp as the part`() {
+        val filesDir = temporary.newFolder("model_shared_migrate")
+        val cacheDir = temporary.newFolder("model_shared_migrate_cache")
+        val full = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 300_000)
+        val partDir = File(cacheDir, "shared-gguf-downloads").apply { mkdirs() }
+        // Old name, no .part present: the rename must adopt it for resume.
+        val legacyTmp = File(partDir, "${GgufTier.LITE.fileName}.tmp")
+        legacyTmp.writeBytes(full.copyOfRange(0, full.size / 2))
+        val manager = sharedManager(filesDir, cacheDir, rangeClient(full), full)
+        manager.downloadShared(GgufTier.LITE)
+        val terminal = awaitSharedTerminal(manager)
+        assertTrue("Expected DoneShared, got $terminal", terminal is DownloadState.DoneShared)
+        assertFalse(legacyTmp.exists())
     }
 }

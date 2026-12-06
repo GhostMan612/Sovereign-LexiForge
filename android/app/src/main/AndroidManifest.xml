@@ -5,6 +5,10 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Optional: only used when Boost Mode (LAN Ollama / Cloud API) is toggled on -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- LA-P2 (LA-m6): lets the downloader tell a metered connection
+         (mobile data) from Wi-Fi so it can prompt before a multi-GB
+         download. No network state is read for any other purpose. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application
         android:name=".LexiForgeApp"
