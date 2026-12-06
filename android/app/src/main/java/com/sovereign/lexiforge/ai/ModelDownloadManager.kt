@@ -4,6 +4,7 @@
 package com.sovereign.lexiforge.ai
 
 import android.content.Context
+import android.net.ConnectivityManager
 import com.sovereign.lexiforge.data.lexicon.DownloadIntegrity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,9 +28,31 @@ sealed interface DownloadState {
     data class DoneShared(val fileName: String) : DownloadState
     data object Cancelled : DownloadState
     data class Failed(val message: String) : DownloadState
+    /**
+     * LA-P2 (LA-m6): the download is paused on a metered connection until
+     * the user confirms. See [ModelDownloadManager.confirmMeteredDownload].
+     */
+    data class MeteredConfirmationRequired(val tier: GgufTier) : DownloadState
 }
 
-/** Streaming GGUF downloader with progress, cancel, atomic install and delete. */
+/** Thrown when the disk cannot hold the rest of a download (LA-P2, LA-m7). The `.part` prefix is intact, so the failure keeps it for resume. */
+private class DiskFullDuringDownload(message: String) : Exception(message)
+
+/**
+ * Streaming GGUF downloader with progress, cancel, atomic install and delete.
+ *
+ * LA-P2 (Pack 8 resumable download): both paths ([download] and
+ * [downloadShared]) resume from a deterministic `<fileName>.part` sibling
+ * via HTTP `Range` (206 append, 200 restarts cleanly, `Content-Range`
+ * validated when present), verify the streaming SHA-256 against the
+ * catalog pin (SE-P1) with no second full-file pass, require
+ * `max(1.5x, sizeMb + 250)` MB free before starting, re-check free space
+ * every 256 MB written, and prompt before starting on a metered
+ * connection. Failure contract: cancel / transport failure / disk-full
+ * keeps the `.part` for resume; verification failure (length / SHA-256 /
+ * GGUF header / Content-Length / Content-Range) deletes it — a prefix
+ * that fails verification is untrusted as a resume base.
+ */
 class ModelDownloadManager internal constructor(
     private val context: Context,
     private val client: OkHttpClient = defaultClient(),
@@ -38,6 +61,10 @@ class ModelDownloadManager internal constructor(
     private val expectedSha256ForTier: (GgufTier) -> String? = { it.expectedSha256 },
     /** When set, [downloadShared] installs into the shared folder instead of the legacy private dir. */
     private val sharedStore: SharedGgufStore? = null,
+    /** LA-P2 (LA-m6): true when the active network is metered. Defaults to the real ConnectivityManager check. */
+    private val isNetworkMetered: () -> Boolean = { defaultMeteredCheck(context) },
+    /** LA-P2 (LA-m7): free space is re-checked after every interval written. */
+    private val spaceCheckIntervalBytes: Long = 256L * 1024 * 1024,
 ) {
     constructor(context: Context) : this(context, defaultClient())
 
@@ -47,10 +74,17 @@ class ModelDownloadManager internal constructor(
     @Volatile private var currentCall: Call? = null
     @Volatile private var currentTargetName: String? = null
 
+    /** Tier confirmed on a metered connection, consumed by the next [download]/[downloadShared] start. */
+    @Volatile private var meteredConfirmedTier: GgufTier? = null
+
     val modelDir: File get() = File(context.filesDir, "models").apply { mkdirs() }
 
     init {
-        // A .tmp left behind means a previous process died mid-download; it is never resumable.
+        // A .tmp left behind means a previous process died mid-download
+        // under the old random-suffix scheme; it is never resumable, so
+        // sweep it. A .part is NEVER swept: it is the resume state (LA-P2),
+        // and the end-to-end streaming SHA-256 makes a stale prefix safe —
+        // it fails verification and is deleted instead of installing.
         modelDir.listFiles()
             ?.filter { it.isFile && it.name.endsWith(".tmp", ignoreCase = true) }
             ?.forEach { it.delete() }
@@ -68,7 +102,7 @@ class ModelDownloadManager internal constructor(
             ?: emptyList()
 
     @Synchronized
-    fun download(tier: GgufTier, requiredFreeMb: Long = tier.sizeMb + 250) {
+    fun download(tier: GgufTier, requiredFreeMb: Long = requiredFreeMbFor(tier)) {
         val freeMb = freeStorageMb(context.filesDir)
         if (freeMb < requiredFreeMb) {
             // Only publish the failure when no download is in flight: a
@@ -81,54 +115,100 @@ class ModelDownloadManager internal constructor(
             }
             return
         }
+        if (!meteredGate(tier)) return
         currentCall?.cancel()
         currentCall = null
-        // Each call owns its temp file, so late cancellation cannot delete a newer download.
-        val temporary = File.createTempFile("${tier.fileName}.", ".tmp", modelDir)
+        // LA-P2: deterministic `.part` sibling — the resume state. A `.part`
+        // left by a cancelled download (or a killed process) resumes from
+        // its length; a stale one at/past the expected size restarts from
+        // zero. Note the narrow race: cancelling an in-flight download for
+        // the same tier interrupts its read promptly, but a write already
+        // issued may land after resolveResume measures the length. The
+        // outcome is at worst a failed attempt (length/SHA gate deletes the
+        // part); a corrupt install is impossible.
+        val part = File(modelDir, "${tier.fileName}.part")
         val target = File(modelDir, tier.fileName)
-        currentTargetName = tier.fileName
         val tierBytes = expectedBytesForTier(tier)
-        _state.value = DownloadState.Downloading(tier, 0L, tierBytes)
+        val resumeFrom = resolveResume(part, tierBytes)
+        currentTargetName = tier.fileName
+        _state.value = DownloadState.Downloading(tier, resumeFrom, tierBytes)
 
-        val request = Request.Builder().url(tier.url).header("Accept-Encoding", "identity").get().build()
-        val call = client.newCall(request)
+        val requestBuilder = Request.Builder().url(tier.url).header("Accept-Encoding", "identity")
+        if (resumeFrom > 0L) requestBuilder.header("Range", "bytes=$resumeFrom-")
+        val call = client.newCall(requestBuilder.get().build())
         currentCall = call
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, error: java.io.IOException) {
-                temporary.delete()
+                // Transport failure: keep the .part — the next attempt resumes from it.
                 if (!call.isCanceled()) publish(call, DownloadState.Failed(error.message ?: "download failed"))
             }
 
             override fun onResponse(call: Call, response: Response) {
                 response.use {
+                    var startOffset = resumeFrom
+                    // The server may ignore Range and answer 200: restart
+                    // from zero instead of appending a full body after a
+                    // prefix (that would corrupt the file and the hash).
+                    if (startOffset > 0L && it.code != 206) {
+                        part.delete()
+                        startOffset = 0L
+                    }
+                    if (startOffset > 0L && it.code == 206) {
+                        try {
+                            validateContentRange(it.header("Content-Range"), startOffset, tierBytes)
+                        } catch (e: IllegalArgumentException) {
+                            part.delete()
+                            publish(call, DownloadState.Failed(e.message ?: "Content-Range mismatch"))
+                            return
+                        }
+                    }
                     if (!it.isSuccessful) {
-                        temporary.delete()
+                        if (startOffset == 0L) part.delete()
                         publish(call, DownloadState.Failed("HTTP ${it.code}"))
                         return
                     }
                     val body = it.body ?: run {
-                        temporary.delete()
+                        if (startOffset == 0L) part.delete()
                         publish(call, DownloadState.Failed("empty response"))
                         return
                     }
                     val declaredLength = body.contentLength()
+                    val expectedRemaining = tierBytes - startOffset
                     // The pin wins: a mismatched Content-Length is a hard failure,
                     // never a new expected size supplied by the server itself.
-                    if (declaredLength > 0L && declaredLength != tierBytes) {
-                        temporary.delete()
-                        publish(call, DownloadState.Failed("Unexpected Content-Length: $declaredLength, expected $tierBytes"))
+                    if (declaredLength > 0L && declaredLength != expectedRemaining) {
+                        part.delete()
+                        publish(call, DownloadState.Failed("Unexpected Content-Length: $declaredLength, expected $expectedRemaining"))
                         return
                     }
-                    val expected = tierBytes
                     // SW-k3: accumulate the SHA-256 as bytes are written, so
                     // verification needs no second full-file re-read.
                     val expectedSha = expectedSha256ForTier(tier)
                     val streamingSha = expectedSha?.let { DownloadIntegrity.StreamingSha256() }
+                    // Seed the streaming digest with the resumed prefix so
+                    // the final hash covers the whole file, not just the tail.
+                    if (startOffset > 0L) {
+                        try {
+                            part.inputStream().use { input ->
+                                val buffer = ByteArray(128 * 1024)
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read < 0) break
+                                    streamingSha?.update(buffer, 0, read)
+                                }
+                            }
+                        } catch (_: Exception) {
+                            part.delete()
+                            publish(call, DownloadState.Failed("Could not read resumed download"))
+                            return
+                        }
+                    }
                     val buffer = ByteArray(128 * 1024)
-                    var copied = 0L
+                    var copied = startOffset
+                    var nextSpaceCheckAt = copied + spaceCheckIntervalBytes
                     try {
                         body.byteStream().use { input ->
-                            temporary.outputStream().use { output ->
+                            java.io.FileOutputStream(part, startOffset > 0L).use { output ->
                                 while (true) {
                                     if (call.isCanceled()) break
                                     val read = input.read(buffer)
@@ -136,17 +216,21 @@ class ModelDownloadManager internal constructor(
                                     output.write(buffer, 0, read)
                                     streamingSha?.update(buffer, 0, read)
                                     copied += read
-                                    publish(call, DownloadState.Downloading(tier, copied, expected))
+                                    publish(call, DownloadState.Downloading(tier, copied, tierBytes))
+                                    if (copied >= nextSpaceCheckAt) {
+                                        checkSpaceOrThrow(copied, tierBytes)
+                                        nextSpaceCheckAt = copied + spaceCheckIntervalBytes
+                                    }
                                 }
                             }
                         }
                         if (call.isCanceled()) {
-                            temporary.delete()
+                            // Keep the .part: the next attempt resumes from it.
                             publish(call, DownloadState.Cancelled)
                             return
                         }
-                        DownloadIntegrity.requireLength(copied, expected)
-                        DownloadIntegrity.validateGguf(temporary, expected)
+                        DownloadIntegrity.requireLength(copied, tierBytes)
+                        DownloadIntegrity.validateGguf(part, tierBytes)
                         // The streamed digest is compared here. No post-write
                         // requireSha256 fallback remains in this path: every
                         // byte that reaches the file passes through the write
@@ -155,30 +239,44 @@ class ModelDownloadManager internal constructor(
                         // 24-byte header; that is not a full-file pass.)
                         expectedSha?.let { sha -> streamingSha?.requireHex(sha) }
                         synchronized(this@ModelDownloadManager) {
-                        if (currentCall !== call || call.isCanceled()) {
-                            temporary.delete()
-                            return
-                        }
-                        try {
-                            Files.move(
-                                temporary.toPath(),
-                                target.toPath(),
-                                StandardCopyOption.REPLACE_EXISTING,
-                                StandardCopyOption.ATOMIC_MOVE,
-                            )
-                        } catch (_: AtomicMoveNotSupportedException) {
-                            Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                        }
-                        _state.value = DownloadState.Done(target)
-                        currentCall = null
-                        currentTargetName = null
+                            if (currentCall !== call || call.isCanceled()) {
+                                // Superseded by a newer download, or
+                                // cancelled after verification: leave the
+                                // .part alone — the newer download owns it,
+                                // and a cancelled one resumes from it.
+                                return
+                            }
+                            try {
+                                Files.move(
+                                    part.toPath(),
+                                    target.toPath(),
+                                    StandardCopyOption.REPLACE_EXISTING,
+                                    StandardCopyOption.ATOMIC_MOVE,
+                                )
+                            } catch (_: AtomicMoveNotSupportedException) {
+                                Files.move(part.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                            }
+                            _state.value = DownloadState.Done(target)
+                            currentCall = null
+                            currentTargetName = null
                         }
                     } catch (error: Exception) {
-                        temporary.delete()
                         if (call.isCanceled()) {
+                            // Keep the .part for resume; publish only when
+                            // this call is still current (a superseding
+                            // download owns the state otherwise).
                             publish(call, DownloadState.Cancelled)
-                        } else {
-                            publish(call, DownloadState.Failed(error.message ?: "download failed"))
+                        } else when (error) {
+                            // Transport failure or disk-full mid-write: the
+                            // prefix is intact, keep it for resume.
+                            is DiskFullDuringDownload, is java.io.IOException ->
+                                publish(call, DownloadState.Failed(error.message ?: "download failed"))
+                            // Verification failure (length / SHA-256 / GGUF):
+                            // the prefix is untrusted, delete it.
+                            else -> {
+                                part.delete()
+                                publish(call, DownloadState.Failed(error.message ?: "download failed"))
+                            }
                         }
                     }
                 }
@@ -187,18 +285,18 @@ class ModelDownloadManager internal constructor(
     }
 
     /**
-     * Shared-store download (spec §6, §7): streams to a cache `.tmp` with
+     * Shared-store download (spec §6, §7): streams to a cache `.part` with
      * HTTP Range resume where the host supports it, verifies the streaming
      * SHA-256 against the catalog pin (SE-M2 — same enforcement as the
      * legacy path), then installs into the shared folder via
      * [SharedGgufStore.installVerifiedFile] (copy + re-verify + index
-     * entry). A cancelled download keeps its cache `.tmp` for resume; a
+     * entry). A cancelled download keeps its cache `.part` for resume; a
      * failed or mismatched download deletes it. A mismatched file never
      * reaches the shared folder. When no shared folder is set up this
      * fails loudly — it never silently falls back to a private download.
      */
     @Synchronized
-    fun downloadShared(tier: GgufTier, requiredFreeMb: Long = tier.sizeMb + 250) {
+    fun downloadShared(tier: GgufTier, requiredFreeMb: Long = requiredFreeMbFor(tier)) {
         val store = sharedStore
         if (store == null || !store.hasGrant()) {
             if (currentCall == null) {
@@ -218,19 +316,23 @@ class ModelDownloadManager internal constructor(
             }
             return
         }
+        if (!meteredGate(tier)) return
         currentCall?.cancel()
         currentCall = null
         val tempDir = File(context.cacheDir, "shared-gguf-downloads").apply { mkdirs() }
-        val temporary = File(tempDir, "${tier.fileName}.tmp")
-        // Range resume: a cache .tmp left by a cancelled download resumes
-        // from its length. A stale .tmp at or past the expected size
+        // LA-P2: the resume temp is now `<fileName>.part`, same shape as the
+        // legacy path. A pre-LA-P2 `<fileName>.tmp` is adopted so a
+        // cancelled download from before the rename still resumes.
+        val part = File(tempDir, "${tier.fileName}.part")
+        val legacyTmp = File(tempDir, "${tier.fileName}.tmp")
+        if (!part.exists() && legacyTmp.exists()) {
+            runCatching { legacyTmp.renameTo(part) }
+        }
+        // Range resume: a cache .part left by a cancelled download resumes
+        // from its length. A stale .part at or past the expected size
         // restarts from zero (it cannot be a valid prefix).
         val tierBytes = expectedBytesForTier(tier)
-        var resumeFrom = 0L
-        if (temporary.exists()) {
-            resumeFrom = if (temporary.length() in 1 until tierBytes) temporary.length() else 0L
-            if (resumeFrom == 0L) temporary.delete()
-        }
+        val resumeFrom = resolveResume(part, tierBytes)
         currentTargetName = tier.fileName
         _state.value = DownloadState.Downloading(tier, resumeFrom, tierBytes)
 
@@ -240,7 +342,7 @@ class ModelDownloadManager internal constructor(
         currentCall = call
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, error: java.io.IOException) {
-                // Keep the temp on a plain failure: the next attempt resumes
+                // Keep the part on a plain failure: the next attempt resumes
                 // from it. Only a cancel or a hash/length failure deletes it.
                 if (!call.isCanceled()) publish(call, DownloadState.Failed(error.message ?: "download failed"))
             }
@@ -262,21 +364,32 @@ class ModelDownloadManager internal constructor(
                     // from zero instead of appending a full body after a
                     // prefix (that would corrupt the file and the hash).
                     if (startOffset > 0L && it.code != 206) {
-                        temporary.delete()
+                        part.delete()
                         startOffset = 0L
                     }
+                    if (startOffset > 0L && it.code == 206) {
+                        try {
+                            validateContentRange(it.header("Content-Range"), startOffset, tierBytes)
+                        } catch (e: IllegalArgumentException) {
+                            part.delete()
+                            publish(call, DownloadState.Failed(e.message ?: "Content-Range mismatch"))
+                            return
+                        }
+                    }
                     if (!it.isSuccessful) {
+                        if (startOffset == 0L) part.delete()
                         publish(call, DownloadState.Failed("HTTP ${it.code}"))
                         return
                     }
                     val body = it.body ?: run {
+                        if (startOffset == 0L) part.delete()
                         publish(call, DownloadState.Failed("empty response"))
                         return
                     }
                     val declaredLength = body.contentLength()
                     val expectedRemaining = tierBytes - startOffset
                     if (declaredLength > 0L && declaredLength != expectedRemaining) {
-                        temporary.delete()
+                        part.delete()
                         publish(call, DownloadState.Failed("Unexpected Content-Length: $declaredLength, expected $expectedRemaining"))
                         return
                     }
@@ -284,7 +397,7 @@ class ModelDownloadManager internal constructor(
                     // the final hash covers the whole file, not just the tail.
                     if (startOffset > 0L) {
                         try {
-                            temporary.inputStream().use { input ->
+                            part.inputStream().use { input ->
                                 val buffer = ByteArray(128 * 1024)
                                 while (true) {
                                     val read = input.read(buffer)
@@ -293,16 +406,17 @@ class ModelDownloadManager internal constructor(
                                 }
                             }
                         } catch (_: Exception) {
-                            temporary.delete()
+                            part.delete()
                             publish(call, DownloadState.Failed("Could not read resumed download"))
                             return
                         }
                     }
                     val buffer = ByteArray(128 * 1024)
                     var copied = startOffset
+                    var nextSpaceCheckAt = copied + spaceCheckIntervalBytes
                     try {
                         body.byteStream().use { input ->
-                            java.io.FileOutputStream(temporary, startOffset > 0L).use { output ->
+                            java.io.FileOutputStream(part, startOffset > 0L).use { output ->
                                 while (true) {
                                     if (call.isCanceled()) break
                                     val read = input.read(buffer)
@@ -311,25 +425,29 @@ class ModelDownloadManager internal constructor(
                                     streamingSha.update(buffer, 0, read)
                                     copied += read
                                     publish(call, DownloadState.Downloading(tier, copied, tierBytes))
+                                    if (copied >= nextSpaceCheckAt) {
+                                        checkSpaceOrThrow(copied, tierBytes)
+                                        nextSpaceCheckAt = copied + spaceCheckIntervalBytes
+                                    }
                                 }
                             }
                         }
                         if (call.isCanceled()) {
-                            // Keep the temp: the next attempt resumes from it.
+                            // Keep the part: the next attempt resumes from it.
                             publish(call, DownloadState.Cancelled)
                             return
                         }
                         DownloadIntegrity.requireLength(copied, tierBytes)
-                        DownloadIntegrity.validateGguf(temporary, tierBytes)
+                        DownloadIntegrity.validateGguf(part, tierBytes)
                         streamingSha.requireHex(expectedSha)
                         synchronized(this@ModelDownloadManager) {
                             if (currentCall !== call || call.isCanceled()) return
                             try {
                                 kotlinx.coroutines.runBlocking {
-                                    store.installVerifiedFile(temporary, tier, expectedSha)
+                                    store.installVerifiedFile(part, tier, expectedSha)
                                 }
                             } catch (e: Exception) {
-                                temporary.delete()
+                                part.delete()
                                 publish(call, DownloadState.Failed(e.message ?: "could not install into the shared folder"))
                                 return
                             }
@@ -339,15 +457,112 @@ class ModelDownloadManager internal constructor(
                         }
                     } catch (error: Exception) {
                         if (call.isCanceled()) {
+                            // Keep the part: the next attempt resumes from it.
                             publish(call, DownloadState.Cancelled)
-                        } else {
-                            temporary.delete()
-                            publish(call, DownloadState.Failed(error.message ?: "download failed"))
+                        } else when (error) {
+                            // Transport failure or disk-full mid-write: the
+                            // prefix is intact, keep it for resume.
+                            is DiskFullDuringDownload, is java.io.IOException ->
+                                publish(call, DownloadState.Failed(error.message ?: "download failed"))
+                            // Verification failure (length / SHA-256 / GGUF):
+                            // the prefix is untrusted, delete it.
+                            else -> {
+                                part.delete()
+                                publish(call, DownloadState.Failed(error.message ?: "download failed"))
+                            }
                         }
                     }
                 }
             }
         })
+    }
+
+    /**
+     * LA-P2 (LA-m6): confirm a download the metered gate paused, routing
+     * the same way the Settings button does — shared folder when a grant
+     * is held, legacy private dir otherwise. The confirmation is good for
+     * one start; a later fresh download prompts again.
+     */
+    @Synchronized
+    fun confirmMeteredDownload(tier: GgufTier) {
+        meteredConfirmedTier = tier
+        if (sharedStore?.hasGrant() == true) downloadShared(tier) else download(tier)
+    }
+
+    /** LA-P2 (LA-m6): dismiss a metered prompt without downloading. */
+    @Synchronized
+    fun dismissMeteredPrompt() {
+        if (_state.value is DownloadState.MeteredConfirmationRequired) {
+            meteredConfirmedTier = null
+            _state.value = DownloadState.Idle
+        }
+    }
+
+    /**
+     * LA-P2 (LA-m6) / LA-D7: a metered connection pauses the download with
+     * a prompt instead of starting it. Returns true when the caller may
+     * proceed. The prompt is confirm-to-proceed, not a Wi-Fi-only default —
+     * that default is decision LA-D7 and stays open.
+     */
+    private fun meteredGate(tier: GgufTier): Boolean {
+        if (!isNetworkMetered()) return true
+        if (meteredConfirmedTier == tier) {
+            meteredConfirmedTier = null
+            return true
+        }
+        // Only publish when no download is in flight (SW-j10): a metered
+        // tap must not clobber an in-flight download's state.
+        if (currentCall == null) {
+            _state.value = DownloadState.MeteredConfirmationRequired(tier)
+        }
+        return false
+    }
+
+    /** LA-P2: resume offset for a `.part`, or 0 (deleting it) when it cannot be a valid prefix. */
+    private fun resolveResume(part: File, tierBytes: Long): Long {
+        if (!part.exists()) return 0L
+        val length = part.length()
+        if (length in 1 until tierBytes) return length
+        // Empty, or at/past the expected size: a full-size .part that never
+        // installed cannot be trusted without hashing it, and this path
+        // verifies by streaming hash — restart from zero.
+        part.delete()
+        return 0L
+    }
+
+    /**
+     * LA-P2: validate the `Content-Range` of a 206 response when present.
+     * Shape: `bytes <start>-<end>/<total>` (total may be `*`). The start
+     * must equal the resume offset and the total the pinned tier size;
+     * anything else means the server is not serving the file we asked to
+     * resume. Absent header: lenient — Content-Length + SHA still protect.
+     */
+    private fun validateContentRange(header: String?, resumeFrom: Long, tierBytes: Long) {
+        if (header == null) return
+        val match = Regex("""bytes (\d+)-(\d+)/(\d+|\*)""").find(header.trim())
+            ?: throw IllegalArgumentException("Unparseable Content-Range: $header")
+        val (start, _, total) = match.destructured
+        require(start.toLong() == resumeFrom) {
+            "Content-Range start $start does not match resume offset $resumeFrom"
+        }
+        if (total != "*") {
+            require(total.toLong() == tierBytes) {
+                "Content-Range total $total does not match expected $tierBytes bytes"
+            }
+        }
+    }
+
+    /** LA-P2 (LA-m7): fail fast when the disk cannot hold the rest of the file. */
+    private fun checkSpaceOrThrow(copied: Long, tierBytes: Long) {
+        val remaining = tierBytes - copied
+        if (remaining <= 0L) return
+        val freeBytes = freeStorageMb(context.filesDir) * 1_048_576L
+        if (freeBytes < remaining) {
+            throw DiskFullDuringDownload(
+                "Disk filled during download: only ${freeBytes / 1_048_576L} MB free, " +
+                    "${remaining / 1_048_576L} MB still to download.",
+            )
+        }
     }
 
     private fun publish(call: Call, state: DownloadState) = synchronized(this) {
@@ -383,16 +598,18 @@ class ModelDownloadManager internal constructor(
             currentCall = null
             currentTargetName = null
             _state.value = DownloadState.Cancelled
-            // A cancelled shared download keeps its cache .tmp for resume;
+            // A cancelled shared download keeps its cache .part for resume;
             // an explicit delete removes it too — the model is gone, period.
-            // Only when a shared store is wired: the shared .tmp cannot
+            // Only when a shared store is wired: the shared .part cannot
             // exist otherwise, and touching cacheDir here would break
             // callers whose Context only stubs filesDir
             // (ModelDownloadManagerTest mocks Context that way).
             if (sharedStore != null) {
                 runCatching {
-                    File(File(context.cacheDir, "shared-gguf-downloads"), "$fileName.tmp")
-                        .takeIf { it.exists() }?.delete()
+                    val dir = File(context.cacheDir, "shared-gguf-downloads")
+                    File(dir, "$fileName.part").takeIf { it.exists() }?.delete()
+                    // Pre-LA-P2 resume temp, in case the rename never ran.
+                    File(dir, "$fileName.tmp").takeIf { it.exists() }?.delete()
                 }
             }
         }
@@ -409,10 +626,34 @@ class ModelDownloadManager internal constructor(
         return removed
     }
 
-    private companion object {
+    // Companion is visible (not private): requiredFreeMbFor is pinned by
+    // ModelDownloadManagerTest (LA-M3 table: LITE 741 / BALANCED 1,676 /
+    // PRO 3,158 MB).
+    companion object {
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
             .build()
+
+        /**
+         * LA-P2 (LA-m6): the active network is metered (mobile data).
+         * False on any failure (no ConnectivityManager, missing
+         * permission, unit-test Context) — a download that cannot tell is
+         * treated as unmetered rather than blocked.
+         */
+        fun defaultMeteredCheck(context: Context): Boolean = runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.isActiveNetworkMetered ?: false
+        }.getOrDefault(false)
+
+        /**
+         * LA-P2 (LA-M3): free-space rule `max(1.5x sizeMb, sizeMb + 250)`
+         * MB. Bare 1.5x would weaken LITE (736.5 < 741); bare +250 weakens
+         * BALANCED (1,367 < 1,675.5) and PRO (2,355 < 3,157.5). Ceiling
+         * division keeps the 1.5x leg at-or-above 1.5x: LITE 741,
+         * BALANCED 1,676, PRO 3,158.
+         */
+        fun requiredFreeMbFor(tier: GgufTier): Long =
+            ((tier.sizeMb * 3 + 1) / 2).coerceAtLeast(tier.sizeMb + 250)
     }
 }

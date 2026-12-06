@@ -608,6 +608,32 @@ fun SettingsSheet(
                             Text("${state.tier.label}: ${state.bytes / 1_048_576} / ${state.total / 1_048_576} MB", color = InkMuted)
                             TextButton(onClick = { app.modelDownloadManager.cancel() }) { Text("Cancel") }
                         }
+                        is DownloadState.MeteredConfirmationRequired -> {
+                            // LA-P2 (LA-m6): metered-connection prompt. Confirm
+                            // downloads anyway; dismiss waits for Wi-Fi.
+                            // LA-D7's Wi-Fi-only default stays an open decision.
+                            AlertDialog(
+                                onDismissRequest = { app.modelDownloadManager.dismissMeteredPrompt() },
+                                title = { Text("Download on mobile data?") },
+                                text = {
+                                    Text(
+                                        "You're on a metered connection. ${state.tier.label} is " +
+                                            "${state.tier.sizeMb} MB — downloading it now may use a large " +
+                                            "part of your data allowance.",
+                                    )
+                                },
+                                confirmButton = {
+                                    TextButton(onClick = { app.modelDownloadManager.confirmMeteredDownload(state.tier) }) {
+                                        Text("Download anyway")
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { app.modelDownloadManager.dismissMeteredPrompt() }) {
+                                        Text("Wait for Wi-Fi")
+                                    }
+                                },
+                            )
+                        }
                         is DownloadState.Failed -> Text(state.message, color = MaterialTheme.colorScheme.error)
                         is DownloadState.Done -> Text("Installed ${state.file.name}", color = InkMuted)
                         is DownloadState.DoneShared -> Text("Installed ${state.fileName} in the shared folder", color = InkMuted)
