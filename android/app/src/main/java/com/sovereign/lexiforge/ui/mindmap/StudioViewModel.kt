@@ -4,6 +4,7 @@
 package com.sovereign.lexiforge.ui.mindmap
 
 import android.app.Application
+import androidx.annotation.Keep
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sovereign.lexiforge.LexiForgeApp
@@ -37,6 +38,7 @@ enum class QuickSpawnAction(val label: String, val branchType: String) {
 }
 
 /** Activity-scoped owner of the studio map, node positions and the lyric scratchpad. */
+@Keep
 class StudioViewModel internal constructor(
     application: Application,
     private val ioDispatcher: CoroutineDispatcher,

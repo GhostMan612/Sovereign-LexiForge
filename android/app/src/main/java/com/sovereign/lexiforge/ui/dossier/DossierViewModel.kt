@@ -4,6 +4,7 @@
 package com.sovereign.lexiforge.ui.dossier
 
 import android.app.Application
+import androidx.annotation.Keep
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sovereign.lexiforge.LexiForgeApp
@@ -31,6 +32,7 @@ import java.util.Locale
 
 /** Owns the search field, the dossier and all of its grounded companion data. */
 @OptIn(FlowPreview::class)
+@Keep
 class DossierViewModel internal constructor(
     application: Application,
     private val lexicon: LexiconRepository,

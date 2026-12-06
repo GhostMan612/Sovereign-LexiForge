@@ -4,6 +4,7 @@
 package com.sovereign.lexiforge.ai
 
 import android.app.Application
+import androidx.annotation.Keep
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sovereign.lexiforge.LexiForgeApp
@@ -27,6 +28,7 @@ import kotlinx.coroutines.withContext
  * Owns the voice turn lifecycle: speech input -> offline fast-path / AI -> speech output.
  * Kept activity-scoped so state survives configuration changes (not process death).
  */
+@Keep
 class AiVoiceViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as LexiForgeApp
     private val voiceInput: VoiceInputEngine = app.voiceInput
