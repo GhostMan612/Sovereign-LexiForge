@@ -207,7 +207,7 @@ class LocalGgufLlmProvider(
 
     companion object {
         const val DEFAULT_N_CTX = 2048
-        const val DEFAULT_N_THREADS = 4
+        const val DEFAULT_N_THREADS = 2
         const val DEFAULT_MAX_TOKENS = 192
 
         /** No generation in flight on this provider; never a real key. */

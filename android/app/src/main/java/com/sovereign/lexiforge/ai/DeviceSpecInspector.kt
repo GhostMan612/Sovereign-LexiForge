@@ -17,7 +17,7 @@ data class DeviceSpec(
     val tier: GgufTier,
 ) {
     val recommendedNctx: Int get() = tier.nCtx
-    val safeThreads: Int get() = DeviceSpecInspector.safeThreadsFor(cpuCores)
+    val safeThreads: Int get() = DeviceSpecInspector.detectPerformanceCores()
 }
 
 /** Reads real memory, storage and CPU data and maps it to a GGUF tier. */
@@ -53,7 +53,56 @@ class DeviceSpecInspector(private val context: Context) {
             else -> GgufTier.PRO
         }
 
-        fun safeThreadsFor(cores: Int): Int = (cores / 2).coerceIn(2, 4)
+        /**
+         * Safe fallback when the P-core count cannot be measured (sysfs
+         * unreadable — SELinux, missing cpufreq dir, offlined core). This is
+         * the 2P+6E value, NEVER derived from the core count by halving:
+         * a cores-derived fallback IS the LA-M1 defect (audit #22 BG-M1).
+         * Keep in step with LocalGgufLlmProvider.DEFAULT_N_THREADS.
+         */
+        const val FALLBACK_PERFORMANCE_CORES = 2
+
+        /**
+         * P-core clustering threshold (Pack 6 §6.1). A TUNING CONSTANT, not a
+         * measurement (audit #22 BG-m1) — validate against the Moto G freq
+         * table (BG-P2 / LA-P8 device leg) before treating it as settled.
+         */
+        private const val P_CORE_FREQ_FRACTION = 0.85
+
+        /**
+         * Pure, unit-testable core of the detector. [freqsKHz] is the
+         * cpuinfo_max_freq of each online CPU, in kHz. Counts cores at or
+         * above 85% of the fastest core, clamped 1..4 (audit #22 BG-m2:
+         * floor 1 wins for a measured count — a genuine 1-P-core device
+         * must not be floored to 2). Empty input means "could not measure"
+         * -> safe fallback 2.
+         */
+        fun performanceCoresFromFreqs(freqsKHz: List<Long>): Int {
+            if (freqsKHz.isEmpty()) return FALLBACK_PERFORMANCE_CORES
+            val maxFreq = freqsKHz.max()
+            return freqsKHz.count { it >= (maxFreq * P_CORE_FREQ_FRACTION).toLong() }
+                .coerceIn(1, 4)
+        }
+
+        /**
+         * Live detector. Reads
+         * /sys/devices/system/cpu/cpu[i]/cpufreq/cpuinfo_max_freq for each
+         * online CPU; any per-core read failure drops that core
+         * (mapNotNull), and a total failure returns
+         * FALLBACK_PERFORMANCE_CORES. Never returns a cores-derived
+         * estimate. Note: an offlined P-core has no cpufreq dir, so the
+         * detector can undercount (safe direction — fewer threads, not
+         * oversubscribed) and self-corrects when the core comes online.
+         */
+        fun detectPerformanceCores(): Int {
+            val freqs = (0 until Runtime.getRuntime().availableProcessors()).mapNotNull { i ->
+                runCatching {
+                    File("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq")
+                        .readText().trim().toLong()
+                }.getOrNull()
+            }
+            return performanceCoresFromFreqs(freqs)
+        }
 
         fun freeStorageMb(path: File): Long = StatFs(path.path).availableBytes / MB
 
