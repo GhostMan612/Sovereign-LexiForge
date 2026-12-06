@@ -1,0 +1,14 @@
+# GC-P2 (git-cicd Pack 9 §9.1): line-ending + binary discipline.
+# Lands before the handbook PDFs (draft PR #24) and any GGUF model file:
+# a CRLF conversion on a model file is a silent corruption vector.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.png binary
+*.jpg binary
+*.pdf binary
+*.gguf binary
+*.db binary
+*.db.gz binary
+*.apk binary
+*.aab binary
