@@ -141,6 +141,7 @@ fun SettingsSheet(
     }
     var selectedBackground by remember { mutableStateOf(app.settings.loadBackgroundTheme()) }
     var showFontLicenses by rememberSaveable { mutableStateOf(false) }
+    var showThirdPartyLicenses by rememberSaveable { mutableStateOf(false) }
 
     // ---- Shared GGUF store (spec §2, §10) ----
     val sharedStore = app.sharedGgufStore
@@ -720,6 +721,7 @@ fun SettingsSheet(
                         }
                     }
                     TextButton(onClick = { showFontLicenses = true }) { Text("Font licenses") }
+                    TextButton(onClick = { showThirdPartyLicenses = true }) { Text("Open source licenses") }
                 }
             }
 
@@ -729,6 +731,9 @@ fun SettingsSheet(
     }
     if (showFontLicenses) {
         FontLicensesDialog(onDismiss = { showFontLicenses = false })
+    }
+    if (showThirdPartyLicenses) {
+        ThirdPartyLicensesDialog(onDismiss = { showThirdPartyLicenses = false })
     }
 }
 

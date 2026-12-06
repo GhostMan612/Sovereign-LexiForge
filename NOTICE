@@ -1,0 +1,37 @@
+Sovereign LexiForge
+Copyright (c) 2026 Glenn Lee Clark IV / GhostMan612
+Licensed under the MIT License — see LICENSE.
+
+Third-party notices
+-------------------
+This file records the notices the licenses of LexiForge's dependencies
+require redistributors to carry. The full inventory is
+THIRD_PARTY_LICENSES.md; the in-app copy is Settings -> Appearance ->
+"Open source licenses".
+
+Qwen (PRO model tier) — Qwen Research License Agreement, 19 Sep 2024, §3c:
+  Qwen is licensed under the Qwen RESEARCH LICENSE AGREEMENT,
+  Copyright (c) Alibaba Cloud. All Rights Reserved.
+
+  The PRO tier (Qwen2.5-3B-Instruct-GGUF) is licensed for non-commercial
+  purposes only (research or evaluation). A separate license is required
+  for commercial use. The disposition of the PRO tier is an open decision
+  (LC-D1); this notice records the terms as they are.
+
+Apache-2.0 dependencies (AndroidX, Kotlin, OkHttp, Room, coroutines,
+llama.cpp is MIT — see THIRD_PARTY_LICENSES.md):
+  No Apache-2.0 dependency redistributed here was found to carry an
+  upstream NOTICE file of its own. If a future dependency adds one, its
+  contents belong in this file (Apache License 2.0 §4(d)).
+
+Fonts (SIL Open Font License 1.1):
+  Inter — Copyright (c) 2016-2020 The Inter Project Authors.
+  Noto Serif, Noto Sans Mono — Copyright 2015 Google LLC.
+  Full license text is packaged in the APK at
+  assets/licenses/fonts-OFL-1.1.txt.
+
+Lexicon data:
+  English Wiktionary contributors via Kaikki (CC BY-SA 4.0), CMUdict
+  (BSD-2-Clause), Open English WordNet (CC-BY 4.0), wordfreq data
+  (CC BY-SA 4.0). Source terms remain applicable to the derived data;
+  the application's MIT license does not relicense these datasets.
