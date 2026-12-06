@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SE-P3 (SE-m8): declarative exclusion while android:allowBackup="false"
+     is in force. These rules only bite if backup / device transfer is ever
+     re-enabled; they exist *before* any future policy change, not after it.
+     studio.db is the Room User Studio database (StudioDatabase.kt);
+     lexiforge_secrets holds the Keystore-wrapped API keys
+     (KeystoreApiKeyStore.kt). The -wal / -shm sidecars belong to the same
+     database and are excluded with it. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="database" path="studio.db" />
+        <exclude domain="database" path="studio.db-wal" />
+        <exclude domain="database" path="studio.db-shm" />
+        <exclude domain="sharedpref" path="lexiforge_secrets" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="database" path="studio.db" />
+        <exclude domain="database" path="studio.db-wal" />
+        <exclude domain="database" path="studio.db-shm" />
+        <exclude domain="sharedpref" path="lexiforge_secrets" />
+    </device-transfer>
+</data-extraction-rules>
