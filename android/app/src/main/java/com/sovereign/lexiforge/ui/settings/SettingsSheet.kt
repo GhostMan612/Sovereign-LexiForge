@@ -73,6 +73,7 @@ import com.sovereign.lexiforge.ui.theme.InkMuted
 import com.sovereign.lexiforge.ui.theme.LivingGold
 import com.sovereign.lexiforge.ui.theme.ObsidianBg
 import com.sovereign.lexiforge.ui.components.ExpandableSectionCard
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -749,7 +750,10 @@ private fun MindAndSoulEditor(store: PersonaMemoryStore) {
                     drafts.remove(kind)
                     message = if (reset) "${kind.label} reset to default." else "${kind.fileName} saved."
                 }
-                .onFailure { message = "Could not save ${kind.fileName}: ${it.message}" }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    message = "Could not save ${kind.fileName}: ${it.message}"
+                }
             saving = false
         }
     }

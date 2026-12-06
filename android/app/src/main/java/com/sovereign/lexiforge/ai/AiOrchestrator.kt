@@ -1,6 +1,7 @@
 package com.sovereign.lexiforge.ai
 
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 
 /**
@@ -77,8 +78,13 @@ class AiOrchestrator(
                     onDebugLog?.invoke("skipping duplicate speak_word ${call.args} already in history")
                     return@forEach
                 }
-                val result = runCatching { toolRegistry.execute(call) }
-                    .getOrElse { error -> "tool_error: ${error.message ?: "unknown error"}" }
+                val result = try {
+                    toolRegistry.execute(call)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    "tool_error: ${error.message ?: "unknown error"}"
+                }
                 history += ToolExchange(call, result)
             }
         }
@@ -104,7 +110,13 @@ class AiOrchestrator(
     /** RAG-lite: one canonical tool call for the utterance's domain+target, if visible. */
     private suspend fun prefetch(utterance: String, activeWord: String?): ToolExchange? {
         val call = fastPathRouter.detectPrefetch(utterance, activeWord) ?: return null
-        val result = runCatching { toolRegistry.execute(call) }.getOrNull() ?: return null
+        val result = try {
+            toolRegistry.execute(call)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            return null
+        }
         onDebugLog?.invoke("rag-lite prefetch ${call.name}(${call.args}) -> ${result.take(120)}")
         return ToolExchange(call, result)
     }
@@ -139,9 +151,13 @@ class AiOrchestrator(
         // Reuse a prefetch result when the same call already ran: re-executing
         // speak_word would speak the word twice.
         val prior = history.firstOrNull { it.call == call }
-        val result = prior?.result
-            ?: runCatching { toolRegistry.execute(call) }.getOrNull()
-            ?: return if (isRefusal) genericFallbackTurn(history) else null
+        val result = prior?.result ?: try {
+            toolRegistry.execute(call)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            return if (isRefusal) genericFallbackTurn(history) else null
+        }
         val turn = deterministicTurn(call, result) ?: return null
         onDebugLog?.invoke("guard auto-executed ${call.name}(${call.args}) -> ${result.take(120)}")
         // M3: a speak_word already in the history is speaking (or has spoken);
@@ -292,8 +308,13 @@ class AiOrchestrator(
             .distinctBy { it.lowercase(Locale.ROOT) }.take(8).toList()
         if (quoted.isEmpty()) return emptyList()
         return quoted.filter { word ->
-            runCatching { toolRegistry.execute(ToolCall("lookup_word", mapOf("lemma" to word))) }
-                .getOrNull()?.let { it != "not_found" } ?: false
+            try {
+                toolRegistry.execute(ToolCall("lookup_word", mapOf("lemma" to word))) != "not_found"
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 

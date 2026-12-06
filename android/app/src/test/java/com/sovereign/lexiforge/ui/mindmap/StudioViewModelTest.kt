@@ -10,12 +10,14 @@ import com.sovereign.lexiforge.voice.AndroidVoiceInputEngine
 import com.sovereign.lexiforge.voice.AndroidVoiceOutputEngine
 import com.sovereign.lexiforge.voice.MetronomeEngine
 import com.sovereign.lexiforge.voice.SoundscapeManager
+import io.mockk.coAnswers
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.slot
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -467,6 +469,39 @@ class StudioViewModelTest {
         val captured = slot<List<LyricLineEntity>>()
         coVerify(exactly = 1) { dao.replaceLyrics(1, capture(captured)) }
         assertTrue(captured.captured.isEmpty())
+    }
+
+    // P8 (k2): a pin cancelled mid-flight must cancel the job, not land
+    // in a spurious "Could not pin node" error state. The DAO call is
+    // gated on a deferred the test never completes; clearing the VM
+    // cancels viewModelScope, which must surface as cancellation, not
+    // as a failed write.
+    @Test fun `cancelled pin leaves no error state`() = runTest(dispatcher) {
+        val release = CompletableDeferred<Unit>()
+        coEvery { dao.pinWord(any(), any(), any()) } coAnswers { release.await() }
+        val vm = vm()
+        advanceUntilIdle()
+        vm.pinWord("melancholy")
+        advanceUntilIdle() // pin job is now parked inside the gated DAO call
+        coVerify(exactly = 1) { dao.pinWord(1, "melancholy", "rhyme") }
+        vm.clear() // cancels viewModelScope mid-pin
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.error)
+    }
+
+    // P8 (k2): same rule for delete — a cancelled delete must not report
+    // "Could not delete node" for a write that was cancelled, not failed.
+    @Test fun `cancelled delete leaves no error state`() = runTest(dispatcher) {
+        val release = CompletableDeferred<Unit>()
+        coEvery { dao.deleteNodeWithEdges(any()) } coAnswers { release.await() }
+        val vm = vm()
+        advanceUntilIdle()
+        vm.deleteNode(1)
+        advanceUntilIdle() // delete job is now parked inside the gated DAO call
+        coVerify(exactly = 1) { dao.deleteNodeWithEdges(1) }
+        vm.clear() // cancels viewModelScope mid-delete
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.error)
     }
 
     @Test fun `a new lemma seeds again after every node is deleted`() = runTest(dispatcher) {

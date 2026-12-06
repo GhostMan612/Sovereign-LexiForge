@@ -24,7 +24,7 @@ data class DeviceSpec(
 class DeviceSpecInspector(private val context: Context) {
     fun inspect(): DeviceSpec {
         val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val memory = ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }
+        val memory = ActivityManager.MemoryInfo().apply { manager.getMemoryInfo(this) }
         val stats = StatFs(context.filesDir.path)
         val cpuInfo = runCatching { File("/proc/cpuinfo").readText() }.getOrDefault("")
         val features = buildList {
