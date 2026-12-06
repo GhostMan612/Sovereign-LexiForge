@@ -66,10 +66,20 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         viewModelScope.launch {
+            voiceInput.isReconnecting.collect { reconnecting ->
+                _uiState.update { it.copy(isReconnecting = reconnecting) }
+            }
+        }
+        viewModelScope.launch {
             combine(app.engineBusy, turnActive) { busy, active -> busy || active }
                 .collect { generating ->
                     _uiState.update { it.copy(isGenerating = generating) }
                 }
+        }
+        viewModelScope.launch {
+            app.voiceErrorEvents.collect { message ->
+                _uiState.update { it.copy(error = message) }
+            }
         }
         viewModelScope.launch {
             var wasSpeaking = false
@@ -194,7 +204,13 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
                     }
                     if (turn.spokenReply.isNotBlank()) {
                         awaitingSpeechCompletion = true
-                        voiceOutput.speakNormal(turn.spokenReply)
+                        if (!voiceOutput.isSpeaking.value) {
+                            voiceOutput.speakNormal(turn.spokenReply)
+                        }
+                        // Else the fast path already spoke (Sound It Out): a
+                        // speakNormal here would stop the in-flight syllables
+                        // via enqueue, so the done cue is armed instead and
+                        // the reply text is shown without re-speaking.
                     }
                 }
             } finally {

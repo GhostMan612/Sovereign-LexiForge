@@ -22,6 +22,9 @@ class AndroidVoiceOutputEngineTest {
     private val focus = mockk<SpeechFocus>(relaxed = true)
     private val progress = slot<UtteranceProgressListener>()
     private val focusLoss = slot<() -> Unit>()
+    private val transientLoss = slot<() -> Unit>()
+    private val focusGain = slot<() -> Unit>()
+    private val duckChanged = slot<(Boolean) -> Unit>()
     private lateinit var initialize: (Int) -> Unit
     private val spoken = mutableListOf<Triple<Long, String, String>>()
     private var starts = 0
@@ -32,13 +35,19 @@ class AndroidVoiceOutputEngineTest {
         every { Log.w(any<String>(), any<String>()) } returns 0
         every { focus.acquire() } returns true
         every { focus.onLoss = capture(focusLoss) } just Runs
+        every { focus.onTransientLoss = capture(transientLoss) } just Runs
+        every { focus.onGain = capture(focusGain) } just Runs
+        every { focus.onDuckChanged = capture(duckChanged) } just Runs
         every { tts.setLanguage(any()) } returns TextToSpeech.LANG_AVAILABLE
         every { tts.setOnUtteranceProgressListener(capture(progress)) } returns TextToSpeech.SUCCESS
     }
 
     @After fun cleanup() = unmockkStatic(Log::class)
 
-    private fun TestScope.engine(ready: Boolean = true): AndroidVoiceOutputEngine {
+    private fun TestScope.engine(
+        ready: Boolean = true,
+        onFocusDenied: (String) -> Unit = {},
+    ): AndroidVoiceOutputEngine {
         every { tts.speak(any<String>(), any(), any(), any()) } answers {
             spoken += Triple(testScheduler.currentTime, firstArg(), arg(3))
             TextToSpeech.SUCCESS
@@ -49,6 +58,7 @@ class AndroidVoiceOutputEngineTest {
             ttsFactory = { initialize = it; tts },
             paramsFactory = { mockk<Bundle>(relaxed = true) },
             onFlowStart = { starts++ },
+            onFocusDenied = onFocusDenied,
             clock = { testScheduler.currentTime },
             scope = backgroundScope,
         )
@@ -206,7 +216,10 @@ class AndroidVoiceOutputEngineTest {
         verify { tts.setSpeechRate(0.58f) }
         assertEquals(listOf("mel", "an", "cho", "ly"), spoken.map { it.second })
         assertEquals(listOf("syl_0", "syl_1", "syl_2", "syl_3"), spoken.map { it.third.substringAfter(':') })
-        verify(exactly = 4) { tts.playSilentUtterance(180L, TextToSpeech.QUEUE_ADD, any()) }
+        // m35: gaps scale with syllable length — (120 + 45×len), clamped to [160, 420]:
+        // "mel"→255, "an"→210, "cho"→255, "ly"→210.
+        verify(exactly = 2) { tts.playSilentUtterance(255L, TextToSpeech.QUEUE_ADD, any()) }
+        verify(exactly = 2) { tts.playSilentUtterance(210L, TextToSpeech.QUEUE_ADD, any()) }
         verify(exactly = 1) { tts.playSilentUtterance(50L, TextToSpeech.QUEUE_ADD, any()) }
         progress.captured.onStart(spoken[0].third)
         runCurrent()
@@ -287,5 +300,84 @@ class AndroidVoiceOutputEngineTest {
         assertFalse(engine.isSpeaking.value)
         verify(exactly = 0) { focus.acquire() }
         verify(exactly = 0) { tts.speak(any<String>(), any(), any(), any()) }
+    }
+
+    @Test fun `transient focus loss pauses normal speech and gain resumes it`() = runTest {
+        val engine = engine()
+        engine.speakNormal("vigilant")
+        progress.captured.onStart(spoken.last().third)
+        runCurrent()
+        assertTrue(engine.isSpeaking.value)
+        transientLoss.captured()
+        runCurrent()
+        assertFalse(engine.isSpeaking.value)
+        assertEquals(1, spoken.size)
+        verify { tts.stop() }
+        focusGain.captured()
+        runCurrent()
+        assertEquals(2, spoken.size)
+        assertEquals("vigilant", spoken.last().second)
+        assertTrue(engine.isSpeaking.value)
+        progress.captured.onDone(spoken.last().third)
+        runCurrent()
+        assertFalse(engine.isSpeaking.value)
+        engine.stop()
+    }
+
+    @Test fun `explicit stop after transient loss cancels the resume`() = runTest {
+        val engine = engine()
+        engine.speakNormal("vigilant")
+        progress.captured.onStart(spoken.last().third)
+        runCurrent()
+        transientLoss.captured()
+        runCurrent()
+        engine.stop()
+        focusGain.captured()
+        runCurrent()
+        assertEquals(1, spoken.size)
+        assertFalse(engine.isSpeaking.value)
+    }
+
+    @Test fun `sound-it-out gaps scale with syllable length`() = runTest {
+        val engine = engine()
+        val short = engine.pauseAfterSyllable("y")
+        val medium = engine.pauseAfterSyllable("mel")
+        val long = engine.pauseAfterSyllable("melancholy")
+        assertTrue(short < medium)
+        assertTrue(medium < long)
+        assertTrue(short >= 160L && long <= 420L)
+        engine.stop()
+    }
+
+    @Test fun `denied focus surfaces an error instead of silently dropping the reply`() = runTest {
+        val denials = mutableListOf<String>()
+        val engine = engine(onFocusDenied = { denials += it })
+        every { focus.acquire() } returns false
+        engine.speakNormal("vigilant")
+        runCurrent()
+        assertTrue(spoken.isEmpty())
+        assertFalse(engine.isSpeaking.value)
+        assertEquals(1, denials.size)
+        assertTrue(denials.single().contains("another app", ignoreCase = true))
+        engine.stop()
+    }
+
+    @Test fun `duck change re-speaks the sound-it-out remainder at the new volume`() = runTest {
+        val engine = engine()
+        engine.soundItOut(listOf("mel", "an", "chol", "y"))
+        runCurrent()
+        assertEquals(listOf("mel", "an", "chol", "y"), spoken.map { it.second })
+        // Use the recorded utterance id: enqueue() bumps the session before
+        // the first speak, so the id is "1:syl_1", not "0:syl_1" — a stale
+        // session is rejected by currentId() and the index never moves.
+        progress.captured.onStart(spoken[1].third)
+        runCurrent()
+        assertEquals(1, engine.activeSyllableIndex.value)
+        every { focus.isDucked } returns true
+        duckChanged.captured(true)
+        runCurrent()
+        // Remainder from the current syllable ("an") is re-queued; "mel" is not repeated.
+        assertEquals(listOf("mel", "an", "chol", "y", "an", "chol", "y"), spoken.map { it.second })
+        engine.stop()
     }
 }

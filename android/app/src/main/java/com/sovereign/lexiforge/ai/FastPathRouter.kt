@@ -304,8 +304,11 @@ class FastPathRouter(
             ?.ifEmpty { listOf(word) } ?: listOf(word)
         return if (soundOut) {
             voiceOutput.soundItOut(syls)
+            // The syllables are already speaking; spokenReply is the word
+            // itself so the orb shows it (m17), and AiVoiceViewModel will
+            // not re-speak it while the syllables are in flight.
             AssistantTurn(
-                spokenReply = "",
+                spokenReply = word,
                 suggestedWords = listOf(word),
                 toolEvents = listOf("sound_it_out($word)"),
             )

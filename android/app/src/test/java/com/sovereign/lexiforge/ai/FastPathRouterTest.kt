@@ -83,10 +83,10 @@ class FastPathRouterTest {
     }
 
     @Test
-    fun `sound out command splits hyphenation and returns empty spoken reply`() = runTest {
+    fun `sound out command splits hyphenation and returns the word as its reply`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy()
         val turn = router.tryHandle("sound out melancholy")
-        assertEquals("", turn?.spokenReply)
+        assertEquals("melancholy", turn?.spokenReply)
         assertTrue(turn?.toolEvents?.first()?.startsWith("sound_it_out") == true)
         verify(exactly = 1) { voice.soundItOut(listOf("mel", "an", "chol", "y")) }
         verify(exactly = 0) { voice.speakNormal(any()) }
@@ -169,7 +169,7 @@ class FastPathRouterTest {
     fun `sound out with no syllable data speaks the whole word once, never an empty list`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy().copy(syllableText = null)
         val turn = router.tryHandle("sound out melancholy")
-        assertEquals("", turn?.spokenReply)
+        assertEquals("melancholy", turn?.spokenReply)
         verify(exactly = 1) { voice.soundItOut(listOf("melancholy")) }
         verify(exactly = 0) { voice.soundItOut(emptyList()) }
     }
