@@ -20,6 +20,8 @@ sealed interface DownloadState {
     data object Idle : DownloadState
     data class Downloading(val tier: GgufTier, val bytes: Long, val total: Long) : DownloadState
     data class Done(val file: File) : DownloadState
+    /** A download that landed in the shared folder (spec §7) — there is no java.io.File for it. */
+    data class DoneShared(val fileName: String) : DownloadState
     data object Cancelled : DownloadState
     data class Failed(val message: String) : DownloadState
 }
@@ -31,6 +33,8 @@ class ModelDownloadManager internal constructor(
     private val freeStorageMb: (File) -> Long = DeviceSpecInspector::freeStorageMb,
     private val expectedBytesForTier: (GgufTier) -> Long = { it.expectedBytes },
     private val expectedSha256ForTier: (GgufTier) -> String? = { it.expectedSha256 },
+    /** When set, [downloadShared] installs into the shared folder instead of the legacy private dir. */
+    private val sharedStore: SharedGgufStore? = null,
 ) {
     constructor(context: Context) : this(context, defaultClient())
 
@@ -179,6 +183,170 @@ class ModelDownloadManager internal constructor(
         })
     }
 
+    /**
+     * Shared-store download (spec §6, §7): streams to a cache `.tmp` with
+     * HTTP Range resume where the host supports it, verifies the streaming
+     * SHA-256 against the catalog pin (SE-M2 — same enforcement as the
+     * legacy path), then installs into the shared folder via
+     * [SharedGgufStore.installVerifiedFile] (copy + re-verify + index
+     * entry). A cancelled download keeps its cache `.tmp` for resume; a
+     * failed or mismatched download deletes it. A mismatched file never
+     * reaches the shared folder. When no shared folder is set up this
+     * fails loudly — it never silently falls back to a private download.
+     */
+    @Synchronized
+    fun downloadShared(tier: GgufTier, requiredFreeMb: Long = tier.sizeMb + 250) {
+        val store = sharedStore
+        if (store == null || !store.hasGrant()) {
+            if (currentCall == null) {
+                _state.value = DownloadState.Failed(
+                    "Shared model folder is not set up. Choose a folder (Documents recommended) first — " +
+                        "models are never downloaded privately.",
+                )
+            }
+            return
+        }
+        val freeMb = freeStorageMb(context.filesDir)
+        if (freeMb < requiredFreeMb) {
+            if (currentCall == null) {
+                _state.value = DownloadState.Failed(
+                    "Need ${requiredFreeMb} MB free for ${tier.label}; only ${freeMb} MB available.",
+                )
+            }
+            return
+        }
+        currentCall?.cancel()
+        currentCall = null
+        val tempDir = File(context.cacheDir, "shared-gguf-downloads").apply { mkdirs() }
+        val temporary = File(tempDir, "${tier.fileName}.tmp")
+        // Range resume: a cache .tmp left by a cancelled download resumes
+        // from its length. A stale .tmp at or past the expected size
+        // restarts from zero (it cannot be a valid prefix).
+        val tierBytes = expectedBytesForTier(tier)
+        var resumeFrom = 0L
+        if (temporary.exists()) {
+            resumeFrom = if (temporary.length() in 1 until tierBytes) temporary.length() else 0L
+            if (resumeFrom == 0L) temporary.delete()
+        }
+        currentTargetName = tier.fileName
+        _state.value = DownloadState.Downloading(tier, resumeFrom, tierBytes)
+
+        val requestBuilder = Request.Builder().url(tier.url).header("Accept-Encoding", "identity")
+        if (resumeFrom > 0L) requestBuilder.header("Range", "bytes=$resumeFrom-")
+        val call = client.newCall(requestBuilder.get().build())
+        currentCall = call
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, error: java.io.IOException) {
+                // Keep the temp on a plain failure: the next attempt resumes
+                // from it. Only a cancel or a hash/length failure deletes it.
+                if (!call.isCanceled()) publish(call, DownloadState.Failed(error.message ?: "download failed"))
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    // SE-M2, fail-closed on the shared path: a tier without
+                    // a catalog SHA-256 pin never downloads. (The legacy
+                    // path predates this and skips the check when the pin is
+                    // absent; the shared folder is untrusted cross-app input,
+                    // so the new path refuses instead.)
+                    val expectedSha = expectedSha256ForTier(tier) ?: run {
+                        publish(call, DownloadState.Failed("No expected SHA-256 for ${tier.label} — refusing download"))
+                        return
+                    }
+                    val streamingSha = DownloadIntegrity.StreamingSha256()
+                    var startOffset = resumeFrom
+                    // The server may ignore Range and answer 200: restart
+                    // from zero instead of appending a full body after a
+                    // prefix (that would corrupt the file and the hash).
+                    if (startOffset > 0L && it.code != 206) {
+                        temporary.delete()
+                        startOffset = 0L
+                    }
+                    if (!it.isSuccessful) {
+                        publish(call, DownloadState.Failed("HTTP ${it.code}"))
+                        return
+                    }
+                    val body = it.body ?: run {
+                        publish(call, DownloadState.Failed("empty response"))
+                        return
+                    }
+                    val declaredLength = body.contentLength()
+                    val expectedRemaining = tierBytes - startOffset
+                    if (declaredLength > 0L && declaredLength != expectedRemaining) {
+                        temporary.delete()
+                        publish(call, DownloadState.Failed("Unexpected Content-Length: $declaredLength, expected $expectedRemaining"))
+                        return
+                    }
+                    // Seed the streaming digest with the resumed prefix so
+                    // the final hash covers the whole file, not just the tail.
+                    if (startOffset > 0L) {
+                        try {
+                            temporary.inputStream().use { input ->
+                                val buffer = ByteArray(128 * 1024)
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read < 0) break
+                                    streamingSha.update(buffer, 0, read)
+                                }
+                            }
+                        } catch (_: Exception) {
+                            temporary.delete()
+                            publish(call, DownloadState.Failed("Could not read resumed download"))
+                            return
+                        }
+                    }
+                    val buffer = ByteArray(128 * 1024)
+                    var copied = startOffset
+                    try {
+                        body.byteStream().use { input ->
+                            java.io.FileOutputStream(temporary, startOffset > 0L).use { output ->
+                                while (true) {
+                                    if (call.isCanceled()) break
+                                    val read = input.read(buffer)
+                                    if (read < 0) break
+                                    output.write(buffer, 0, read)
+                                    streamingSha.update(buffer, 0, read)
+                                    copied += read
+                                    publish(call, DownloadState.Downloading(tier, copied, tierBytes))
+                                }
+                            }
+                        }
+                        if (call.isCanceled()) {
+                            // Keep the temp: the next attempt resumes from it.
+                            publish(call, DownloadState.Cancelled)
+                            return
+                        }
+                        DownloadIntegrity.requireLength(copied, tierBytes)
+                        DownloadIntegrity.validateGguf(temporary, tierBytes)
+                        streamingSha.requireHex(expectedSha)
+                        synchronized(this@ModelDownloadManager) {
+                            if (currentCall !== call || call.isCanceled()) return
+                            try {
+                                kotlinx.coroutines.runBlocking {
+                                    store.installVerifiedFile(temporary, tier, expectedSha)
+                                }
+                            } catch (e: Exception) {
+                                temporary.delete()
+                                publish(call, DownloadState.Failed(e.message ?: "could not install into the shared folder"))
+                                return
+                            }
+                            _state.value = DownloadState.DoneShared(tier.fileName)
+                            currentCall = null
+                            currentTargetName = null
+                        }
+                    } catch (error: Exception) {
+                        if (call.isCanceled()) {
+                            publish(call, DownloadState.Cancelled)
+                        } else {
+                            temporary.delete()
+                            publish(call, DownloadState.Failed(error.message ?: "download failed"))
+                        }
+                    }
+                }
+            }
+        })
+    }
+
     private fun publish(call: Call, state: DownloadState) = synchronized(this) {
         if (currentCall === call) {
             _state.value = state
@@ -189,7 +357,9 @@ class ModelDownloadManager internal constructor(
     /** One-shot: clears a terminal [DownloadState.Done] so reopening Settings never replays it. */
     @Synchronized
     fun consumeDone() {
-        if (_state.value is DownloadState.Done) _state.value = DownloadState.Idle
+        if (_state.value is DownloadState.Done || _state.value is DownloadState.DoneShared) {
+            _state.value = DownloadState.Idle
+        }
     }
 
     @Synchronized
@@ -210,8 +380,25 @@ class ModelDownloadManager internal constructor(
             currentCall = null
             currentTargetName = null
             _state.value = DownloadState.Cancelled
+            // A cancelled shared download keeps its cache .tmp for resume;
+            // an explicit delete removes it too — the model is gone, period.
+            // Only when a shared store is wired: the shared .tmp cannot
+            // exist otherwise, and touching cacheDir here would break
+            // callers whose Context only stubs filesDir
+            // (ModelDownloadManagerTest mocks Context that way).
+            if (sharedStore != null) {
+                runCatching {
+                    File(File(context.cacheDir, "shared-gguf-downloads"), "$fileName.tmp")
+                        .takeIf { it.exists() }?.delete()
+                }
+            }
         }
-        val removed = File(modelDir, fileName).takeIf { it.exists() }?.delete() ?: false
+        // Shared folder first when a grant is held (a migrated or
+        // shared-downloaded model lives there, not in filesDir).
+        val store = sharedStore
+        val removedShared = store != null && store.hasGrant() && store.deleteSharedFile(fileName)
+        val removed = removedShared ||
+            (File(modelDir, fileName).takeIf { it.exists() }?.delete() ?: false)
         // Never clobber another download's state (SW-j10): only go Idle when
         // nothing is in flight, and never overwrite the Cancelled just
         // published for the deleted in-flight target.
