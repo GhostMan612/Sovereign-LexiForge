@@ -12,6 +12,10 @@ import com.sovereign.lexiforge.data.lexicon.WordSense
 import com.sovereign.lexiforge.data.studio.MapNodeEntity
 import com.sovereign.lexiforge.data.studio.MindMapEntity
 import com.sovereign.lexiforge.data.studio.StudioDao
+import com.sovereign.lexiforge.data.lexicon.EtymologyNodeId
+import com.sovereign.lexiforge.data.lexicon.WordId
+import com.sovereign.lexiforge.data.studio.MapId
+import com.sovereign.lexiforge.data.studio.MapNodeId
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
 import io.mockk.coEvery
 import io.mockk.every
@@ -40,20 +44,20 @@ class CloudModeLiveTest {
 
         coEvery { fastPath.tryHandle(any()) } returns null
         every { lexicon.lookupDossier("melancholy") } returns WordDossier(
-            id = 9L, lemma = "melancholy", pos = "noun", ipa = "/ˈmɛlənkəli/",
+            id = WordId(9), lemma = "melancholy", pos = "noun", ipa = "/ˈmɛlənkəli/",
             syllableText = "mel·an·chol·y", syllableCount = 4, stressPattern = "1020",
             firstEra = "Middle English", etymologySummary = "Greek melas + chole",
             senses = listOf(WordSense(0, "a gloomy mood", emptyList(), null)),
             morphemes = emptyList(), doublets = emptyList(),
         )
         every { lexicon.findRhymes(any(), any(), any()) } returns listOf(
-            RhymeMatch(1L, "folly", 2, "10", RhymeTier.SLANT),
+            RhymeMatch(WordId(1), "folly", 2, "10", RhymeTier.SLANT),
         )
         every { lexicon.traceEtymology(any()) } returns listOf(
-            EtymologyNode(1L, 1, "der", "grc", "Ancient Greek", "melas", "black", null),
+            EtymologyNode(EtymologyNodeId(1), 1, "der", "grc", "Ancient Greek", "melas", "black", null),
         )
-        coEvery { dao.getMap(any()) } returns MindMapEntity(id = 1L, title = "LexiForge Studio")
-        coEvery { dao.getSeedNode(any()) } returns MapNodeEntity(id = 1L, mapId = 1L, label = "melancholy", x = 0f, y = 0f)
+        coEvery { dao.getMap(any()) } returns MindMapEntity(id = MapId(1), title = "LexiForge Studio")
+        coEvery { dao.getSeedNode(any()) } returns MapNodeEntity(id = MapNodeId(1), mapId = MapId(1), label = "melancholy", x = 0f, y = 0f)
         coEvery { dao.upsertNode(any()) } returns 2L
         coEvery { dao.upsertEdge(any()) } returns 1L
 

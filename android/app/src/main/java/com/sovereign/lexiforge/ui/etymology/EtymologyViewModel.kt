@@ -11,6 +11,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.sovereign.lexiforge.LexiForgeApp
 import com.sovereign.lexiforge.data.lexicon.EtymologyNode
+import com.sovereign.lexiforge.data.lexicon.EtymologyNodeId
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -59,8 +60,8 @@ class EtymologyViewModel internal constructor(
     // nodes have loaded. A later user-triggered load of a different word
     // cannot apply the stale selection — the guard checks the loaded word.
     private var pendingSeedWord: String? = null
-    private var pendingSelectedNodeId: Long? = null
-    private var pendingBloomedNodeIds: Set<Long> = emptySet()
+    private var pendingSelectedNodeId: EtymologyNodeId? = null
+    private var pendingBloomedNodeIds: Set<EtymologyNodeId> = emptySet()
 
 @Immutable
 sealed interface UiState {
@@ -79,7 +80,7 @@ sealed interface UiState {
      */
     val seedWord: String
     val nodes: List<EtymologyNode>
-    val bloomedCousins: Map<Long, List<EtymologyNode>>
+    val bloomedCousins: Map<EtymologyNodeId, List<EtymologyNode>>
     val selectedNode: EtymologyNode?
     val isLoading: Boolean
     val error: String?
@@ -97,7 +98,7 @@ sealed interface UiState {
     data class Ready(
         override val seedWord: String = "",
         override val nodes: List<EtymologyNode> = emptyList(),
-        override val bloomedCousins: Map<Long, List<EtymologyNode>> = emptyMap(),
+        override val bloomedCousins: Map<EtymologyNodeId, List<EtymologyNode>> = emptyMap(),
         override val selectedNode: EtymologyNode? = null,
     ) : UiState {
         override val isLoading = false
@@ -143,9 +144,9 @@ private fun EtymologyViewModel.UiState.asReady(): EtymologyViewModel.UiState.Rea
         // its nodes have loaded (applyPendingRestore, in load()).
         pendingSeedWord = savedStateHandle?.get<String>(SEED_WORD_KEY)?.trim()
             ?.takeIf { it.isNotBlank() }
-        pendingSelectedNodeId = savedStateHandle?.get<Long>(SELECTED_NODE_ID_KEY)
+        pendingSelectedNodeId = savedStateHandle?.get<Long>(SELECTED_NODE_ID_KEY)?.let(::EtymologyNodeId)
         pendingBloomedNodeIds = savedStateHandle?.get<LongArray>(BLOOMED_NODE_IDS_KEY)
-            ?.toSet() ?: emptySet()
+            ?.map(::EtymologyNodeId)?.toSet() ?: emptySet()
         pendingSeedWord?.let { load(it) }
     }
 
@@ -233,12 +234,12 @@ private fun EtymologyViewModel.UiState.asReady(): EtymologyViewModel.UiState.Rea
     private fun saveSelection() {
         val id = _uiState.value.selectedNode?.id
         if (id == null) savedStateHandle?.remove<Long>(SELECTED_NODE_ID_KEY)
-        else savedStateHandle?.set(SELECTED_NODE_ID_KEY, id)
+        else savedStateHandle?.set(SELECTED_NODE_ID_KEY, id.value)
     }
 
     /** P4: persists the bloomed node ids. */
     private fun saveBloomedIds() {
-        savedStateHandle?.set(BLOOMED_NODE_IDS_KEY, _uiState.value.bloomedCousins.keys.toLongArray())
+        savedStateHandle?.set(BLOOMED_NODE_IDS_KEY, _uiState.value.bloomedCousins.keys.map { it.value }.toLongArray())
     }
 
     fun select(node: EtymologyNode) {

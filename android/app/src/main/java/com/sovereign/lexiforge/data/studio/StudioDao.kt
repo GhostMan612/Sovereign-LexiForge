@@ -17,12 +17,12 @@ import kotlin.random.Random
 @Dao
 interface StudioDao {
     @Transaction
-    suspend fun ensureMap(mapId: Long, clock: Clock = Clock.systemUTC()): MindMapEntity {
+    suspend fun ensureMap(mapId: MapId, clock: Clock = Clock.systemUTC()): MindMapEntity {
         return getMap(mapId) ?: MindMapEntity(id = mapId, title = "LexiForge Studio", updatedAt = clock.millis()).also { upsertMap(it) }
     }
 
     @Transaction
-    suspend fun setBpm(mapId: Long, bpm: Int, clock: Clock = Clock.systemUTC()) {
+    suspend fun setBpm(mapId: MapId, bpm: Int, clock: Clock = Clock.systemUTC()) {
         if (getMap(mapId) == null) {
             upsertMap(MindMapEntity(id = mapId, title = "LexiForge Studio", bpm = bpm.coerceIn(60, 180), updatedAt = clock.millis()))
         } else {
@@ -31,12 +31,12 @@ interface StudioDao {
     }
 
     @Query("UPDATE mind_maps SET bpm = :bpm WHERE id = :mapId")
-    suspend fun updateBpm(mapId: Long, bpm: Int)
+    suspend fun updateBpm(mapId: MapId, bpm: Int)
 
     /** Room serializes transactions, so concurrent tool/UI pins cannot create two seeds. */
     @Transaction
     suspend fun pinWord(
-        mapId: Long,
+        mapId: MapId,
         word: String,
         branchType: String = "rhyme",
         random: Random = Random.Default,
@@ -59,68 +59,68 @@ interface StudioDao {
             }
             return
         }
-        val id = upsertNode(
+        val id = MapNodeId(upsertNode(
             MapNodeEntity(
                 mapId = mapId, label = label,
                 x = if (seed == null) 360f else random.nextInt(120, 601).toFloat(),
                 y = if (seed == null) 440f else random.nextInt(180, 701).toFloat(),
                 nodeType = if (seed == null) "seed" else branchType,
             ),
-        )
+        ))
         if (seed != null) upsertEdge(
             MapEdgeEntity(mapId = mapId, srcNodeId = seed.id, dstNodeId = id, edgeType = branchType, label = label),
         )
     }
 
     @Transaction
-    suspend fun replaceLyrics(mapId: Long, lines: List<LyricLineEntity>, clock: Clock = Clock.systemUTC()) {
+    suspend fun replaceLyrics(mapId: MapId, lines: List<LyricLineEntity>, clock: Clock = Clock.systemUTC()) {
         if (getMap(mapId) == null) upsertMap(MindMapEntity(id = mapId, title = "LexiForge Studio", updatedAt = clock.millis()))
         clearLyrics(mapId)
         lines.forEach { upsertLyricLine(it) }
     }
 
     @Query("SELECT * FROM mind_maps WHERE id = :mapId")
-    suspend fun getMap(mapId: Long): MindMapEntity?
+    suspend fun getMap(mapId: MapId): MindMapEntity?
 
     // Upsert (not REPLACE) so re-saving a map never cascades away its nodes, edges and lyrics.
     @Upsert
     suspend fun upsertMap(map: MindMapEntity)
 
     @Query("SELECT * FROM map_nodes WHERE mapId = :mapId AND nodeType = 'seed' ORDER BY id ASC LIMIT 1")
-    suspend fun getSeedNode(mapId: Long): MapNodeEntity?
+    suspend fun getSeedNode(mapId: MapId): MapNodeEntity?
 
     @Query("SELECT * FROM map_nodes WHERE mapId = :mapId AND label = :label ORDER BY id ASC LIMIT 1")
-    suspend fun getNodeByLabel(mapId: Long, label: String): MapNodeEntity?
+    suspend fun getNodeByLabel(mapId: MapId, label: String): MapNodeEntity?
 
     @Query("SELECT * FROM map_edges WHERE mapId = :mapId AND srcNodeId = :srcNodeId AND dstNodeId = :dstNodeId LIMIT 1")
-    suspend fun getEdge(mapId: Long, srcNodeId: Long, dstNodeId: Long): MapEdgeEntity?
+    suspend fun getEdge(mapId: MapId, srcNodeId: MapNodeId, dstNodeId: MapNodeId): MapEdgeEntity?
 
     @Query("SELECT * FROM map_nodes WHERE mapId = :mapId")
-    fun observeNodes(mapId: Long): Flow<List<MapNodeEntity>>
+    fun observeNodes(mapId: MapId): Flow<List<MapNodeEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertNode(node: MapNodeEntity): Long
 
     @Query("SELECT * FROM map_edges WHERE mapId = :mapId")
-    fun observeEdges(mapId: Long): Flow<List<MapEdgeEntity>>
+    fun observeEdges(mapId: MapId): Flow<List<MapEdgeEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertEdge(edge: MapEdgeEntity): Long
 
     @Query("SELECT * FROM lyric_lines WHERE mapId = :mapId ORDER BY lineOrder ASC")
-    fun observeLyrics(mapId: Long): Flow<List<LyricLineEntity>>
+    fun observeLyrics(mapId: MapId): Flow<List<LyricLineEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertLyricLine(line: LyricLineEntity): Long
 
     @Query("DELETE FROM lyric_lines WHERE mapId = :mapId")
-    suspend fun clearLyrics(mapId: Long)
+    suspend fun clearLyrics(mapId: MapId)
 
     @Query("UPDATE map_nodes SET x = :x, y = :y WHERE id = :nodeId")
-    suspend fun updateNodePosition(nodeId: Long, x: Float, y: Float)
+    suspend fun updateNodePosition(nodeId: MapNodeId, x: Float, y: Float)
 
     @Transaction
-    suspend fun deleteNodeWithEdges(nodeId: Long) {
+    suspend fun deleteNodeWithEdges(nodeId: MapNodeId) {
         // SW-l10: deleting the seed must not leave a seedless map. Promote
         // the oldest remaining node to "seed" in the same transaction, so
         // the next pin is a normal branch with a seed edge — never a
@@ -135,17 +135,17 @@ interface StudioDao {
     }
 
     @Query("SELECT * FROM map_nodes WHERE id = :nodeId")
-    suspend fun getNodeById(nodeId: Long): MapNodeEntity?
+    suspend fun getNodeById(nodeId: MapNodeId): MapNodeEntity?
 
     @Query("SELECT * FROM map_nodes WHERE mapId = :mapId ORDER BY id ASC LIMIT 1")
-    suspend fun getOldestNode(mapId: Long): MapNodeEntity?
+    suspend fun getOldestNode(mapId: MapId): MapNodeEntity?
 
     @Query("UPDATE map_nodes SET nodeType = 'seed' WHERE id = :nodeId")
-    suspend fun promoteToSeed(nodeId: Long)
+    suspend fun promoteToSeed(nodeId: MapNodeId)
 
     @Query("DELETE FROM map_edges WHERE srcNodeId = :nodeId OR dstNodeId = :nodeId")
-    suspend fun deleteEdgesForNode(nodeId: Long)
+    suspend fun deleteEdgesForNode(nodeId: MapNodeId)
 
     @Query("DELETE FROM map_nodes WHERE id = :nodeId")
-    suspend fun deleteNode(nodeId: Long)
+    suspend fun deleteNode(nodeId: MapNodeId)
 }

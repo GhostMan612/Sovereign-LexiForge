@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sovereign.lexiforge.R
 import com.sovereign.lexiforge.data.lexicon.EtymologyNode
+import com.sovereign.lexiforge.data.lexicon.EtymologyNodeId
 import com.sovereign.lexiforge.ui.mindmap.StudioViewModel
 import com.sovereign.lexiforge.ui.theme.HairlineBorder
 import com.sovereign.lexiforge.ui.theme.InkMuted
@@ -107,7 +108,7 @@ private fun contentBounds(
     height: Float,
     seedWord: String,
     ancestors: List<EtymologyNode>,
-    blooms: Map<Long, List<EtymologyNode>>,
+    blooms: Map<EtymologyNodeId, List<EtymologyNode>>,
 ): ContentBounds {
     val points = layoutNodes(width, height, 1f, Offset.Zero, seedWord, ancestors, blooms)
     var minX = Float.MAX_VALUE
@@ -496,7 +497,7 @@ private fun layoutNodes(
     pan: Offset,
     seedWord: String,
     ancestors: List<EtymologyNode>,
-    blooms: Map<Long, List<EtymologyNode>>,
+    blooms: Map<EtymologyNodeId, List<EtymologyNode>>,
 ): List<CanvasNode> {
     val cx = width / 2f + pan.x
     val cy = height / 2f + pan.y

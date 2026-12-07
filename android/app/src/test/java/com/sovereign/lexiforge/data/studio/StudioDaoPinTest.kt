@@ -73,10 +73,10 @@ private class FakeStudioDao : StudioDao {
 class StudioDaoPinTest {
     @Test fun `pinning the same word twice creates one node and one seed edge`() = runBlocking {
         val dao = FakeStudioDao()
-        dao.pinWord(1, "Cordial")
-        dao.pinWord(1, "cordial")
-        dao.pinWord(1, "Fragile", "synonym")
-        dao.pinWord(1, "fragile", "synonym")
+        dao.pinWord(MapId(1), "Cordial")
+        dao.pinWord(MapId(1), "cordial")
+        dao.pinWord(MapId(1), "Fragile", "synonym")
+        dao.pinWord(MapId(1), "fragile", "synonym")
 
         assertEquals(listOf("cordial", "fragile"), dao.nodes.map { it.label })
         assertEquals(1, dao.edges.count { it.dstNodeId == dao.nodes.first { n -> n.label == "fragile" }.id })
@@ -87,15 +87,15 @@ class StudioDaoPinTest {
     // SW-l10: deleting the seed must not leave a seedless map.
     @Test fun `deleting the seed promotes the oldest remaining node to seed`() = runBlocking {
         val dao = FakeStudioDao()
-        dao.pinWord(1, "cordial")
-        dao.pinWord(1, "fragile", "synonym")
-        dao.pinWord(1, "warm", "synonym")
-        val seed = dao.getSeedNode(1)!!
+        dao.pinWord(MapId(1), "cordial")
+        dao.pinWord(MapId(1), "fragile", "synonym")
+        dao.pinWord(MapId(1), "warm", "synonym")
+        val seed = dao.getSeedNode(MapId(1))!!
         assertEquals("cordial", seed.label)
 
         dao.deleteNodeWithEdges(seed.id)
 
-        assertEquals("fragile", dao.getSeedNode(1)?.label)
+        assertEquals("fragile", dao.getSeedNode(MapId(1))?.label)
         assertEquals("seed", dao.nodes.first { it.label == "fragile" }.nodeType)
         assertEquals("synonym", dao.nodes.first { it.label == "warm" }.nodeType)
         Unit
@@ -103,15 +103,15 @@ class StudioDaoPinTest {
 
     @Test fun `after seed promotion the next pin is a branch with a seed edge, not a centre node`() = runBlocking {
         val dao = FakeStudioDao()
-        dao.pinWord(1, "cordial")
-        dao.pinWord(1, "fragile", "synonym")
-        dao.deleteNodeWithEdges(dao.getSeedNode(1)!!.id)
+        dao.pinWord(MapId(1), "cordial")
+        dao.pinWord(MapId(1), "fragile", "synonym")
+        dao.deleteNodeWithEdges(dao.getSeedNode(MapId(1))!!.id)
 
-        dao.pinWord(1, "brave", "rhyme")
+        dao.pinWord(MapId(1), "brave", "rhyme")
 
         val brave = dao.nodes.first { it.label == "brave" }
         assertEquals("rhyme", brave.nodeType)
-        val seed = dao.getSeedNode(1)!!
+        val seed = dao.getSeedNode(MapId(1))!!
         assertEquals("fragile", seed.label)
         assertEquals(1, dao.edges.count { it.srcNodeId == seed.id && it.dstNodeId == brave.id })
         Unit
@@ -119,22 +119,22 @@ class StudioDaoPinTest {
 
     @Test fun `deleting a non-seed node leaves the seed untouched`() = runBlocking {
         val dao = FakeStudioDao()
-        dao.pinWord(1, "cordial")
-        dao.pinWord(1, "fragile", "synonym")
+        dao.pinWord(MapId(1), "cordial")
+        dao.pinWord(MapId(1), "fragile", "synonym")
         dao.deleteNodeWithEdges(dao.nodes.first { it.label == "fragile" }.id)
 
-        assertEquals("cordial", dao.getSeedNode(1)?.label)
+        assertEquals("cordial", dao.getSeedNode(MapId(1))?.label)
         assertEquals(listOf("cordial"), dao.nodes.map { it.label })
         Unit
     }
 
     @Test fun `deleting the only node leaves an empty map that re-seeds on the next pin`() = runBlocking {
         val dao = FakeStudioDao()
-        dao.pinWord(1, "cordial")
-        dao.deleteNodeWithEdges(dao.getSeedNode(1)!!.id)
+        dao.pinWord(MapId(1), "cordial")
+        dao.deleteNodeWithEdges(dao.getSeedNode(MapId(1))!!.id)
 
-        assertEquals(null, dao.getSeedNode(1))
-        dao.pinWord(1, "fragile", "synonym")
+        assertEquals(null, dao.getSeedNode(MapId(1)))
+        dao.pinWord(MapId(1), "fragile", "synonym")
         assertEquals("seed", dao.nodes.first { it.label == "fragile" }.nodeType)
         assertEquals(360f, dao.nodes.first { it.label == "fragile" }.x)
         assertEquals(440f, dao.nodes.first { it.label == "fragile" }.y)

@@ -204,13 +204,13 @@ class LexiconRepositoryBoundaryTest {
     }
 
     @Test fun `etymology and ontology lookups return empty for unknown or negative ids`() = withRepo { repo ->
-        assertTrue(repo.traceEtymology(-1L).isEmpty())
-        assertTrue(repo.traceEtymology(Long.MAX_VALUE).isEmpty())
-        assertTrue(repo.findRootCousins(-1L).isEmpty())
-        assertTrue(repo.findRootCousins(1L, limit = 0).isEmpty())
-        assertTrue(repo.findRootCousins(1L, limit = -1).isEmpty())
-        assertTrue(repo.getOntology(-1L, "SYN").isEmpty())
-        assertTrue(repo.getOntology(1L, "SYN").isEmpty())
-        assertTrue(repo.getOntology(1L, "BOGUS").isEmpty())
+        assertTrue(repo.traceEtymology(WordId(-1)).isEmpty())
+        assertTrue(repo.traceEtymology(WordId(Long.MAX_VALUE)).isEmpty())
+        assertTrue(repo.findRootCousins(EtymologyNodeId(-1)).isEmpty())
+        assertTrue(repo.findRootCousins(EtymologyNodeId(1), limit = 0).isEmpty())
+        assertTrue(repo.findRootCousins(EtymologyNodeId(1), limit = -1).isEmpty())
+        assertTrue(repo.getOntology(WordId(-1), "SYN").isEmpty())
+        assertTrue(repo.getOntology(WordId(1), "SYN").isEmpty())
+        assertTrue(repo.getOntology(WordId(1), "BOGUS").isEmpty())
     }
 }

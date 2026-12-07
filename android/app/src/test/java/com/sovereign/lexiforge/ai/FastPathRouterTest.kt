@@ -9,6 +9,7 @@ import com.sovereign.lexiforge.data.lexicon.RhymeMatch
 import com.sovereign.lexiforge.data.lexicon.RhymeTier
 import com.sovereign.lexiforge.data.lexicon.WordDossier
 import com.sovereign.lexiforge.data.lexicon.WordSense
+import com.sovereign.lexiforge.data.lexicon.WordId
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
 import io.mockk.every
 import io.mockk.mockk
@@ -63,7 +64,7 @@ class FastPathRouterTest {
     }
 
     private fun melancholy() = WordDossier(
-        id = 1,
+        id = WordId(1),
         lemma = "melancholy",
         pos = "adj",
         ipa = "/ˈmɛl.ən.kɒl.i/",
@@ -120,9 +121,9 @@ class FastPathRouterTest {
     @Test
     fun `natural rhyme phrasing from the orb screenshot is answered`() = runTest {
         every { lexicon.findRhymes(any(), any(), any()) } returns listOf(
-            RhymeMatch(2, "holly", 2, "10", RhymeTier.PERFECT),
-            RhymeMatch(3, "molly", 2, "10", RhymeTier.PERFECT),
-            RhymeMatch(4, "jolly", 2, "10", RhymeTier.PERFECT),
+            RhymeMatch(WordId(2), "holly", 2, "10", RhymeTier.PERFECT),
+            RhymeMatch(WordId(3), "molly", 2, "10", RhymeTier.PERFECT),
+            RhymeMatch(WordId(4), "jolly", 2, "10", RhymeTier.PERFECT),
         )
         val turn = router.tryHandle("What rhymes would go with melancholy?")
         assertEquals("Top rhymes for melancholy: holly, molly, jolly.", turn?.spokenReply)
@@ -160,8 +161,8 @@ class FastPathRouterTest {
     fun `synonyms are answered from ontology neighbours`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy()
         every { lexicon.getOntology(any(), "SYN") } returns listOf(
-            OntologyNeighbor(2, "gloomy", "SYN"),
-            OntologyNeighbor(3, "sorrowful", "SYN"),
+            OntologyNeighbor(WordId(2), "gloomy", "SYN"),
+            OntologyNeighbor(WordId(3), "sorrowful", "SYN"),
         )
         val turn = router.tryHandle("synonyms for melancholy")
         assertEquals("Synonyms for melancholy: gloomy, sorrowful.", turn?.spokenReply)

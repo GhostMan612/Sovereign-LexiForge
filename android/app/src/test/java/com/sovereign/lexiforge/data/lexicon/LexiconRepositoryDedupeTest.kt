@@ -175,14 +175,14 @@ class LexiconRepositoryDedupeTest {
             st.execute("INSERT INTO etymology_edges VALUES (102, 100, 'der')")
         }
 
-        val synonyms = repo.getOntology(1L, "SYN")
+        val synonyms = repo.getOntology(WordId(1), "SYN")
         assertEquals(listOf("sorrow", "sadness"), synonyms.map { it.lemma })
         assertEquals(3L, synonyms.first().wordId)
 
         val ftsHits = repo.reverseSearch("prickly evergreen shrub", limit = 10)
         assertEquals(listOf(11L to "holly"), ftsHits)
 
-        val cousins = repo.findRootCousins(100L)
+        val cousins = repo.findRootCousins(EtymologyNodeId(100))
         assertEquals(listOf("cordial"), cousins.map { it.lemma })
         assertEquals(21L, cousins.single().wordId)
 
@@ -202,13 +202,13 @@ class LexiconRepositoryDedupeTest {
             }
         }
 
-        val all = repo.findRootCousins(200L)
+        val all = repo.findRootCousins(EtymologyNodeId(200))
         assertEquals(listOf("alpha", "bravo", "charlie", "delta", "echo"), all.map { it.lemma })
         // PF-2 (PF-M15): LIMIT is applied after GROUP BY / ORDER BY, so the
         // limited call returns exactly the first N rows of the unbounded one.
-        assertEquals(all.take(2), repo.findRootCousins(200L, limit = 2))
-        assertEquals(all.take(1), repo.findRootCousins(200L, limit = 1))
-        assertEquals(emptyList<EtymologyNode>(), repo.findRootCousins(200L, limit = 0))
+        assertEquals(all.take(2), repo.findRootCousins(EtymologyNodeId(200), limit = 2))
+        assertEquals(all.take(1), repo.findRootCousins(EtymologyNodeId(200), limit = 1))
+        assertEquals(emptyList<EtymologyNode>(), repo.findRootCousins(EtymologyNodeId(200), limit = 0))
 
         repo.invalidate()
     }
@@ -249,11 +249,11 @@ class LexiconRepositoryDedupeTest {
             st.execute("INSERT INTO etymology_edges VALUES (103, 104, 'der')")
         }
 
-        val chain = repo.traceEtymology(1L)
+        val chain = repo.traceEtymology(WordId(1))
         assertEquals(4, chain.size)
         // The recursive CTE has no ORDER BY, so key on depth instead of asserting row order.
         val byDepth = chain.associateBy { it.depth }
-        assertEquals(listOf(101L, 102L, 103L, 104L), (1..4).map { byDepth.getValue(it).id })
+        assertEquals(listOf(101, 102, 103, 104).map(::EtymologyNodeId), (1..4).map { byDepth.getValue(it).id })
         assertEquals(listOf("melancolie", "melancolie", "melankholia", "*mel-"), (1..4).map { byDepth.getValue(it).lemma })
         assertEquals(listOf("enm", "fro", "grc", "ine-pro"), (1..4).map { byDepth.getValue(it).langCode })
         assertEquals("der", byDepth.getValue(1).relType)
@@ -261,9 +261,9 @@ class LexiconRepositoryDedupeTest {
         assertNull(byDepth.getValue(2).gloss)
         assertEquals("black, dark", byDepth.getValue(4).gloss)
         assertTrue(chain.all { it.wordId == null })
-        assertTrue(chain.none { it.id == 100L })
+        assertTrue(chain.none { it.id == EtymologyNodeId(100) })
 
-        assertEquals(emptyList<EtymologyNode>(), repo.traceEtymology(999L))
+        assertEquals(emptyList<EtymologyNode>(), repo.traceEtymology(WordId(999)))
         repo.invalidate()
     }
 
@@ -277,10 +277,10 @@ class LexiconRepositoryDedupeTest {
             }
         }
 
-        val chain = repo.traceEtymology(1L)
+        val chain = repo.traceEtymology(WordId(1))
         assertEquals(10, chain.size)
         assertEquals((1..10).toSet(), chain.map { it.depth }.toSet())
-        assertEquals((101L..110L).toSet(), chain.map { it.id }.toSet())
+        assertEquals((101L..110L).map(::EtymologyNodeId).toSet(), chain.map { it.id }.toSet())
         repo.invalidate()
     }
 
@@ -296,10 +296,10 @@ class LexiconRepositoryDedupeTest {
             }
         }
 
-        val chain = repo.traceEtymology(1L)
+        val chain = repo.traceEtymology(WordId(1))
         assertEquals(8, chain.size)
         assertEquals((1..8).toSet(), chain.map { it.depth }.toSet())
-        assertEquals((101L..108L).toSet(), chain.map { it.id }.toSet())
+        assertEquals((101L..108L).map(::EtymologyNodeId).toSet(), chain.map { it.id }.toSet())
         repo.invalidate()
     }
 
@@ -318,23 +318,23 @@ class LexiconRepositoryDedupeTest {
             st.execute("INSERT INTO etymology_edges VALUES (102, 100, 'der')")
         }
 
-        val chain = repo.traceEtymology(1L)
+        val chain = repo.traceEtymology(WordId(1))
         // The guard blocks the re-walk to 100: 101 @ depth 1, 102 @ depth 2,
         // and the (102 -> 100) edge is refused because 100 is already in path.
-        assertEquals(listOf(101L, 102L), chain.sortedBy { it.depth }.map { it.id })
+        assertEquals(listOf(101, 102).map(::EtymologyNodeId), chain.sortedBy { it.depth }.map { it.id })
         assertEquals(2, chain.map { it.id }.toSet().size)
 
         // Downward from the root of the same cycle: 102 carries word 2, 101
         // carries no word (excluded); the (100 -> 101) step is refused
         // because 100 is already in path, so 101's wordless node is the end.
-        val cousins = repo.findRootCousins(100L)
-        assertEquals(listOf(102L), cousins.map { it.id })
+        val cousins = repo.findRootCousins(EtymologyNodeId(100))
+        assertEquals(listOf(EtymologyNodeId(102)), cousins.map { it.id })
         assertEquals(setOf(2L), cousins.map { it.wordId }.toSet())
         assertEquals(1, cousins.size)
         assertEquals(listOf("loopy"), cousins.map { it.lemma })
 
         // The limit applies after dedup: 1 row max, no matter the cycle.
-        assertEquals(1, repo.findRootCousins(100L, limit = 1).size)
+        assertEquals(1, repo.findRootCousins(EtymologyNodeId(100), limit = 1).size)
         repo.invalidate()
     }
 }

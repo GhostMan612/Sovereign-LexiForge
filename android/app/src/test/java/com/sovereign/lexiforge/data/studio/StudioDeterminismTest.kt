@@ -65,9 +65,9 @@ class StudioDeterminismTest {
 
     @Test
     fun `pinWord with a seeded Random replays the same branch coordinates`() = runBlocking {
-        dao.pinWord(1, "alpha", random = Random(42))
-        dao.pinWord(1, "beta", random = Random(42))
-        val first = dao.getNodeByLabel(1, "beta")!!
+        dao.pinWord(MapId(1), "alpha", random = Random(42))
+        dao.pinWord(MapId(1), "beta", random = Random(42))
+        val first = dao.getNodeByLabel(MapId(1), "beta")!!
 
         val (db2, dao2) = freshDao()
         try {
@@ -84,9 +84,9 @@ class StudioDeterminismTest {
 
     @Test
     fun `pinWord branch coordinates stay in the layout band with the default Random`() = runBlocking {
-        dao.pinWord(2, "alpha")
-        dao.pinWord(2, "beta")
-        val branch = dao.getNodeByLabel(2, "beta")!!
+        dao.pinWord(MapId(2), "alpha")
+        dao.pinWord(MapId(2), "beta")
+        val branch = dao.getNodeByLabel(MapId(2), "beta")!!
         assertTrue(branch.x in 120f..600f)
         assertTrue(branch.y in 180f..700f)
         Unit
@@ -95,37 +95,36 @@ class StudioDeterminismTest {
     @Test
     fun `ensureMap with a fixed Clock stamps updatedAt from the clock`() = runBlocking {
         val fixed = Clock.fixed(Instant.ofEpochMilli(1_700_000_000_000L), ZoneOffset.UTC)
-        val map = dao.ensureMap(3, clock = fixed)
+        val map = dao.ensureMap(MapId(3), clock = fixed)
         assertEquals(1_700_000_000_000L, map.updatedAt)
-        assertEquals(1_700_000_000_000L, dao.getMap(3)?.updatedAt)
+        assertEquals(1_700_000_000_000L, dao.getMap(MapId(3))?.updatedAt)
         Unit
     }
 
     @Test
     fun `setBpm with a fixed Clock stamps a created map from the clock`() = runBlocking {
         val fixed = Clock.fixed(Instant.ofEpochMilli(1_700_000_000_001L), ZoneOffset.UTC)
-        dao.setBpm(4, 120, clock = fixed)
-        assertEquals(1_700_000_000_001L, dao.getMap(4)?.updatedAt)
+        dao.setBpm(MapId(4), 120, clock = fixed)
+        assertEquals(1_700_000_000_001L, dao.getMap(MapId(4))?.updatedAt)
         Unit
     }
 
     @Test
     fun `pinWord with a fixed Clock stamps the created map from the clock`() = runBlocking {
         val fixed = Clock.fixed(Instant.ofEpochMilli(1_700_000_000_002L), ZoneOffset.UTC)
-        dao.pinWord(5, "vigilant", clock = fixed)
-        assertEquals(1_700_000_000_002L, dao.getMap(5)?.updatedAt)
+        dao.pinWord(MapId(5), "vigilant", clock = fixed)
+        assertEquals(1_700_000_000_002L, dao.getMap(MapId(5))?.updatedAt)
         Unit
     }
 
     @Test
     fun `replaceLyrics with a fixed Clock stamps a created map from the clock`() = runBlocking {
         val fixed = Clock.fixed(Instant.ofEpochMilli(1_700_000_000_003L), ZoneOffset.UTC)
-        dao.replaceLyrics(
-            6,
-            listOf(LyricLineEntity(mapId = 6, lineOrder = 1, text = "line")),
+        dao.replaceLyrics(MapId(6),
+            listOf(LyricLineEntity(mapId = MapId(6), lineOrder = 1, text = "line")),
             clock = fixed,
         )
-        assertEquals(1_700_000_000_003L, dao.getMap(6)?.updatedAt)
+        assertEquals(1_700_000_000_003L, dao.getMap(MapId(6))?.updatedAt)
         Unit
     }
 }

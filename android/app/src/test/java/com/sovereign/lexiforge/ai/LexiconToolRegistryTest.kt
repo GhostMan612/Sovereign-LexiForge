@@ -12,6 +12,8 @@ import com.sovereign.lexiforge.data.lexicon.RhymeTier
 import com.sovereign.lexiforge.data.lexicon.WordDossier
 import com.sovereign.lexiforge.data.lexicon.WordSense
 import com.sovereign.lexiforge.data.studio.StudioDao
+import com.sovereign.lexiforge.data.lexicon.EtymologyNodeId
+import com.sovereign.lexiforge.data.lexicon.WordId
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
 import io.mockk.coVerify
 import io.mockk.every
@@ -33,7 +35,7 @@ class LexiconToolRegistryTest {
     private val registry = LexiconToolRegistry(lexicon, studioDao, voice)
 
     private fun melancholy() = WordDossier(
-        id = 1,
+        id = WordId(1),
         lemma = "melancholy",
         pos = "adj",
         ipa = "/ˈmɛl.ən.kɒl.i/",
@@ -48,8 +50,8 @@ class LexiconToolRegistryTest {
     )
 
     private fun chain() = listOf(
-        EtymologyNode(10, 1, "inh", "enm", "Middle English", "malencolie", null, null),
-        EtymologyNode(11, 2, "inh", "fro", "Old French", "melancolie", null, null),
+        EtymologyNode(EtymologyNodeId(10), 1, "inh", "enm", "Middle English", "malencolie", null, null),
+        EtymologyNode(EtymologyNodeId(11), 2, "inh", "fro", "Old French", "melancolie", null, null),
     )
 
     @Test
@@ -86,7 +88,7 @@ class LexiconToolRegistryTest {
     @Test
     fun `trace_etymology returns the chain plus the summary`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy()
-        every { lexicon.traceEtymology(1) } returns chain()
+        every { lexicon.traceEtymology(WordId(1)) } returns chain()
         val result = registry.execute(ToolCall("trace_etymology", mapOf("word" to "melancholy")))
         assertEquals(
             "ok: Middle English:malencolie() -> Old French:melancolie() " +
@@ -98,7 +100,7 @@ class LexiconToolRegistryTest {
     @Test
     fun `get_etymology returns summary, chain, morphemes and doublets in one result`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy()
-        every { lexicon.traceEtymology(1) } returns chain()
+        every { lexicon.traceEtymology(WordId(1)) } returns chain()
         val result = registry.execute(ToolCall("get_etymology", mapOf("word" to "melancholy")))
         assertTrue(result.startsWith("ok: etymology of melancholy: From Greek melas, black, and khole, bile."))
         assertTrue(result.contains("chain: Middle English:malencolie() -> Old French:melancolie()"))
@@ -109,10 +111,10 @@ class LexiconToolRegistryTest {
     @Test
     fun `find_root_cousins returns words sharing the deepest ancestor, excluding the word itself`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy()
-        every { lexicon.traceEtymology(1) } returns chain()
-        every { lexicon.findRootCousins(11, limit = 10) } returns listOf(
-            EtymologyNode(20, 1, "inh", "en", "Modern English", "melancholy", null, 1),
-            EtymologyNode(21, 1, "inh", "en", "Modern English", "sorrow", null, 2),
+        every { lexicon.traceEtymology(WordId(1)) } returns chain()
+        every { lexicon.findRootCousins(EtymologyNodeId(11), limit = 10) } returns listOf(
+            EtymologyNode(EtymologyNodeId(20), 1, "inh", "en", "Modern English", "melancholy", null, WordId(1)),
+            EtymologyNode(EtymologyNodeId(21), 1, "inh", "en", "Modern English", "sorrow", null, WordId(2)),
         )
         val result = registry.execute(ToolCall("find_root_cousins", mapOf("word" to "melancholy")))
         assertEquals("ok: sorrow", result)
@@ -144,8 +146,8 @@ class LexiconToolRegistryTest {
     @Test
     fun `get_ontology accepts DERIVED, the real relation the schema used to omit`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy()
-        every { lexicon.getOntology(1, "DERIVED") } returns listOf(
-            OntologyNeighbor(30, "melancholic", "DERIVED"),
+        every { lexicon.getOntology(WordId(1), "DERIVED") } returns listOf(
+            OntologyNeighbor(WordId(30), "melancholic", "DERIVED"),
         )
         assertEquals(
             "ok: melancholic",
@@ -179,8 +181,8 @@ class LexiconToolRegistryTest {
     @Test
     fun `get_ontology normalises a lowercase relation instead of erroring`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy()
-        every { lexicon.getOntology(1, "SYN") } returns listOf(
-            OntologyNeighbor(31, "gloomy", "SYN"),
+        every { lexicon.getOntology(WordId(1), "SYN") } returns listOf(
+            OntologyNeighbor(WordId(31), "gloomy", "SYN"),
         )
         assertEquals(
             "ok: gloomy",
@@ -343,7 +345,7 @@ class LexiconToolRegistryTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy().copy(
             etymologySummary = null, senses = emptyList(), morphemes = emptyList(), doublets = emptyList(),
         )
-        every { lexicon.traceEtymology(1) } returns emptyList()
+        every { lexicon.traceEtymology(WordId(1)) } returns emptyList()
         assertEquals(
             "ok: empty — no etymology found for 'melancholy' in the lexicon",
             registry.execute(ToolCall("get_etymology", mapOf("word" to "melancholy"))),
@@ -357,7 +359,7 @@ class LexiconToolRegistryTest {
     @Test
     fun `find_rhymes flags truncation and shows exactly the first 20`() = runTest {
         val matches = (1..21).map { n ->
-            RhymeMatch(n.toLong(), "rhyme$n", 2, "10", RhymeTier.PERFECT)
+            RhymeMatch(WordId(n.toLong()), "rhyme$n", 2, "10", RhymeTier.PERFECT)
         }
         every { lexicon.findRhymes("melancholy", null, 21) } returns matches
         val result = registry.execute(ToolCall("find_rhymes", mapOf("word" to "melancholy")))
@@ -379,9 +381,9 @@ class LexiconToolRegistryTest {
     @Test
     fun `find_root_cousins flags truncation with the exact cousin count`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy()
-        every { lexicon.traceEtymology(1) } returns chain()
-        every { lexicon.findRootCousins(11, limit = 10) } returns (1..12).map { n ->
-            EtymologyNode(20L + n, 1, "inh", "en", "Modern English", "cousin$n", null, 1)
+        every { lexicon.traceEtymology(WordId(1)) } returns chain()
+        every { lexicon.findRootCousins(EtymologyNodeId(11), limit = 10) } returns (1..12).map { n ->
+            EtymologyNode(EtymologyNodeId(20L + n), 1, "inh", "en", "Modern English", "cousin$n", null, WordId(1))
         }
         val result = registry.execute(ToolCall("find_root_cousins", mapOf("word" to "melancholy")))
         assertTrue(result.contains(" | truncated: showing 10 of 12 root cousins"))
@@ -391,8 +393,8 @@ class LexiconToolRegistryTest {
     @Test
     fun `get_ontology flags truncation with the exact neighbour count`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy()
-        every { lexicon.getOntology(1, "SYN") } returns (1..41).map { n ->
-            OntologyNeighbor(30L + n, "syn$n", "SYN")
+        every { lexicon.getOntology(WordId(1), "SYN") } returns (1..41).map { n ->
+            OntologyNeighbor(WordId(30L + n), "syn$n", "SYN")
         }
         val result = registry.execute(
             ToolCall("get_ontology", mapOf("word" to "melancholy", "relation" to "SYN")),
