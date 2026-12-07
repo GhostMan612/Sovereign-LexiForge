@@ -115,6 +115,24 @@ class DownloadIntegrityTest {
         assertTrue(progress.all { it < 1f })
     }
 
+    @Test fun `gzip enforces the expanded-size cap and leaves no partial file`() {
+        val plain = ByteArray(500_000) { 42 }
+        val encoded = ByteArrayOutputStream().apply { GZIPOutputStream(this).use { it.write(plain) } }.toByteArray()
+        val output = temporary.newFile()
+        assertThrows(IllegalArgumentException::class.java) {
+            DownloadIntegrity.inflate(encoded.inputStream(), output, encoded.size.toLong(), {}, maxExpandedBytes = 1000L)
+        }
+        assertFalse(output.exists())
+    }
+
+    @Test fun `gzip allows output exactly at the expanded-size cap`() {
+        val plain = ByteArray(500_000) { 42 }
+        val encoded = ByteArrayOutputStream().apply { GZIPOutputStream(this).use { it.write(plain) } }.toByteArray()
+        val output = temporary.newFile()
+        DownloadIntegrity.inflate(encoded.inputStream(), output, encoded.size.toLong(), {}, maxExpandedBytes = 500_000L)
+        assertArrayEquals(plain, output.readBytes())
+    }
+
     @Test fun `gzip rejects content length mismatch and absent expected length`() {
         val encoded = ByteArrayOutputStream().apply { GZIPOutputStream(this).use { it.write(ByteArray(100)) } }.toByteArray()
         assertThrows(IllegalArgumentException::class.java) {

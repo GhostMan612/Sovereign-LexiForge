@@ -13,6 +13,16 @@ import java.util.zip.GZIPInputStream
 
 object DownloadIntegrity {
     private const val GGUF_HEADER_BYTES = 24
+
+    /**
+     * MC-8 (MC-m12): default expanded-size cap for [inflate] / [gunzipFile].
+     * The pre-gunzip SHA pin verifies the COMPRESSED bytes, not the
+     * expanded size — a zip bomb with a pinned SHA would otherwise fill
+     * the disk. 2 GiB is far above any real lexicon (the FULL tier's
+     * compressed payload is ~323 MB and its free-space gate is 1200 MB);
+     * callers with a tighter bound pass their own cap.
+     */
+    const val DEFAULT_MAX_EXPANDED_BYTES = 2L * 1024 * 1024 * 1024
     private val GGUF_MAGIC = byteArrayOf(0x47, 0x47, 0x55, 0x46) // "GGUF"
 
     fun requireLength(actual: Long, expected: Long) {
@@ -95,17 +105,23 @@ object DownloadIntegrity {
         require(kvCount > 0L) { "Invalid GGUF model header: zero metadata KV entries" }
     }
 
-    /** Decompress an already-verified .gz file to disk, reporting compressed-byte progress. */
+    /**
+     * Decompress an already-verified .gz file to disk, reporting
+     * compressed-byte progress. [maxExpandedBytes] (MC-8, MC-m12) caps
+     * the expanded size: a bomb is aborted mid-stream and its partial
+     * output deleted, never after the fact.
+     */
     fun gunzipFile(
         compressedFile: File,
         destination: File,
         onProgress: (Float) -> Unit = {},
         checkActive: () -> Unit = {},
+        maxExpandedBytes: Long = DEFAULT_MAX_EXPANDED_BYTES,
     ) {
         val total = compressedFile.length()
         require(total > 0L) { "Compressed archive is empty: ${compressedFile.name}" }
         compressedFile.inputStream().use { raw ->
-            inflate(raw, destination, total, onProgress, checkActive)
+            inflate(raw, destination, total, onProgress, checkActive, maxExpandedBytes)
         }
     }
 
@@ -116,6 +132,7 @@ object DownloadIntegrity {
         expected: Long,
         onProgress: (Float) -> Unit,
         checkActive: () -> Unit = {},
+        maxExpandedBytes: Long = DEFAULT_MAX_EXPANDED_BYTES,
     ) {
         var compressed = 0L
         val counted = object : InputStream() {
@@ -129,17 +146,36 @@ object DownloadIntegrity {
             }
             override fun close() = input.close()
         }
-        GZIPInputStream(counted).use { gzip ->
-            destination.outputStream().use { output ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    checkActive()
-                    val read = gzip.read(buffer)
-                    if (read < 0) break
-                    output.write(buffer, 0, read)
+        var expanded = 0L
+        var capBreached = false
+        try {
+            GZIPInputStream(counted).use { gzip ->
+                destination.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        checkActive()
+                        val read = gzip.read(buffer)
+                        if (read < 0) break
+                        expanded += read
+                        // MC-8 (MC-m12): the SHA pin covers the compressed
+                        // bytes only, so the cap is enforced mid-stream —
+                        // a bomb is aborted as soon as it crosses the cap,
+                        // not after it has already filled the disk.
+                        if (expanded > maxExpandedBytes) {
+                            capBreached = true
+                            throw IllegalArgumentException(
+                                "Expanded archive exceeds the $maxExpandedBytes-byte cap " +
+                                    "($expanded bytes written)",
+                            )
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                    output.fd.sync()
                 }
-                output.fd.sync()
             }
+        } finally {
+            // A cap breach must not leave the partial bomb on disk.
+            if (capBreached) destination.delete()
         }
         requireLength(compressed, expected)
     }

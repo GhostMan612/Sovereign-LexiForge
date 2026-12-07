@@ -617,7 +617,16 @@ class ModelDownloadManager internal constructor(
 
     @Synchronized
     fun delete(fileName: String): Boolean {
-        require(File(fileName).name == fileName && !fileName.contains('\\')) { "Invalid model filename" }
+        // MC-8 (MC-m11): the old name-equality guard admitted ".", ".."
+        // and "" — File(".").name == "." — so delete("..") addressed the
+        // parent of modelDir and delete("") addressed modelDir itself.
+        // File.delete() on a non-empty dir no-ops, but an empty one
+        // deletes. Reject all three outright, before anything else.
+        // (The shared folder is safe without this: DocumentFile.findFile
+        // only matches real children, and the isFile check in
+        // SharedGgufStore.deleteSharedFile already excludes dirs.)
+        require(fileName.isNotBlank() && fileName != "." && fileName != ".." &&
+            File(fileName).name == fileName && !fileName.contains('\\')) { "Invalid model filename" }
         // Deleting the in-flight target must cancel its download first, or the
         // completion move would resurrect the just-deleted file.
         val wasInFlightTarget = currentTargetName == fileName
