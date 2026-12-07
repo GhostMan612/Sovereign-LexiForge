@@ -3,6 +3,8 @@
 
 package com.sovereign.lexiforge.ui.splash
 
+import android.os.SystemClock
+import android.util.Log
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -47,6 +49,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sovereign.lexiforge.LexiForgeApp
+import com.sovereign.lexiforge.util.StartupTiming
 import com.sovereign.lexiforge.R
 import com.sovereign.lexiforge.ai.AiEngineMode
 import com.sovereign.lexiforge.ai.GgufTier
@@ -244,7 +247,15 @@ fun SplashOverlay(
                 ready = true
                 checking = false
                 delay(450L)
+                // PF-6: measure the fade itself (420 ms tween) — the TTFD
+                // log in MainActivity fires when the splash is gone; this
+                // line separates fade cost from readiness-gate cost.
+                val fadeStartMs = SystemClock.uptimeMillis()
                 Animatable(1f).animateTo(0f, animationSpec = tween(420)) { alpha = value }
+                Log.d(
+                    "LexiForgeStartup",
+                    "Splash fade: ${StartupTiming.elapsedMs(fadeStartMs, SystemClock.uptimeMillis())}ms (420ms tween)",
+                )
                 onDone()
             }
             is SplashReadiness.Failed -> {
