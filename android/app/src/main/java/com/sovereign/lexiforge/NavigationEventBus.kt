@@ -5,49 +5,45 @@ package com.sovereign.lexiforge
 
 import com.sovereign.lexiforge.ai.NavigationEvent
 import com.sovereign.lexiforge.ai.NavigationTarget
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * R7 (L-m2): the single one-shot navigation-event bus (voice `open_word`
- * tool + fast-path open intent -> MainActivity tab switch).
+ * tool + fast-path open intent -> MainActivity tab switch), extracted from
+ * `LexiForgeApp` so the emit contract is unit-testable.
  *
- * Shape decision (audit #6, track-k2 L-P2 — judgement call, recorded here,
- * not a Glenn decision): keep `SharedFlow`, do NOT convert to
- * `Channel(BUFFERED)`:
- * - The emitters are synchronous. `onOpenWord` is a `(String,
- *   NavigationTarget) -> Unit` lambda invoked from `FastPathRouter`'s
- *   synchronous `tryHandle` (via its `runBlocking` bridge) and from the LLM
- *   tool path. A Channel would force `trySend` there — the same unchecked
- *   drop, renamed — or a suspend API rippling through the router's sync
- *   contract, which is out of scope for this fix.
- * - Pack 5's "explicitly NOT `SharedFlow(0)`" is about a replay-0 flow
- *   with no buffer at all. This bus is `replay = 0` with
- *   `extraBufferCapacity = 1` — the Pack 1 caveat's accepted modern
- *   alternative to `Channel` (buffer 1, not 8). One slot matches the
- *   traffic: at most one navigation event per orchestrator hop, hops run
- *   sequentially, and there is exactly one collector.
- * - `replay = 0` plus a single collector means at-most-once delivery: an
- *   event is never replayed to a re-subscribing collector.
+ * Shape: `Channel(BUFFERED)` + `receiveAsFlow()` — the Pack 5 §5.4 shape,
+ * adopted over SharedFlow. The first attempt kept
+ * `SharedFlow(replay = 0, extraBufferCapacity = 1)` with a checked
+ * `tryEmit`, and CI run 47744248339 failed 2 of its 4 Turbine tests: an
+ * event emitted with no collector was NEVER delivered to the next
+ * subscriber (`awaitItem` timed out), and the second no-collector emit did
+ * not report the drop. A replay-0 SharedFlow only buffers for an EXISTING
+ * slow collector; with zero collectors the value is lost — and `tryEmit`'s
+ * Boolean does not reliably report it. So the "delayed, not duplicated"
+ * property L-m2 assumes is unreachable with SharedFlow: only a Channel
+ * retains an event for a future single collector and delivers it exactly
+ * once. The single-collector requirement is satisfied — MainActivity is
+ * the only collector, and `receiveAsFlow()` throws on a second concurrent
+ * collector, which would be a bug rather than a silent loss.
  *
- * The old shape (`extraBufferCapacity = 8`, unchecked `tryEmit`) could
- * silently drop a burst past 8 buffered events. The new shape checks every
- * emit: [emit] returns false and bumps [droppedCount] when the single slot
- * is full, and the caller logs the drop — a full buffer is now visible in
- * logcat and countable in tests, never silent.
+ * Capacity is `Channel.BUFFERED` (64), the Pack 5 literal — not 1: the
+ * collector processes events sequentially (`selectWord`/`load` suspend),
+ * so a second event can legitimately arrive while the first is being
+ * handled; 64 keeps the old buffer-8 depth's headroom and then some.
+ * [emit] still reports a full buffer — false + [droppedCount] — instead
+ * of dropping silently, and the caller logs the drop.
  */
 class NavigationEventBus {
-    private val _events = MutableSharedFlow<NavigationEvent>(
-        replay = 0,
-        extraBufferCapacity = 1,
-    )
-    val events: SharedFlow<NavigationEvent> = _events.asSharedFlow()
+    private val channel = Channel<NavigationEvent>(capacity = Channel.BUFFERED)
+    val events: Flow<NavigationEvent> = channel.receiveAsFlow()
 
     private val _dropped = AtomicInteger(0)
 
-    /** Events dropped because the single buffer slot was full. */
+    /** Events dropped because the buffer was full. */
     val droppedCount: Int get() = _dropped.get()
 
     /**
@@ -56,8 +52,8 @@ class NavigationEventBus {
      * (in which case [droppedCount] is incremented).
      */
     fun emit(word: String, target: NavigationTarget): Boolean {
-        val accepted = _events.tryEmit(NavigationEvent(word, target))
-        if (!accepted) _dropped.incrementAndGet()
-        return accepted
+        val result = channel.trySend(NavigationEvent(word, target))
+        if (result.isFailure) _dropped.incrementAndGet()
+        return result.isSuccess
     }
 }

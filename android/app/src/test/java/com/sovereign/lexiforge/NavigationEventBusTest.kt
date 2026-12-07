@@ -15,7 +15,14 @@ import org.junit.Test
 
 /**
  * R7 (L-m2 / L-P2 acceptance): the navigation-event bus proves its shape
- * with Turbine — one slot, checked emit, at-most-once delivery.
+ * with Turbine — buffered while the collector is down, checked emit,
+ * at-most-once delivery.
+ *
+ * These tests are also the record of why the bus is a Channel, not the
+ * SharedFlow the first attempt used: the SharedFlow version failed
+ * `emitted with no collector is delivered` (`awaitItem` timed out — a
+ * replay-0 SharedFlow drops no-collector emissions) and the drop-count
+ * test (CI run 47744248339, 2 failures).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class NavigationEventBusTest {
@@ -32,14 +39,7 @@ class NavigationEventBusTest {
         }
     }
 
-    @Test fun `second emit with no collector returns false and counts the drop`() = runTest {
-        val bus = NavigationEventBus()
-        assertTrue(bus.emit("cordial", NavigationTarget.DOSSIER))
-        assertFalse(bus.emit("melancholy", NavigationTarget.ROOT_MAP))
-        assertEquals(1, bus.droppedCount)
-    }
-
-    @Test fun `after the buffered event is consumed emit succeeds again`() = runTest {
+    @Test fun `an event emitted with no collector is delivered to the next subscriber`() = runTest {
         val bus = NavigationEventBus()
         assertTrue(bus.emit("cordial", NavigationTarget.DOSSIER))
         bus.events.test {
@@ -47,11 +47,26 @@ class NavigationEventBusTest {
                 NavigationEvent("cordial", NavigationTarget.DOSSIER),
                 awaitItem(),
             )
-            assertTrue(bus.emit("melancholy", NavigationTarget.ROOT_MAP))
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test fun `emit past the 64-slot buffer returns false and counts the drop`() = runTest {
+        val bus = NavigationEventBus()
+        repeat(64) { assertTrue(bus.emit("word$it", NavigationTarget.DOSSIER)) }
+        assertFalse(bus.emit("melancholy", NavigationTarget.ROOT_MAP))
+        assertEquals(1, bus.droppedCount)
+    }
+
+    @Test fun `after a buffered event is consumed emit succeeds again`() = runTest {
+        val bus = NavigationEventBus()
+        repeat(64) { assertTrue(bus.emit("word$it", NavigationTarget.DOSSIER)) }
+        bus.events.test {
             assertEquals(
-                NavigationEvent("melancholy", NavigationTarget.ROOT_MAP),
+                NavigationEvent("word0", NavigationTarget.DOSSIER),
                 awaitItem(),
             )
+            assertTrue(bus.emit("melancholy", NavigationTarget.ROOT_MAP))
             cancelAndIgnoreRemainingEvents()
         }
         assertEquals(0, bus.droppedCount)

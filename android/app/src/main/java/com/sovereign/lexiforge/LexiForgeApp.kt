@@ -50,6 +50,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -155,14 +156,15 @@ class LexiForgeApp : Application() {
 
     /**
      * R7 (L-m2): one-shot navigation events via [NavigationEventBus] — a
-     * `SharedFlow(replay = 0, extraBufferCapacity = 1)` whose [emit] result
-     * is checked at the call site. See the bus class doc for why the flow
-     * stays a SharedFlow instead of converting to `Channel(BUFFERED)`.
+     * `Channel(BUFFERED)` whose [emit] result is checked at the call site.
+     * See the bus class doc for why the flow is a Channel instead of the
+     * SharedFlow the first attempt used (CI proved SharedFlow drops
+     * no-collector emissions).
      */
     val navigationBus = NavigationEventBus()
 
     /** Kept for existing readers ([AiVoiceViewModel]); delegates to [navigationBus]. */
-    val navigationEvents: SharedFlow<NavigationEvent> = navigationBus.events
+    val navigationEvents: Flow<NavigationEvent> = navigationBus.events
 
     /** One-shot voice errors (e.g. audio-focus denial) for the orb to display. */
     private val _voiceErrorEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)

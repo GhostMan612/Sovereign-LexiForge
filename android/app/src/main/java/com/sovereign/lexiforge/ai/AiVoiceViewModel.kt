@@ -9,7 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sovereign.lexiforge.LexiForgeApp
 import com.sovereign.lexiforge.voice.VoiceInputEngine
-import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.Flow
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -48,7 +48,7 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /** Navigation requested by the LLM's open_word tool (Dossier or Root Map). */
-    val navigationEvents: SharedFlow<NavigationEvent> = app.navigationEvents
+    val navigationEvents: Flow<NavigationEvent> = app.navigationEvents
     private var awaitingSpeechCompletion = false
     private var utteranceJob: Job? = null
     /**
