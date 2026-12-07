@@ -178,6 +178,24 @@ class AiOrchestratorTest {
         assertEquals(1, result.toolEvents.size)
     }
 
+    // MC-3: a tier-labelled find_rhymes result ("lemma (TIER)") still
+    // yields a bare-lemma spoken reply and bare-lemma chips — a chip must
+    // be a tappable word and TTS reads the reply aloud.
+    @Test
+    fun `tier-labelled rhymes yield bare-lemma reply and chips`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        val call = ToolCall("find_rhymes", mapOf("word" to "melancholy"))
+        every { router.detectPrefetch(any(), any()) } returns call
+        coEvery { tools.execute(call) } returns "ok: holly (PERFECT),molly (TAIL),jolly (SLANT)"
+        coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(
+            content = "I'm sorry, but I don't have the ability to look up rhymes.",
+        )
+
+        val result = orchestrator.handleUserUtterance("What rhymes would go with melancholy?")
+        assertEquals("Top rhymes for melancholy: holly, molly, jolly.", result.spokenReply)
+        assertEquals(listOf("holly", "molly", "jolly"), result.suggestedWords)
+    }
+
     @Test
     fun `guard applies with non-empty history, ungrounded prose never spoken verbatim`() = runTest {
         coEvery { router.tryHandle(any()) } returns null

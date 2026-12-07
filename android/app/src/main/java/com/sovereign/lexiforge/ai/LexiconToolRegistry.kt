@@ -27,6 +27,18 @@ import java.util.Locale
  * BALANCED/PRO) so the model can answer "where does X come from" from the
  * tool result instead of inventing a lineage. The QLoRA dataset generator
  * (etl/generate_lora_dataset.py) mirrors these exact shapes.
+ *
+ * MC-3 pick rule (etymology triple overlap, MC-M4) — the three tools
+ * cover the same ground, so the descriptions below tell the model
+ * which to call when, and the tools are NOT merged: `lookup_word` is
+ * meaning-first (senses/IPA/syllables, summary as context);
+ * `get_etymology` is the one-call etymology packet (summary + chain +
+ * morphemes + doublets) for "where does X come from" questions;
+ * `trace_etymology` is the ancestor chain alone, only when the
+ * question is the lineage itself; `find_root_cousins` is a workflow
+ * tool over trace (it runs the trace internally — never call trace
+ * first). `find_rhymes` labels every result with its tier (MC-M6):
+ * `"lemma (TIER)"` with PERFECT / TAIL / SLANT.
  */
 class LexiconToolRegistry(
     private val lexicon: LexiconRepository,
@@ -38,17 +50,17 @@ class LexiconToolRegistry(
 ) {
     /** Tool definitions advertised to the LLM in OpenAI function-calling format. */
     fun toolSpecs(): List<ToolSpec> = listOf(
-        ToolSpec("lookup_word", "Look up a word's senses, IPA, syllables, morphemes, doublets and etymology summary. Use for 'what does X mean' questions.",
+        ToolSpec("lookup_word", "Look up a word's senses, IPA, syllables, morphemes, doublets and etymology summary. Use for 'what does X mean' questions. For origin questions use get_etymology instead.",
             """{"type":"object","properties":{"lemma":{"type":"string","minLength":1,"description":"A single dictionary word to look up, e.g. melancholy. One word only: no spaces, phrases or punctuation."}},"required":["lemma"]}"""),
-        ToolSpec("find_rhymes", "Find rhymes for a word, optionally filtered by syllable count. Returns up to 20 plain lemmas, most similar first.",
+        ToolSpec("find_rhymes", "Find rhymes for a word, optionally filtered by syllable count. Returns up to 20 results as 'lemma (TIER)' — PERFECT, TAIL, or SLANT — most similar first.",
             """{"type":"object","properties":{"word":{"type":"string","minLength":1,"description":"A single dictionary word to find rhymes for, e.g. melancholy. One word only: no spaces, phrases or punctuation."},"syllables":{"type":"integer","minimum":1,"description":"Exact syllable count the rhymes must have, 1 or more, e.g. 2 for two-syllable rhymes. Omit to accept rhymes of any syllable count."}},"required":["word"]}"""),
         ToolSpec("get_ontology", "Get words related to a word by one ontology relation. SYN are synonyms, ANT antonyms, HYPER broader terms, HYPO narrower terms, DERIVED words derived from it, MERO parts of it.",
             """{"type":"object","properties":{"word":{"type":"string","minLength":1,"description":"A single dictionary word whose neighbours to fetch, e.g. melancholy. One word only: no spaces, phrases or punctuation."},"relation":{"type":"string","enum":["SYN","ANT","HYPER","HYPO","DERIVED","MERO"],"description":"The relation to follow. Required. SYN: synonyms. ANT: antonyms. HYPER: broader terms. HYPO: narrower terms. DERIVED: words derived from the word. MERO: parts of the word. Any other value is an error."}},"required":["word","relation"]}"""),
-        ToolSpec("trace_etymology", "Trace the recursive ancestor lineage of a word back to PIE, with its etymology summary.",
+        ToolSpec("trace_etymology", "Trace the recursive ancestor lineage of a word back to PIE, with its etymology summary. Use only when the question is the lineage itself; for the full etymology packet use get_etymology.",
             """{"type":"object","properties":{"word":{"type":"string","minLength":1,"description":"A single dictionary word whose ancestor chain to trace, e.g. melancholy. One word only: no spaces, phrases or punctuation."}},"required":["word"]}"""),
-        ToolSpec("get_etymology", "Get a word's etymology summary, ancestor chain, morphemes and doublets in one result.",
+        ToolSpec("get_etymology", "Get a word's etymology summary, ancestor chain, morphemes and doublets in one result. Use for 'where does X come from' / origin questions — the one-call etymology packet; do not call trace_etymology first.",
             """{"type":"object","properties":{"word":{"type":"string","minLength":1,"description":"A single dictionary word whose etymology to fetch, e.g. melancholy. One word only: no spaces, phrases or punctuation."}},"required":["word"]}"""),
-        ToolSpec("find_root_cousins", "Find modern English words that share a word's deepest ancestor root.",
+        ToolSpec("find_root_cousins", "Find modern English words that share a word's deepest ancestor root. Workflow tool: it runs trace_etymology internally — do not call trace_etymology first.",
             """{"type":"object","properties":{"word":{"type":"string","minLength":1,"description":"A single dictionary word whose root cousins to find, e.g. melancholy. One word only: no spaces, phrases or punctuation."}},"required":["word"]}"""),
         ToolSpec("reverse_search", "Reverse-dictionary search across definitions using FTS5. Returns up to 15 matching lemmas.",
             """{"type":"object","properties":{"keywords":{"type":"string","minLength":1,"description":"Free-text description of the meaning sought, e.g. smell of rain for petrichor. Use plain words from the definition, not a lemma; every word must appear in a definition."}},"required":["keywords"]}"""),
@@ -107,8 +119,12 @@ class LexiconToolRegistry(
             val matches = lexicon.findRhymes(w, syllables = syl, limit = RHYME_LIMIT + 1)
             if (matches.isEmpty()) return ToolResult.okEmpty("no rhymes found for '$w' in the lexicon")
             val shown = matches.take(RHYME_LIMIT)
+            // MC-3 (MC-M6): label every rhyme with its tier — the
+            // description promises PERFECT / TAIL / SLANT, and the bare
+            // lemmas used to discard that work. Consumers that need bare
+            // words (chips, spoken replies) strip via ToolResult.bareLemma.
             ToolResult.ok(
-                shown.joinToString(",") { it.lemma } +
+                shown.joinToString(",") { "${it.lemma} (${it.tier})" } +
                     overCapNote(matches.size, RHYME_LIMIT, "rhymes"),
             )
         }
