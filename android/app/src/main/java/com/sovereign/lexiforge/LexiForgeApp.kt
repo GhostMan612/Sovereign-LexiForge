@@ -10,6 +10,8 @@ import com.sovereign.lexiforge.util.PerfTrace
 import com.sovereign.lexiforge.ai.AiConfig
 import com.sovereign.lexiforge.ai.AiEngineMode
 import com.sovereign.lexiforge.ai.AiOrchestrator
+import com.sovereign.lexiforge.ai.ConnectivityObserver
+import com.sovereign.lexiforge.ai.HttpClients
 import com.sovereign.lexiforge.ai.LlmProvider
 import com.sovereign.lexiforge.ai.AiSettings
 import com.sovereign.lexiforge.ai.DeviceSpec
@@ -102,10 +104,19 @@ class LexiForgeApp : Application() {
     lateinit var lexiconDownloadManager: LexiconDownloadManager
 
     val settings: AiSettings by lazy { AiSettings(this) }
+    /** R6: connectivity observation (NET_CAPABILITY_VALIDATED); see [ConnectivityObserver]. */
+    val connectivity: ConnectivityObserver by lazy { ConnectivityObserver(this, appScope) }
     val deviceSpec: DeviceSpec by lazy { DeviceSpecInspector(this).inspect() }
     /** The shared GGUF store (spec §2): one `.Sovereign_GGUFs` folder picked once by the user, shared by every Sovereign app. */
     val sharedGgufStore: SharedGgufStore by lazy { SharedGgufStore(this) }
-    val modelDownloadManager: ModelDownloadManager by lazy { ModelDownloadManager(this, sharedStore = sharedGgufStore) }
+    val modelDownloadManager: ModelDownloadManager by lazy {
+        ModelDownloadManager(
+            this,
+            client = HttpClients.model(),
+            sharedStore = sharedGgufStore,
+            connectivityCheck = { connectivity.isOnlineNow() },
+        )
+    }
     val personaStore: PersonaMemoryStore by lazy { PersonaMemoryStore(this) }
 
     private lateinit var fastPath: FastPathRouter
@@ -178,7 +189,12 @@ class LexiForgeApp : Application() {
             },
             onFocusDenied = { _voiceErrorEvents.tryEmit(it) },
         )
-        lexiconDownloadManager = LexiconDownloadManager(this, lexiconRepo)
+        lexiconDownloadManager = LexiconDownloadManager(
+            this,
+            lexiconRepo,
+            client = HttpClients.lexicon(),
+            connectivityCheck = { connectivity.isOnlineNow() },
+        )
 
         // M9: one navigation callback shared by the LLM `open_word` tool and
         // the fast-path open intent, so there is a single navigation path.
@@ -232,6 +248,9 @@ class LexiForgeApp : Application() {
                 baseUrl = config.baseUrl.ifBlank { "https://api.openai.com/v1" },
                 model = config.model.ifBlank { "gpt-4o-mini" },
                 apiKey = config.apiKey,
+                // R1: derived from the shared pool — a Settings Apply rebuilds
+                // the provider, never the connection pool.
+                client = HttpClients.cloud(),
                 personaStore = personaStore,
             )
             AiEngineMode.ONBOARD_GGUF -> LocalGgufLlmProvider(
@@ -263,6 +282,14 @@ class LexiForgeApp : Application() {
             onDebugLog = { msg -> if (BuildConfig.DEBUG) Log.d("LexiForgeAI", msg) },
             personaStore = personaStore,
             liveSession = { PersonaTelemetry(metronome.bpm.value, settings.loadFlowPattern().encoded) },
+            // R6: the cloud engine — and only the cloud engine — gets the
+            // connectivity pre-flight and the turn deadline. The offline and
+            // on-device engines are never gated by connectivity.
+            connectivityCheck = if (config.engineMode == AiEngineMode.CLOUD_AI) {
+                { connectivity.isOnlineNow() }
+            } else {
+                null
+            },
         )
     }
 

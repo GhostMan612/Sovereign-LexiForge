@@ -876,4 +876,30 @@ class LexiconDownloadManagerTest {
         }
         repo.invalidate()
     }
+
+    // R6: offline download fails fast without touching the network.
+    @Test fun `offline download fails fast without touching the network`() = runTest {
+        val filesDir = temporary.newFolder("lexicon_offline")
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+        MockWebServer().use { server ->
+            val manager = LexiconDownloadManager(
+                context = mockContext(filesDir),
+                repository = repo,
+                tierSpecs = mapOf(
+                    LexiconTier.SLIM to LexiconSourceSpec(
+                        assetUrl = server.url("/lexicon_slim.db.gz").toString(),
+                        expectedCompressedBytes = 1L,
+                        expectedSha256 = null,
+                        requiredFreeMb = 1L,
+                    ),
+                ),
+                connectivityCheck = { false },
+            )
+            val result = manager.downloadLexicon(LexiconTier.SLIM)
+            assertTrue(result.isFailure)
+            assertTrue(result.exceptionOrNull()?.message?.contains("offline") == true)
+            assertEquals(0, server.requestCount)
+        }
+        repo.invalidate()
+    }
 }

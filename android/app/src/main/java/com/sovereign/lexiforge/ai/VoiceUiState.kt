@@ -16,5 +16,7 @@ data class VoiceUiState(
     /** True while STT is automatically retrying after a recoverable error. */
     val isReconnecting: Boolean = false,
     val error: String? = null,
+    /** True when the orb error's fix lives in Settings (rejected cloud key, 401): show the "Open Settings" action. */
+    val errorOpensSettings: Boolean = false,
     val requiresModelSetup: Boolean = false,
 )

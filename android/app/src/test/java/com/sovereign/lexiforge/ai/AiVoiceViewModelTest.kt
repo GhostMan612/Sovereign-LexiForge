@@ -230,4 +230,24 @@ class AiVoiceViewModelTest {
             assertEquals("Second reply", vm.uiState.value.reply)
             verify(exactly = 0) { voiceOutput.speakNormal("Stale first reply") }
         }
+
+    // R1: a cloud 401 renders the typed key message with the Settings action,
+    // never a raw `LLM HTTP 401 …` dump.
+    @Test fun `cloud 401 renders the typed key message with the Settings action`() =
+        runTest(testDispatcher) {
+            val orchestrator = mockk<AiOrchestrator>()
+            coEvery { orchestrator.handleUserUtterance(any(), any()) } throws
+                LlmFailureException(NetResult.HttpError(401, "invalid key"))
+            val (app, _, _) = buildApp(orchestrator)
+            val vm = AiVoiceViewModel(app).apply { ioDispatcher = testDispatcher }
+
+            vm.submitText("define heart")
+            advanceUntilIdle()
+
+            assertEquals(
+                "Your cloud key was rejected. Check it in Settings.",
+                vm.uiState.value.error,
+            )
+            assertTrue(vm.uiState.value.errorOpensSettings)
+        }
 }

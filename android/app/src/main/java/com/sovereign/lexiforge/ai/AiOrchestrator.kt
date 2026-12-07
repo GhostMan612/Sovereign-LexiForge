@@ -3,6 +3,7 @@
 
 package com.sovereign.lexiforge.ai
 
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
@@ -35,6 +36,27 @@ class AiOrchestrator(
     private val onDebugLog: ((String) -> Unit)? = null,
     private val personaStore: PersonaMemoryStore? = null,
     private val liveSession: () -> PersonaTelemetry = { PersonaTelemetry() },
+    /**
+     * R6: synchronous connectivity pre-flight, wired only for the cloud
+     * engine by [LexiForgeApp.configureAi] (null = no gate: the offline
+     * default path and the on-device engine never consult it). A failed
+     * pre-flight throws [LlmFailureException] with [NetResult.Offline] so
+     * an airplane-mode cloud turn fails at once instead of paying the full
+     * 30 s connect timeout — and never as a spoken reply.
+     */
+    private val connectivityCheck: (() -> Boolean)? = null,
+    /**
+     * R6: wall-clock cap for one whole turn (all hops + the budget-exhausted
+     * final call). Without it a turn is up to 5 sequential 180 s calls —
+     * ~15 min of sequential timeouts (X-m4). The cap is a proposal, not a
+     * rule Glenn set: 10 minutes allows three full 180 s calls and still
+     * bounds the pathological turn; adjust the number, not the mechanism.
+     * A timeout stops the native generation too ([cancelGeneration]) — a
+     * cancelled coroutine alone cannot interrupt the blocking JNI call.
+     * Cancellation by the user still propagates as [CancellationException];
+     * only a genuine timeout returns the timeout turn.
+     */
+    private val turnTimeoutMs: Long = DEFAULT_TURN_TIMEOUT_MS,
 ) {
     /**
      * SW-K2: forward a turn-cancel to the provider's native abort (if any).
@@ -45,8 +67,30 @@ class AiOrchestrator(
         llmProvider.cancelGeneration()
     }
 
+    /**
+     * R6: the whole turn runs under the turn deadline. [withTimeoutOrNull]
+     * returns null only on a genuine timeout — an external cancellation
+     * still throws [CancellationException] and propagates.
+     */
     suspend fun handleUserUtterance(utterance: String, activeWord: String? = null): AssistantTurn {
+        val turn = withTimeoutOrNull(turnTimeoutMs) { runTurn(utterance, activeWord) }
+        if (turn != null) return turn
+        // Timed out, not cancelled: stop the native generation too, or the
+        // GGUF decode would keep running behind the timeout message.
+        cancelGeneration()
+        onDebugLog?.invoke("turn timed out after ${turnTimeoutMs}ms")
+        return AssistantTurn(spokenReply = TURN_TIMEOUT_MESSAGE)
+    }
+
+    private suspend fun runTurn(utterance: String, activeWord: String? = null): AssistantTurn {
         fastPathRouter.tryHandle(utterance, activeWord)?.let { return it }
+
+        // R6: offline pre-flight — cloud only (connectivityCheck is null for
+        // the offline and on-device engines). Runs after the fast path, so
+        // offline commands still work with no connection.
+        if (connectivityCheck?.invoke() == false) {
+            throw LlmFailureException(NetResult.Offline())
+        }
 
         val history = mutableListOf<ToolExchange>()
         // RAG-lite: ground hop 0 before the model sees the question.
@@ -338,6 +382,11 @@ class AiOrchestrator(
 
     private companion object {
         const val MAX_CALLS_PER_HOP = 4
+        /** R6: turn deadline default (10 min) — a proposal, see [turnTimeoutMs]. */
+        const val DEFAULT_TURN_TIMEOUT_MS = 600_000L
+        /** R6: spoken when a turn hits the deadline. */
+        const val TURN_TIMEOUT_MESSAGE =
+            "That turn took too long and was stopped. Try a shorter request."
         val QUOTED_WORD = Regex("""'([A-Za-z][A-Za-z-]{1,30})'""")
 
         /** "I don't have the ability to look up rhymes" and its siblings. */

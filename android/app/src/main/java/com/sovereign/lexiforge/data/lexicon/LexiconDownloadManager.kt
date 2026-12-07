@@ -4,7 +4,9 @@
 package com.sovereign.lexiforge.data.lexicon
 
 import android.content.Context
+import com.sovereign.lexiforge.ai.ConnectivityObserver
 import com.sovereign.lexiforge.ai.DeviceSpecInspector
+import com.sovereign.lexiforge.ai.HttpClients
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,7 +23,6 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 
 /** Immutable download specification for a lexicon archive. */
@@ -87,16 +88,20 @@ sealed interface LexiconDownloadState {
 class LexiconDownloadManager(
     private val context: Context,
     private val repository: LexiconRepository,
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .build(),
+    private val client: OkHttpClient = HttpClients.lexicon(),
     private val freeStorageMb: (File) -> Long = { dir ->
         runCatching { DeviceSpecInspector.freeStorageMb(dir) }
             .getOrElse { dir.usableSpace / (1024L * 1024L) }
     },
     private val tierSpecs: Map<LexiconTier, LexiconSourceSpec> = emptyMap(),
     private val downloadScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    /**
+     * R6: synchronous connectivity pre-flight (see [ConnectivityObserver.isOnlineNow]).
+     * Fails fast offline instead of paying the 30 s connect timeout. Defaults
+     * to ungated so existing callers/tests that inject their own client keep
+     * working; the app wires the real observer.
+     */
+    private val connectivityCheck: () -> Boolean = { true },
 ) {
     companion object {
         const val DEFAULT_SLIM_ASSET_URL =
@@ -220,6 +225,11 @@ class LexiconDownloadManager(
             compressedTemp.delete()
             temporary.delete()
             runCatching {
+                // R6: fail fast offline — before the storage check spends
+                // time and before any socket pays the connect timeout.
+                if (!connectivityCheck()) {
+                    error("You're offline. Check your connection and try the download again.")
+                }
                 val availableMb = freeStorageMb(context.filesDir)
                 require(availableMb >= spec.requiredFreeMb) {
                     "Need at least ${spec.requiredFreeMb} MB free storage for $label (only $availableMb MB available)."
