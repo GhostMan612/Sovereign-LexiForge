@@ -31,7 +31,7 @@ What this gate does NOT prove
   are planner proofs on a synthetic fixture, not timings on the Moto G.
 * The fixture is small (~3,000 words) and synthetic; plans on the 933k-word
   full asset can differ. The gate pins the *shape* (SEARCH vs bare SCAN),
-  not the latency. ``etl/test_queries.py`` remains the timing harness and
+  not the latency. ``etl/queries.py`` remains the timing harness and
   its numbers are re-baselined separately (PF-7).
 * ``PRAGMA cache_size`` is deliberately unset here: the A/B that picks a
   size is a device measurement (see

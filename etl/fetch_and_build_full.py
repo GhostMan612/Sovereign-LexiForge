@@ -144,7 +144,7 @@ def report() -> None:
         # full operator environment is no longer passed through — only
         # the allow-list plus PYTHONIOENCODING.
         result = run_checked(
-            [sys.executable, str(HERE / "test_queries.py"), "--db", str(DB), "--word", word],
+            [sys.executable, str(HERE / "queries.py"), "--db", str(DB), "--word", word],
             timeout_s=PROBE_TIMEOUT_S, cwd=HERE, capture_output=True, text=True,
             encoding="utf-8", errors="replace",
             env=minimal_env(extra={"PYTHONIOENCODING": "utf-8"}),

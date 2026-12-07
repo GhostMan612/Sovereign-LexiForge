@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from build_seed_db import SEED_WORDS, build
-from test_queries import reverse_search
+from queries import reverse_search
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 

@@ -30,7 +30,7 @@
 
 | Work Order | Milestone | Deliverable / Exit Criteria |
 | :--- | :--- | :--- |
-| **WO-001** | ETL Pipeline & `lexicon.db` v1 | Run `build_lexicon.py` on Kaikki + CMUdict + OEWN; pass `test_queries.py` (<10ms rhymes & PIE CTE). |
+| **WO-001** | ETL Pipeline & `lexicon.db` v1 | Run `build_lexicon.py` on Kaikki + CMUdict + OEWN; pass `queries.py` (<10ms rhymes & PIE CTE). |
 | **WO-002** | Android Core & `LexiconRepository` | Copy/unpack `lexicon.db` on first launch; verify FTS5 prefix search + Word Dossier loading on device. |
 | **WO-003** | Word Dossier UI + Sound-It-Out | Hero card, pulsing syllable pills, Meanings/Rhymes/Ontology/Roots tabs, syllable & stress filters. |
 | **WO-004** | Voice Fast-Path & AudioFocus | Push-to-talk Voice Orb, deterministic offline fast-path commands *(earlier latency target superseded)*, TTS ducking over background beats. |

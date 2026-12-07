@@ -41,7 +41,7 @@ Etymology nodes need not have an incoming/outgoing edge: only explicit parsed an
 For each word below:
 
 ```sh
-python etl/test_queries.py --db etl/lexicon.db --word <word>
+python etl/queries.py --db etl/lexicon.db --word <word>
 ```
 
 ### `vigilant`
@@ -151,7 +151,7 @@ python etl/test_queries.py --db etl/lexicon.db --word <word>
   99 doublet pairs, FTS5 repopulated, the 12 shipped indexes from
   `build_lexicon.LEXICON_INDEXES`, `ANALYZE` run. File 1,536,000 bytes,
   SHA-256 `557b015dd199530afcd8592d3ed3fb965f616fcae366b2bd29dd0f6190c7b14b`.
-- Command: `python etl/test_queries.py --db <fixture> --word melancholy`
+- Command: `python etl/queries.py --db <fixture> --word melancholy`
   (single sequential pass, same caveats as the 30 Nov capture: no warmup,
   no statistics, uncontrolled OS/cache state).
 
