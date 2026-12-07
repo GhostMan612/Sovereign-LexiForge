@@ -1,9 +1,11 @@
 // Copyright (c) 2026 Glenn Lee Clark IV
 // SPDX-License-Identifier: MIT
 
+// P10: plugin versions live in gradle/libs.versions.toml — no hardcoded
+// version remains in this file.
 plugins {
-    id("com.android.application") version "8.7.2" apply false
-    id("org.jetbrains.kotlin.android") version "2.2.10" apply false
-    id("org.jetbrains.kotlin.plugin.compose") version "2.2.10" apply false
-    id("com.google.devtools.ksp") version "2.2.10-2.0.2" apply false
+    alias(libs.plugins.agp) apply false
+    alias(libs.plugins.kotlin.android) apply false
+    alias(libs.plugins.kotlin.compose) apply false
+    alias(libs.plugins.ksp) apply false
 }

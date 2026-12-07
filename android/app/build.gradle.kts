@@ -1,11 +1,16 @@
 // Copyright (c) 2026 Glenn Lee Clark IV
 // SPDX-License-Identifier: MIT
 
+// P10: every dependency/plugin version lives in gradle/libs.versions.toml —
+// no hardcoded version remains in this file. SDK levels stay inline (they
+// are config, not dependency versions); the NDK/CMake pins are catalog
+// versions (libs.versions.ndk / libs.versions.cmake).
+
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
-    id("com.google.devtools.ksp")
+    alias(libs.plugins.agp)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.ksp)
 }
 
 ksp {
@@ -20,14 +25,16 @@ android {
     // Android Gradle requires dot-separated lowercase namespace; project name is SovereignLexiForge
     namespace = "com.sovereign.lexiforge"
     compileSdk = 35
-    ndkVersion = "27.0.12077973"
+    ndkVersion = libs.versions.ndk.get()
 
     defaultConfig {
         applicationId = "com.sovereign.lexiforge"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
-        versionName = "0.1.0-alpha"
+        // S8 fold: 0.1.0-alpha -> 0.2.0-alpha to match the v0.2.0-alpha data
+        // releases (docs/releases/v0.2.0-alpha.md).
+        versionName = "0.2.0-alpha"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -87,70 +94,64 @@ android {
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
+            version = libs.versions.cmake.get()
         }
     }
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
-    implementation(composeBom)
-    implementation("androidx.core:core-ktx:1.15.0")
+    implementation(platform(libs.compose.bom))
+    implementation(libs.core.ktx)
     // M22: Android 12+ SplashScreen API (installSplashScreen in MainActivity).
-    implementation("androidx.core:core-splashscreen:1.0.1")
+    implementation(libs.core.splashscreen)
     // PF-1 (PF-M1): androidx.tracing for the LexiForge.* trace sections on
     // the five hot paths (startup, GGUF, lexicon open, dossier, Mind Map).
-    implementation("androidx.tracing:tracing-ktx:1.3.0")
+    implementation(libs.tracing.ktx)
     // GX-P1 (GX-M1, H-GX-1): JankStats + FrameMetrics telemetry. Corrected
     // pin is stable 1.0.0 (released 8 Oct 2025), NOT the book's
     // 1.0.0-beta01. FrameDataApi31 (overrun/GPU nanos) needs API 31+; the
     // Moto G (API 36) reports it, below 31 the tracker degrades to 0.
-    implementation("androidx.metrics:metrics-performance:1.0.0")
-    implementation("androidx.activity:activity-compose:1.9.3")
-    implementation("androidx.documentfile:documentfile:1.0.1")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation(libs.metrics.performance)
+    implementation(libs.activity.compose)
+    implementation(libs.documentfile)
+    implementation(libs.lifecycle.runtime.ktx)
+    implementation(libs.lifecycle.runtime.compose)
+    implementation(libs.lifecycle.viewmodel.compose)
 
     // Jetpack Compose Material 3 + Icons
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
+    implementation(libs.compose.ui)
+    implementation(libs.compose.ui.graphics)
+    implementation(libs.compose.ui.tooling.preview)
+    implementation(libs.compose.material3)
+    implementation(libs.compose.material.icons.extended)
 
-    // Room (User Studio DB: studio.db)
-    // PB-P1 fallback (CI run 47698306540): Room 2.6.1's KSP compiler fails
-    // under KSP 2.2.10 (`:app:kspDebugKotlin`, `unexpected jvm signature V`).
-    // 2.8.5 is the latest stable 2.x (Sep 2026); 2.8.0 raised the library
-    // minSdk to 23, harmless against this app's minSdk 26. room-ktx is an
-    // empty artifact since 2.7 (merged into room-runtime); the line is kept
-    // so the diff stays a one-line version bump.
-    val roomVersion = "2.8.5"
-    implementation("androidx.room:room-runtime:$roomVersion")
-    implementation("androidx.room:room-ktx:$roomVersion")
-    ksp("androidx.room:room-compiler:$roomVersion")
+    // Room (User Studio DB: studio.db). Version + bump rationale live in
+    // gradle/libs.versions.toml (room = 2.8.5, PB-P1 fallback).
+    // room-ktx is an empty artifact since 2.7 (merged into room-runtime);
+    // the line is kept so the diff stays a one-line version bump.
+    implementation(libs.room.runtime)
+    implementation(libs.room.ktx)
+    ksp(libs.room.compiler)
 
     // Lexicon only: OEM SQLite often omits FTS5. Room's studio.db keeps its own driver.
-    implementation("androidx.sqlite:sqlite-bundled:2.6.2")
+    implementation(libs.sqlite.bundled)
 
     // Coroutines & JSON
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation(libs.coroutines.android)
+    implementation(libs.okhttp)
 
-    debugImplementation("androidx.compose.ui:ui-tooling")
+    debugImplementation(libs.compose.ui.tooling)
     // R2 (closes X-m18): LeakCanary in debug builds only — heap-dump leak
     // detection on the Moto G; never ships in release.
-    debugImplementation("com.squareup.leakcanary:leakcanary-android:2.14")
+    debugImplementation(libs.leakcanary.android)
 
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("io.mockk:mockk:1.13.12")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
-    testImplementation("org.json:json:20240303")
-    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
-    testImplementation("org.xerial:sqlite-jdbc:3.46.1.3")
+    testImplementation(libs.junit)
+    testImplementation(libs.mockk)
+    testImplementation(libs.coroutines.test)
+    testImplementation(libs.json)
+    testImplementation(libs.mockwebserver)
+    testImplementation(libs.sqlite.jdbc)
     // TQ-P1: provides the Context Room.inMemoryDatabaseBuilder requires
     // on the JVM (Room 2.6.1 has no Context-free JVM entry point).
-    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation(libs.robolectric)
 }
-
