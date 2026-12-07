@@ -115,8 +115,14 @@ def trace_chain(cur, word_id):
     )
 
 
-def trace_etymology_result(cur, word_id, etym_summary):
-    """Exact runtime trace_etymology string (chain + summary), enveloped."""
+def trace_etymology_result(cur, word, word_id, etym_summary):
+    """Exact runtime trace_etymology string (chain + summary), enveloped.
+
+    MC-6: the empty shape names the word, exactly as the runtime's
+    okEmpty does ("no etymology found for '<word>' in the lexicon") —
+    the mirror used to omit it, so a model trained on the dataset would
+    learn an empty shape the runtime never returns.
+    """
     chain = trace_chain(cur, word_id)
     summary = (etym_summary or "")[:ETYMOLOGY_BUDGET_CHARS].strip()
     truncated = len((etym_summary or "").strip()) > ETYMOLOGY_BUDGET_CHARS
@@ -127,7 +133,7 @@ def trace_etymology_result(cur, word_id, etym_summary):
         return f"ok: {chain}"
     if summary:
         return f"ok: summary: {summary}{note}"
-    return "ok: empty — no etymology found in the lexicon"
+    return f"ok: empty — no etymology found for '{word}' in the lexicon"
 
 
 def root_cousins(cur, word_id, limit=10):
@@ -301,7 +307,7 @@ def main():
                         "role": "tool",
                         "tool_call_id": etym_call_id,
                         "name": "trace_etymology",
-                        "content": trace_etymology_result(cur, wid, etym_summary),
+                        "content": trace_etymology_result(cur, lemma, wid, etym_summary),
                     },
                     {
                         "role": "assistant",

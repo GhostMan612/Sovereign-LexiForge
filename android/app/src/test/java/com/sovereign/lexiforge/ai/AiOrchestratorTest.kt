@@ -10,6 +10,7 @@ import io.mockk.just
 import io.mockk.mockk
 import io.mockk.runs
 import io.mockk.verify
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -583,5 +584,87 @@ class AiOrchestratorTest {
         assertEquals(2, MAX_RETRY_ATTEMPTS_PER_CALL)
     }
 
-}
+    // MC-6: dispatcher error paths the existing suite never exercised —
+    // a hop that over-calls, a model that throws, a tool that cancels,
+    // and the guard/prefetch auto-executions that throw.
+    @Test fun `more than MAX_CALLS_PER_HOP calls in one hop executes only the first four`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        val calls = (1..5).map { ToolCall("lookup_word", mapOf("lemma" to "w$it")) }
+        coEvery { llm.complete(any(), any(), any()) } returnsMany listOf(
+            LlmResponse(toolCalls = calls),
+            LlmResponse(content = "done"),
+        )
+        coEvery { tools.execute(any()) } returns "ok: w (noun, 1 syl): thing"
+        val result = orchestrator.handleUserUtterance("define five words")
+        // AiOrchestrator.MAX_CALLS_PER_HOP is a private companion const (4):
+        // the fifth call is dropped silently and the turn still completes.
+        assertEquals(4, result.toolEvents.size)
+        calls.take(4).forEach { coVerify(exactly = 1) { tools.execute(it) } }
+        coVerify(exactly = 0) { tools.execute(calls[4]) }
+    }
 
+    @Test fun `a model error escapes the dispatcher instead of becoming a spoken answer`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        coEvery { llm.complete(any(), any(), any()) } throws RuntimeException("boom")
+        var thrown: Throwable? = null
+        try {
+            orchestrator.handleUserUtterance("define heart")
+        } catch (e: RuntimeException) {
+            thrown = e
+        }
+        assertEquals("boom", thrown?.message)
+    }
+
+    @Test fun `a cancelled tool call escapes instead of becoming an error envelope`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        val call = ToolCall("lookup_word", mapOf("lemma" to "heart"))
+        coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(toolCalls = listOf(call))
+        coEvery { tools.execute(call) } throws CancellationException("cancelled")
+        var thrown: Throwable? = null
+        try {
+            orchestrator.handleUserUtterance("define heart")
+        } catch (e: CancellationException) {
+            thrown = e
+        }
+        assertEquals("cancelled", thrown?.message)
+        coVerify(exactly = 1) { tools.execute(call) }
+    }
+
+    @Test fun `a guard auto-execution that throws never hides the model's answer`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        val call = ToolCall("lookup_word", mapOf("lemma" to "heart"))
+        every { router.detectPrefetch(any(), any()) } returns call
+        coEvery { tools.execute(call) } throws RuntimeException("boom")
+        coEvery { llm.complete(any(), any(), any()) } returns
+            LlmResponse(content = "The word heart means an organ.")
+        val result = orchestrator.handleUserUtterance("tell me about heart")
+        // Prefetch throws (1 execution) and the guard's re-execution throws
+        // too (2nd) — the guard swallows it and the model's prose is spoken
+        // verbatim rather than the turn crashing or going silent.
+        assertEquals("The word heart means an organ.", result.spokenReply)
+        coVerify(exactly = 2) { tools.execute(call) }
+    }
+
+    @Test fun `a throwing prefetch does not kill the turn and spends one budget slot`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        val call = ToolCall("lookup_word", mapOf("lemma" to "heart"))
+        every { router.detectPrefetch(any(), any()) } returns call
+        var executions = 0
+        coEvery { tools.execute(call) } answers {
+            if (executions++ == 0) throw RuntimeException("boom")
+            else "ok: heart (noun, 1 syl): organ"
+        }
+        coEvery { llm.complete(any(), any(), any()) } returnsMany listOf(
+            LlmResponse(toolCalls = listOf(call)),
+            LlmResponse(content = "done"),
+        )
+        val result = orchestrator.handleUserUtterance("tell me about heart")
+        // Prefetch throws (budget slot 1), hop 0 retries the same call
+        // successfully (slot 2), and the guard grounds the turn from the
+        // retry result instead of the model's bare "done".
+        assertEquals("heart (noun, 1 syl): organ", result.spokenReply)
+        coVerify(exactly = 2) { tools.execute(call) }
+        coVerify(exactly = 2) { llm.complete(any(), any(), any()) }
+    }
+
+}
