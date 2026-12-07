@@ -21,6 +21,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -809,17 +810,91 @@ def ingest_cmudict(conn: sqlite3.Connection, cmu_path: Path, lemma_to_ids: dict[
     return stats
 
 
+OEWN_FLUSH_SIZE = 10000
+
+
+def timed_stage(timings: dict[str, float], name: str, fn):
+    """PF-8: run one build stage, record its wall time and log it.
+
+    Timings print as `stage <name>: <s>s` lines so a slow rebuild shows
+    which leg cost the time without a profiler; with --profile the same
+    stages are also visible in the cProfile report. Records into
+    [timings] so main() can print the total alongside the parts.
+    """
+    start = time.perf_counter()
+    try:
+        return fn()
+    finally:
+        elapsed = time.perf_counter() - start
+        timings[name] = elapsed
+        print(f"stage {name}: {elapsed:.2f}s")
+
+
+def run_with_profile(fn):
+    """PF-8: run [fn] under cProfile + tracemalloc and return (result, report).
+
+    The report is text only (top-25 cumulative callers + top-10
+    tracemalloc allocations); nothing is written to disk and the build
+    artifact is identical to an unprofiled run. Kept separate from main()
+    so the ETL tests can exercise it on a trivial function.
+    """
+    import cProfile
+    import io
+    import pstats
+    import tracemalloc
+
+    tracemalloc.start()
+    profiler = cProfile.Profile()
+    try:
+        result = profiler.runcall(fn)
+    finally:
+        profiler.disable()
+        current, peak = tracemalloc.get_traced_memory()
+        snapshot = tracemalloc.take_snapshot()
+        tracemalloc.stop()
+    out = io.StringIO()
+    stats = pstats.Stats(profiler, stream=out).sort_stats("cumulative")
+    stats.print_stats(25)
+    report = (
+        f"profile: cProfile top-25 by cumulative time\n{out.getvalue()}"
+        f"profile: tracemalloc current={current / (1024 * 1024):.1f} MB "
+        f"peak={peak / (1024 * 1024):.1f} MB\n"
+        "profile: tracemalloc top-10 allocations\n"
+    )
+    for stat in snapshot.statistics("lineno")[:10]:
+        report += f"  {stat}\n"
+    return result, report
+
+
 def ingest_oewn(conn: sqlite3.Connection, lemma_to_ids: dict[str, list[int]]):
+    """PF-8: OEWN edges via batched executemany, not per-pair execute().
+
+    The old shape issued one INSERT per ordered word pair (millions of
+    round-trips for a full WordNet). Edges now accumulate in a set —
+    which also dedupes the repeats the old INSERT OR IGNORE used to
+    absorb — and flush in executemany() batches of OEWN_FLUSH_SIZE.
+    Same rows as before: ordered pairs (a, b, rel, 'oewn') with a != b.
+    """
     import wn
 
     cur = conn.cursor()
+    pending: set[tuple[int, int, str]] = set()
+
+    def flush() -> None:
+        if pending:
+            cur.executemany(
+                "INSERT OR IGNORE INTO ontology_edges VALUES (?, ?, ?, 'oewn')",
+                [(a, b, rel) for (a, b, rel) in pending],
+            )
+            pending.clear()
+
     en = wn.Wordnet("oewn:2024")
     for synset in en.synsets():
         ids = [wid for lem in synset.lemmas() for wid in lemma_to_ids.get(lem.lower(), [])]
         for a in ids:
             for b in ids:
                 if a != b:
-                    cur.execute("INSERT OR IGNORE INTO ontology_edges VALUES (?, ?, 'SYN', 'oewn')", (a, b))
+                    pending.add((a, b, "SYN"))
 
         for rel_name, rel_code in [("hypernyms", "HYPER"), ("hyponyms", "HYPO"), ("meronyms", "MERO")]:
             for target_syn in getattr(synset, rel_name)():
@@ -827,10 +902,7 @@ def ingest_oewn(conn: sqlite3.Connection, lemma_to_ids: dict[str, list[int]]):
                 for a in ids:
                     for b in target_ids:
                         if a != b:
-                            cur.execute(
-                                "INSERT OR IGNORE INTO ontology_edges VALUES (?, ?, ?, 'oewn')",
-                                (a, b, rel_code),
-                            )
+                            pending.add((a, b, rel_code))
 
         for sense in synset.senses():
             src_ids = lemma_to_ids.get(sense.word().lemma().lower(), [])
@@ -839,7 +911,10 @@ def ingest_oewn(conn: sqlite3.Connection, lemma_to_ids: dict[str, list[int]]):
                 for a in src_ids:
                     for b in dst_ids:
                         if a != b:
-                            cur.execute("INSERT OR IGNORE INTO ontology_edges VALUES (?, ?, 'ANT', 'oewn')", (a, b))
+                            pending.add((a, b, "ANT"))
+        if len(pending) >= OEWN_FLUSH_SIZE:
+            flush()
+    flush()
     conn.commit()
 
 
@@ -1035,6 +1110,7 @@ def finalize_db(conn: sqlite3.Connection):
         )
 
 
+
 def main():
     parser = argparse.ArgumentParser(description="Build Sovereign LexiForge lexicon.db")
     parser.add_argument("--kaikki", type=Path, required=True)
@@ -1044,6 +1120,12 @@ def main():
     parser.add_argument("--skip-oewn", action="store_true", help="Skip Open English WordNet stage")
     parser.add_argument("--mobile-slim", action="store_true", help="Keep only active English lemmas + all grounded links")
     parser.add_argument("--keep-word", action="append", default=[], help="Extra lemma to retain in --mobile-slim (repeatable)")
+    parser.add_argument(
+        "--profile", action="store_true",
+        help="Run the build under cProfile + tracemalloc and print the "
+        "top-25 cumulative profile and top-10 allocations at the end. "
+        "The artifact is identical to an unprofiled run.",
+    )
     parser.add_argument(
         "--allow-no-wordfreq", action="store_true",
         help="Proceed without wordfreq (all freq_rank values become 999999). "
@@ -1078,6 +1160,15 @@ def main():
         )
         freq_fn = lambda w: SENTINEL_FREQ_RANK
 
+    if args.profile:
+        _, report = run_with_profile(lambda: build(args, freq_fn))
+        print(report)
+    else:
+        build(args, freq_fn)
+
+
+def build(args, freq_fn) -> None:
+    """The build itself (main() minus arg parsing and --profile wiring)."""
     # DP-P1/DP-M2: build to a temp file and rename into place only after the
     # finalize gate (KG-P3 integrity_check) passes. A killed build leaves the
     # previous good artifact untouched; the old unconditional unlink() here
@@ -1091,13 +1182,20 @@ def main():
         conn.executescript("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY;")
         conn.executescript(args.schema.read_text(encoding="utf-8"))
 
-        lemma_to_ids, _kaikki_stats = ingest_kaikki(conn, args.kaikki, freq_fn)
-        ingest_cmudict(conn, args.cmudict, lemma_to_ids)
+        timings: dict[str, float] = {}
+        lemma_to_ids, _kaikki_stats = timed_stage(
+            timings, "ingest_kaikki", lambda: ingest_kaikki(conn, args.kaikki, freq_fn)
+        )
+        timed_stage(timings, "ingest_cmudict", lambda: ingest_cmudict(conn, args.cmudict, lemma_to_ids))
         if not args.skip_oewn:
-            ingest_oewn(conn, lemma_to_ids)
+            timed_stage(timings, "ingest_oewn", lambda: ingest_oewn(conn, lemma_to_ids))
         if args.mobile_slim:
-            apply_mobile_slim(conn, extra_words=tuple(args.keep_word))
-        finalize_db(conn)
+            timed_stage(
+                timings, "apply_mobile_slim",
+                lambda: apply_mobile_slim(conn, extra_words=tuple(args.keep_word)),
+            )
+        timed_stage(timings, "finalize_db", lambda: finalize_db(conn))
+        print(f"stage total: {sum(timings.values()):.2f}s")
         conn.close()
     except BaseException:
         build_path.unlink(missing_ok=True)
