@@ -69,6 +69,65 @@ Verify both launches retain the same PID. `--activity-clear-top` recreates the s
 
 Recorded results: [Moto G cold/warm prefix benchmark](benchmarks/moto_gguf_prefix.md).
 
+## AU-P2 — Audio latency + RSS + tick-jitter measurement pack (au-m11, au-m12; gates AU-P9)
+
+Fold into S9: these legs live here until the S9 smoke script
+(`tools/smoke.sh`, which does not exist yet) lands — do not build a second
+script. Devices: Moto G (`adb -s ZT4222BMWN`) + BLU B160V (serial: record
+Glenn's actual serial at run time — never a handbook placeholder). Package
+is `com.sovereign.lexiforge` throughout. Record one row per leg per device
+in [benchmarks/au-p2-audio-measurement.md](benchmarks/au-p2-audio-measurement.md);
+AU-M4 gets a measured jitter bound from leg 3 (or the measurement that
+justifies building AU-P9 Phase 1).
+
+### Leg 1 — STT round-trip (5 turns per device)
+
+Speak a fixed phrase into the orb; record the wall-clock time from the mic
+opening to the final text landing in the UI. Capture `logcat -v threadtime`
+during the turns and read the start/end off the logcat clock against the
+operator-observed UI changes — there is no instrumented STT timestamp log
+in the app today, so this leg is operator-observed (~100 ms precision), not
+instrumented. If Glenn wants tighter numbers, the follow-up is a debug
+timestamp log on `startListening()` / `onResults`, not a re-run of this leg.
+
+### Leg 2 — TTS first-audio latency
+
+From the `speakNormal()` call (voice turn reply) to the `onStart` callback
+— same operator-observed method as leg 1 (logcat threadtime + the moment
+audio is first heard), same precision caveat. Record per turn, 5 turns per
+device.
+
+### Leg 3 — Metronome tick jitter (60 s run at 92 BPM)
+
+Debug build only. The ticker logs one line per tick via `onDebugLog`
+(`LexiForgeFlow`, gated on `BuildConfig.DEBUG`):
+
+```bash
+adb -s ZT4222BMWN shell am force-stop com.sovereign.lexiforge
+adb -s ZT4222BMWN shell am start -n com.sovereign.lexiforge/.MainActivity
+# Start the metronome at 92 BPM (Spit Flow or the metronome control), run 60 s.
+adb -s ZT4222BMWN logcat -d -v threadtime -s LexiForgeFlow:I '*:S' | grep "metronome tick"
+# metronome tick pulse=12 beat=0 t=7812 periodMs=652
+```
+
+Compute inter-tick error vs `period` (652 ms at 92 BPM): p50 / p95 / max.
+Do not quote the handbook's "15–50 ms scheduler jitter" (Pack 8 §8.1) as
+an app figure — it is unsourced (handbook §11.10 says so itself). The
+measured bound from this leg is the only jitter figure the repo may cite.
+Correlate with indicator-flash timestamps for AU-P6 if the indicator
+offset is in question.
+
+### Leg 4 — RSS before/after a 5-turn voice session (X-M5 measurement half)
+
+```bash
+adb -s ZT4222BMWN shell dumpsys meminfo com.sovereign.lexiforge | grep -E "TOTAL|Native Heap"
+# …run 5 voice turns…
+adb -s ZT4222BMWN shell dumpsys meminfo com.sovereign.lexiforge | grep -E "TOTAL|Native Heap"
+```
+
+Record both snapshots per device. The GGUF model itself dominates RSS;
+this leg measures the session delta, not the model footprint.
+
 ## Frame & Trace Profiling — gfxinfo + Perfetto (PF-1, PF-m5)
 
 PF-1 added `LexiForge.*` trace sections on the five hot paths (startup,

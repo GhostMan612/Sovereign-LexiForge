@@ -77,10 +77,16 @@ class MetronomeEngine(
                 if (remaining > 0) delay(remaining)
                 ensureActive()
                 // Skip missed pulses after a stall instead of bursting stale ticks.
-                pulse = max(pulse, floor((clock() - anchor) / period).toLong())
+                val tickNow = clock()
+                pulse = max(pulse, floor((tickNow - anchor) / period).toLong())
                 val beat = (pulse % 4).toInt()
                 _currentBeat.value = beat
                 onTick(beat == 0)
+                // AU-P2: per-tick timestamps for the tick-jitter measurement
+                // leg (60 s run at 92 BPM, p50/p95/max inter-tick error vs
+                // period). Debug only: LexiForgeApp gates onDebugLog on
+                // BuildConfig.DEBUG and the default is a no-op.
+                onDebugLog("metronome tick pulse=$pulse beat=$beat t=$tickNow periodMs=${period.roundToLong()}")
                 pulse++
             }
         }

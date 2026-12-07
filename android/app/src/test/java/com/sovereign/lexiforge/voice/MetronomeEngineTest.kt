@@ -54,6 +54,27 @@ class MetronomeEngineTest {
         assertEquals(5, ticks.size)
     }
 
+    @Test fun `tick log carries pulse beat and timestamp per tick`() = runTest {
+        val logs = mutableListOf<String>()
+        val engine = MetronomeEngine(
+            onTick = {},
+            clock = { testScheduler.currentTime },
+            scope = backgroundScope,
+            onDebugLog = { logs += it },
+        )
+        engine.setBpm(60)
+        engine.start()
+        runCurrent()
+        advanceTimeBy(2_500)
+        runCurrent()
+        val ticks = logs.filter { it.startsWith("metronome tick ") }
+        assertEquals(listOf(0L, 1_000L, 2_000L), ticks.map { it.substringAfter("t=").substringBefore(" ").toLong() })
+        assertEquals(listOf(0L, 1L, 2L), ticks.map { it.substringAfter("pulse=").substringBefore(" ").toLong() })
+        assertEquals(listOf(0, 1, 2), ticks.map { it.substringAfter("beat=").substringBefore(" ").toInt() })
+        assertTrue(ticks.all { it.endsWith("periodMs=1000") })
+        engine.stop()
+    }
+
     @Test fun `stalls skip missed pulses and bpm changes restart on downbeat`() = runTest {
         var offset = 0L
         val beats = mutableListOf<Int>()
