@@ -13,8 +13,16 @@ import java.util.Locale
  * Implements grounded lexicon/navigation tools and explicit creative preference learning.
  *
  * Tool results are plain compact strings the small on-device model can quote
- * verbatim. lookup_word and trace_etymology both carry the etymology summary
- * (truncated to [etymologyBudgetChars]: 260 chars on LITE, 500 on
+ * verbatim, wrapped in the uniform [ToolResult] envelope (MC-2): every
+ * [execute] result is `"ok: <payload>"`, `"ok: empty — <sentence>"` when the
+ * lexicon has nothing, or `"error: <tool>:<code> — <sentence>. Fix: <hint>."`
+ * when the call cannot be honoured. There is no silent `""` anywhere: an
+ * empty list, an unknown word, a missing argument and an unknown enum value
+ * all come back as explicit, self-healing text the model can act on. A
+ * capped payload carries a `" | truncated: …"` suffix (MC-m3) so a shortened
+ * result is never mistaken for a complete one; [ToolResult.listItems]
+ * strips it. `lookup_word` and `trace_etymology` both carry the etymology
+ * summary (truncated to [etymologyBudgetChars]: 260 chars on LITE, 500 on
  * BALANCED/PRO) so the model can answer "where does X come from" from the
  * tool result instead of inventing a lineage. The QLoRA dataset generator
  * (etl/generate_lora_dataset.py) mirrors these exact shapes.
@@ -53,125 +61,274 @@ class LexiconToolRegistry(
             """{"type":"object","properties":{"fact":{"type":"string","minLength":1,"description":"One creative style preference the user stated outright, e.g. I favor dark Greek roots. Save only what was explicitly stated; never personal facts, secrets, or anything inferred."}},"required":["fact"]}"""),
     )
 
+    /**
+     * Runs one tool call and returns a [ToolResult] envelope string — never
+     * `""`, never a bare sentinel. Missing arguments, unknown enum values
+     * and unknown words are explicit `error:` results with a fix hint, so
+     * the model can retry instead of acting on a wrong default; empty
+     * result sets are `ok: empty — …` answers. Callers that parse payloads
+     * must use [ToolResult.payloadOf] / [ToolResult.listItems].
+     */
     suspend fun execute(call: ToolCall, activeMapId: Long = 1L): String {
         return when (call.name) {
         "remember_preference" -> {
             val fact = call.args["fact"].orEmpty()
-            if (fact.isBlank()) return "memory_error:empty_fact"
-            val store = personaStore ?: return "memory_error:unavailable"
-            if (store.appendMemory(fact)) "memory_saved" else "memory_already_saved"
+            if (fact.isBlank()) return ToolResult.error(
+                "remember_preference", "empty_fact",
+                "no preference was given to save",
+                "state the preference outright, e.g. 'remember that I favor dark Greek roots'",
+            )
+            val store = personaStore ?: return ToolResult.error(
+                "remember_preference", "unavailable",
+                "creative memory is unavailable on this device",
+                "save the preference in Mind & Soul settings instead",
+            )
+            if (store.appendMemory(fact)) ToolResult.ok("memory_saved")
+            else ToolResult.ok("memory_already_saved")
         }
         "lookup_word" -> {
             val w = call.args["lemma"].orEmpty()
-            val dossier = lexicon.lookupDossier(w) ?: return "not_found"
-            lookupWordResult(dossier)
+            if (w.isBlank()) return missingArg("lookup_word", "lemma", "melancholy")
+            val dossier = lexicon.lookupDossier(w) ?: return notFound("lookup_word", w)
+            ToolResult.ok(lookupWordResult(dossier))
         }
         "find_rhymes" -> {
             val w = call.args["word"].orEmpty()
-            val syl = call.args["syllables"]?.toIntOrNull()
-            lexicon.findRhymes(w, syllables = syl, limit = 20).joinToString(",") { it.lemma }
+            if (w.isBlank()) return missingArg("find_rhymes", "word", "melancholy")
+            val rawSyl = call.args["syllables"]
+            val syl = rawSyl?.toIntOrNull()
+            if (rawSyl != null && (syl == null || syl < 1)) return ToolResult.error(
+                "find_rhymes", "invalid_arg",
+                "syllables must be a whole number of 1 or more, got '$rawSyl'",
+                "omit syllables to accept any count, or pass e.g. {\"syllables\": 2}",
+            )
+            // Probe one past the cap so a truncated result can say so (MC-m3).
+            val matches = lexicon.findRhymes(w, syllables = syl, limit = RHYME_LIMIT + 1)
+            if (matches.isEmpty()) return ToolResult.okEmpty("no rhymes found for '$w' in the lexicon")
+            val shown = matches.take(RHYME_LIMIT)
+            ToolResult.ok(
+                shown.joinToString(",") { it.lemma } +
+                    overCapNote(matches.size, RHYME_LIMIT, "rhymes"),
+            )
         }
         "get_ontology" -> {
             val w = call.args["word"].orEmpty()
+            if (w.isBlank()) return missingArg("get_ontology", "word", "melancholy")
             // MC-M3: the relation is required and validated here. It used to
             // silently default to SYN when absent, so a model asking for
             // DERIVED (or a typo) got SYN neighbours with no warning. An
             // absent or unknown relation is now an explicit error the model
             // can see and retry, and the lexicon is never queried for it.
             val rawRelation = call.args["relation"]
-                ?: return "ontology_error:missing_relation (valid: SYN, ANT, HYPER, HYPO, DERIVED, MERO)"
+                ?: return ToolResult.error(
+                    "get_ontology", "missing_relation",
+                    "no relation was given",
+                    "call get_ontology with a 'relation' — one of SYN, ANT, HYPER, HYPO, DERIVED, MERO",
+                )
             val rel = rawRelation.uppercase(Locale.ROOT)
             if (rel !in ONTOLOGY_RELATIONS) {
-                return "ontology_error:unknown_relation:$rawRelation (valid: SYN, ANT, HYPER, HYPO, DERIVED, MERO)"
+                return ToolResult.error(
+                    "get_ontology", "unknown_relation",
+                    "'$rawRelation' is not a known relation",
+                    "use one of SYN, ANT, HYPER, HYPO, DERIVED, MERO",
+                )
             }
-            val dossier = lexicon.lookupDossier(w) ?: return "not_found"
-            lexicon.getOntology(dossier.id, rel).joinToString(",") { it.lemma }
+            val dossier = lexicon.lookupDossier(w) ?: return notFound("get_ontology", w)
+            val neighbors = lexicon.getOntology(dossier.id, rel)
+            if (neighbors.isEmpty()) return ToolResult.okEmpty("no $rel neighbours found for '$w' in the lexicon")
+            val shown = neighbors.take(ONTOLOGY_LIMIT)
+            val note = if (neighbors.size > ONTOLOGY_LIMIT) {
+                "${ToolResult.TRUNCATED_MARKER}showing $ONTOLOGY_LIMIT of ${neighbors.size} $rel neighbours"
+            } else ""
+            ToolResult.ok(shown.joinToString(",") { it.lemma } + note)
         }
         "trace_etymology" -> {
             val w = call.args["word"].orEmpty()
-            val dossier = lexicon.lookupDossier(w) ?: return "not_found"
-            traceEtymologyResult(dossier)
+            if (w.isBlank()) return missingArg("trace_etymology", "word", "melancholy")
+            val dossier = lexicon.lookupDossier(w) ?: return notFound("trace_etymology", w)
+            traceEtymologyResult(dossier)?.let { ToolResult.ok(it) }
+                ?: ToolResult.okEmpty("no etymology found for '$w' in the lexicon")
         }
         "get_etymology" -> {
             val w = call.args["word"].orEmpty()
-            val dossier = lexicon.lookupDossier(w) ?: return "not_found"
-            getEtymologyResult(dossier)
+            if (w.isBlank()) return missingArg("get_etymology", "word", "melancholy")
+            val dossier = lexicon.lookupDossier(w) ?: return notFound("get_etymology", w)
+            getEtymologyResult(dossier)?.let { ToolResult.ok(it) }
+                ?: ToolResult.okEmpty("no etymology found for '$w' in the lexicon")
         }
         "find_root_cousins" -> {
             val w = call.args["word"].orEmpty()
-            val dossier = lexicon.lookupDossier(w) ?: return "not_found"
+            if (w.isBlank()) return missingArg("find_root_cousins", "word", "melancholy")
+            val dossier = lexicon.lookupDossier(w) ?: return notFound("find_root_cousins", w)
             val chain = lexicon.traceEtymology(dossier.id)
-            val deepest = chain.maxByOrNull { it.depth } ?: return "no_etymology"
-            lexicon.findRootCousins(deepest.id).map { it.lemma }
+            val deepest = chain.maxByOrNull { it.depth }
+                ?: return ToolResult.okEmpty("no etymology found for '$w' in the lexicon")
+            val cousins = lexicon.findRootCousins(deepest.id).map { it.lemma }
                 .filter { !it.equals(dossier.lemma, ignoreCase = true) }
                 .distinctBy { it.lowercase(Locale.ROOT) }
-                .take(10)
-                .joinToString(",")
+            if (cousins.isEmpty()) return ToolResult.okEmpty("no words share the root of '$w' in the lexicon")
+            val shown = cousins.take(COUSIN_LIMIT)
+            val note = if (cousins.size > COUSIN_LIMIT) {
+                "${ToolResult.TRUNCATED_MARKER}showing $COUSIN_LIMIT of ${cousins.size} root cousins"
+            } else ""
+            ToolResult.ok(shown.joinToString(",") + note)
         }
         "reverse_search" -> {
             val kw = call.args["keywords"].orEmpty()
-            lexicon.reverseSearch(kw).joinToString(",") { it.second }
+            if (kw.isBlank()) return ToolResult.error(
+                "reverse_search", "missing_arg",
+                "no description was given to search for",
+                "call reverse_search with 'keywords' describing the meaning, e.g. {\"keywords\": \"smell of rain\"}",
+            )
+            // Probe one past the cap so a truncated result can say so (MC-m3).
+            val hits = lexicon.reverseSearch(kw, limit = REVERSE_LIMIT + 1)
+            if (hits.isEmpty()) return ToolResult.okEmpty("no words found for \"$kw\" in the lexicon")
+            val shown = hits.take(REVERSE_LIMIT)
+            ToolResult.ok(
+                shown.joinToString(",") { it.second } +
+                    overCapNote(hits.size, REVERSE_LIMIT, "matches"),
+            )
         }
         "pin_to_mindmap" -> {
             val w = call.args["word"].orEmpty()
+            if (w.isBlank()) return missingArg("pin_to_mindmap", "word", "melancholy")
+            // MC-m2: a branch_type outside the advertised enum used to be
+            // stored verbatim as the node type. It is now a loud error.
             val branch = call.args["branch_type"] ?: "rhyme"
+            if (branch !in VALID_BRANCH_TYPES) return ToolResult.error(
+                "pin_to_mindmap", "invalid_arg",
+                "'$branch' is not a known branch type",
+                "use one of rhyme, rhymes, synonyms, root cousins, or omit branch_type",
+            )
             studioDao.pinWord(activeMapId, w, branch)
-            "pinned:$w"
+            ToolResult.ok("pinned:$w")
         }
         "speak_word" -> {
             val w = call.args["word"].orEmpty()
-            if (call.args["mode"] == "sound_it_out") {
+            if (w.isBlank()) return missingArg("speak_word", "word", "melancholy")
+            // MC-m1: a mode outside the advertised enum used to fall through
+            // to normal speech silently. It is now a loud error.
+            val mode = call.args["mode"] ?: "normal"
+            if (mode !in VALID_SPEAK_MODES) return ToolResult.error(
+                "speak_word", "invalid_arg",
+                "'$mode' is not a known speak mode",
+                "use normal or sound_it_out, or omit mode",
+            )
+            if (mode == "sound_it_out") {
                 val syls = lexicon.lookupDossier(w)?.syllableText
                     ?.split("·")?.filter { it.isNotBlank() }?.ifEmpty { listOf(w) } ?: listOf(w)
                 voiceOutput.soundItOut(syls)
             } else {
                 voiceOutput.speakNormal(w)
             }
-            "spoken:$w"
+            ToolResult.ok("spoken:$w")
         }
         "open_word" -> {
             val w = call.args["word"].orEmpty()
+            if (w.isBlank()) return missingArg("open_word", "word", "melancholy")
+            // An unknown target used to fall through to the dossier
+            // silently; it is now a loud error like every other enum.
             val target = when (call.args["target"]?.lowercase(Locale.ROOT)) {
+                null, "dossier" -> NavigationTarget.DOSSIER
                 "root_map", "root", "roots", "etymology" -> NavigationTarget.ROOT_MAP
-                else -> NavigationTarget.DOSSIER
+                else -> return ToolResult.error(
+                    "open_word", "invalid_arg",
+                    "'${call.args["target"]}' is not a known navigation target",
+                    "use dossier or root_map, or omit target",
+                )
             }
             onOpenWord(w, target)
-            "opened:$w -> $target"
+            ToolResult.ok("opened:$w -> $target")
         }
-        else -> "unknown_tool:${call.name}"
+        else -> ToolResult.error(
+            call.name, "unknown_tool",
+            "'${call.name}' is not one of the 11 tools",
+            "call one of: lookup_word, find_rhymes, get_ontology, trace_etymology, get_etymology, " +
+                "find_root_cousins, reverse_search, pin_to_mindmap, speak_word, open_word, remember_preference",
+        )
         }
     }
 
+    /** MC-m5: a missing required word argument is a loud error, never an `""` lookup. */
+    private fun missingArg(tool: String, arg: String, example: String): String =
+        ToolResult.error(
+            tool, "missing_arg",
+            "no word was given to look up",
+            "call $tool with a '$arg', e.g. {\"$arg\": \"$example\"}",
+        )
+
+    private fun notFound(tool: String, word: String): String =
+        ToolResult.error(
+            tool, "not_found",
+            "'$word' is not in the local lexicon",
+            "check the spelling or try a different word",
+        )
+
+    /**
+     * MC-m3: the caller probed one past [cap]; a probe that came back full
+     * means more rows exist than are shown, and the payload says so.
+     */
+    private fun overCapNote(probedSize: Int, cap: Int, noun: String): String =
+        if (probedSize > cap) {
+            "${ToolResult.TRUNCATED_MARKER}more than $cap $noun exist; showing the first $cap"
+        } else ""
+
     private fun lookupWordResult(dossier: WordDossier): String {
-        val definition = dossier.senses.firstOrNull()?.definition?.take(DEFINITION_BUDGET_CHARS).orEmpty()
+        val notes = mutableListOf<String>()
+        val firstDef = dossier.senses.firstOrNull()?.definition.orEmpty()
+        val definition = firstDef.take(DEFINITION_BUDGET_CHARS)
+        if (firstDef.length > DEFINITION_BUDGET_CHARS) notes += "definition shortened"
         val syllables = dossier.syllableCount?.let { "$it syl" } ?: "syllables unknown"
         val parts = mutableListOf("${dossier.lemma} (${dossier.pos}, $syllables): $definition")
-        dossier.etymologySummary?.take(etymologyBudgetChars)?.trim()
-            ?.takeIf { it.isNotBlank() }?.let { parts += "etym: $it" }
+        val rawSummary = dossier.etymologySummary?.trim().orEmpty()
+        val summary = rawSummary.take(etymologyBudgetChars)
+        if (rawSummary.length > etymologyBudgetChars) notes += "etymology shortened"
+        summary.takeIf { it.isNotBlank() }?.let { parts += "etym: $it" }
         morphemesText(dossier)?.let { parts += "morph: $it" }
         doubletsText(dossier)?.let { parts += "doublets: $it" }
+        if (dossier.morphemes.size > MORPHEME_LIMIT) {
+            notes += "showing $MORPHEME_LIMIT of ${dossier.morphemes.size} morphemes"
+        }
+        if (dossier.doublets.size > DOUBLET_LIMIT) {
+            notes += "showing $DOUBLET_LIMIT of ${dossier.doublets.size} doublets"
+        }
+        if (notes.isNotEmpty()) parts += "truncated: ${notes.joinToString("; ")}"
         return parts.joinToString(" | ")
     }
 
-    private fun traceEtymologyResult(dossier: WordDossier): String {
+    /** Null when the dossier carries no chain and no summary at all. */
+    private fun traceEtymologyResult(dossier: WordDossier): String? {
         val chain = etymologyChainText(dossier)
-        val summary = dossier.etymologySummary?.take(etymologyBudgetChars)?.trim()
+        val rawSummary = dossier.etymologySummary?.trim().orEmpty()
+        val summary = rawSummary.take(etymologyBudgetChars)
+        val note = if (rawSummary.length > etymologyBudgetChars) " | truncated: etymology shortened" else ""
         return when {
-            chain.isNotBlank() && !summary.isNullOrBlank() -> "$chain | summary: $summary"
+            chain.isNotBlank() && summary.isNotBlank() -> "$chain | summary: $summary$note"
             chain.isNotBlank() -> chain
-            !summary.isNullOrBlank() -> "summary: $summary"
-            else -> "no_etymology"
+            summary.isNotBlank() -> "summary: $summary$note"
+            else -> null
         }
     }
 
-    private fun getEtymologyResult(dossier: WordDossier): String {
+    /** Null when the dossier carries no etymology content at all. */
+    private fun getEtymologyResult(dossier: WordDossier): String? {
+        val notes = mutableListOf<String>()
         val parts = mutableListOf<String>()
-        dossier.etymologySummary?.take(etymologyBudgetChars)?.trim()
-            ?.takeIf { it.isNotBlank() }?.let { parts += "etymology of ${dossier.lemma}: $it" }
+        val rawSummary = dossier.etymologySummary?.trim().orEmpty()
+        val summary = rawSummary.take(etymologyBudgetChars)
+        if (rawSummary.length > etymologyBudgetChars) notes += "etymology shortened"
+        summary.takeIf { it.isNotBlank() }?.let { parts += "etymology of ${dossier.lemma}: $it" }
         etymologyChainText(dossier).takeIf { it.isNotBlank() }?.let { parts += "chain: $it" }
         morphemesText(dossier)?.let { parts += "morph: $it" }
         doubletsText(dossier)?.let { parts += "doublets: $it" }
-        return parts.joinToString(" | ").ifBlank { "no_etymology" }
+        if (dossier.morphemes.size > MORPHEME_LIMIT) {
+            notes += "showing $MORPHEME_LIMIT of ${dossier.morphemes.size} morphemes"
+        }
+        if (dossier.doublets.size > DOUBLET_LIMIT) {
+            notes += "showing $DOUBLET_LIMIT of ${dossier.doublets.size} doublets"
+        }
+        if (notes.isNotEmpty()) parts += "truncated: ${notes.joinToString("; ")}"
+        return parts.joinToString(" | ").ifBlank { null }
     }
 
     private fun etymologyChainText(dossier: WordDossier): String =
@@ -197,6 +354,13 @@ class LexiconToolRegistry(
         val ONTOLOGY_RELATIONS: Set<String> =
             setOf("SYN", "ANT", "HYPER", "HYPO", "DERIVED", "MERO")
 
+        /** Branch types `pin_to_mindmap` accepts; anything else is an error (MC-m2). */
+        val VALID_BRANCH_TYPES: Set<String> =
+            setOf("rhyme", "rhymes", "synonyms", "root cousins")
+
+        /** Speak modes `speak_word` accepts; anything else is an error (MC-m1). */
+        val VALID_SPEAK_MODES: Set<String> = setOf("normal", "sound_it_out")
+
         /** Etymology summary budget on LITE (nCtx <= 1024); see ToolContextBudget. */
         const val LITE_ETYMOLOGY_BUDGET_CHARS = 260
 
@@ -206,5 +370,17 @@ class LexiconToolRegistry(
         const val DEFINITION_BUDGET_CHARS = 160
         const val MORPHEME_LIMIT = 6
         const val DOUBLET_LIMIT = 4
+
+        /** Max rhymes shown by `find_rhymes` (ToolSpec promises 20). */
+        const val RHYME_LIMIT = 20
+
+        /** Max hits shown by `reverse_search` (ToolSpec promises 15). */
+        const val REVERSE_LIMIT = 15
+
+        /** Max cousins shown by `find_root_cousins`. */
+        const val COUSIN_LIMIT = 10
+
+        /** Max neighbours shown by `get_ontology` in one result. */
+        const val ONTOLOGY_LIMIT = 40
     }
 }

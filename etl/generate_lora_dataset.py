@@ -8,11 +8,15 @@ Generates ChatML JSONL training pairs from lexicon.db to QLoRA fine-tune a
 2-sentence spoken etymology storytelling + rhyme selection).
 
 Tool contents mirror the exact runtime strings returned by
-LexiconToolRegistry.kt (plain compact strings, not JSON): trace_etymology
-returns "<chain> | summary: <summary>", find_rhymes returns a comma-joined
-list, pin_to_mindmap returns "pinned:<word>". The earlier dataset taught
-trace_etymology returning {"word","summary"} JSON, which the runtime never
-returns -- the model could not ground its reply in the tool result.
+LexiconToolRegistry.kt, inside the uniform ToolResult envelope (MC-2):
+every tool content is "ok: <payload>", "ok: empty — <sentence>" when the
+lexicon has nothing, or "error: <tool>:<code> — <sentence>. Fix: <hint>."
+-- plain compact strings, not JSON. trace_etymology returns
+"ok: <chain> | summary: <summary>", find_rhymes returns
+"ok: <comma-joined lemmas>", pin_to_mindmap returns "ok: pinned:<word>".
+A capped payload carries a " | truncated: …" suffix. The earlier dataset
+taught trace_etymology returning {"word","summary"} JSON, which the runtime
+never returns -- the model could not ground its reply in the tool result.
 """
 import argparse
 import json
@@ -110,16 +114,18 @@ def trace_chain(cur, word_id):
 
 
 def trace_etymology_result(cur, word_id, etym_summary):
-    """Exact runtime trace_etymology string (chain + summary)."""
+    """Exact runtime trace_etymology string (chain + summary), enveloped."""
     chain = trace_chain(cur, word_id)
     summary = (etym_summary or "")[:ETYMOLOGY_BUDGET_CHARS].strip()
+    truncated = len((etym_summary or "").strip()) > ETYMOLOGY_BUDGET_CHARS
+    note = " | truncated: etymology shortened" if truncated else ""
     if chain and summary:
-        return f"{chain} | summary: {summary}"
+        return f"ok: {chain} | summary: {summary}{note}"
     if chain:
-        return chain
+        return f"ok: {chain}"
     if summary:
-        return f"summary: {summary}"
-    return "no_etymology"
+        return f"ok: summary: {summary}{note}"
+    return "ok: empty — no etymology found in the lexicon"
 
 
 def root_cousins(cur, word_id, limit=10):
@@ -175,11 +181,23 @@ def rhymes_for(cur, lemma, r_tail):
 
 
 def lookup_word_result(cur, wid, lemma, pos, syl, first_def, etym_summary):
-    """Exact runtime lookup_word string (definition + etym + morph + doublets)."""
-    syl_text = "null" if syl is None else str(syl)
-    definition = (first_def or "")[:DEFINITION_BUDGET_CHARS]
-    parts = [f"{lemma} ({pos}, {syl_text} syl): {definition}"]
-    summary = (etym_summary or "")[:ETYMOLOGY_BUDGET_CHARS].strip()
+    """Exact runtime lookup_word string (definition + etym + morph + doublets), enveloped.
+
+    The runtime prints "syllables unknown" when the word has no CMU row;
+    the mirror used to print "null" here -- fixed to match (MC-2 drive-by
+    in the function already being rewritten; MC-6 pins the mirror).
+    """
+    notes = []
+    first_def = first_def or ""
+    definition = first_def[:DEFINITION_BUDGET_CHARS]
+    if len(first_def) > DEFINITION_BUDGET_CHARS:
+        notes.append("definition shortened")
+    syl_text = "syllables unknown" if syl is None else f"{syl} syl"
+    parts = [f"{lemma} ({pos}, {syl_text}): {definition}"]
+    raw_summary = (etym_summary or "").strip()
+    summary = raw_summary[:ETYMOLOGY_BUDGET_CHARS]
+    if len(raw_summary) > ETYMOLOGY_BUDGET_CHARS:
+        notes.append("etymology shortened")
     if summary:
         parts.append(f"etym: {summary}")
     morphs = cur.execute(
@@ -198,7 +216,16 @@ def lookup_word_result(cur, wid, lemma, pos, syl, first_def, etym_summary):
     ).fetchall()
     if doublets:
         parts.append("doublets: " + ", ".join(d[0] for d in doublets[:4]))
-    return " | ".join(parts)
+    morph_total = cur.execute(
+        "SELECT COUNT(*) FROM word_morphemes WHERE word_id = ?", (wid,)
+    ).fetchone()[0]
+    if morph_total > 6:
+        notes.append(f"showing 6 of {morph_total} morphemes")
+    if len(doublets) > 4:
+        notes.append(f"showing 4 of {len(doublets)} doublets")
+    if notes:
+        parts.append("truncated: " + "; ".join(notes))
+    return "ok: " + " | ".join(parts)
 
 
 def main():
@@ -310,7 +337,7 @@ def main():
                             "role": "tool",
                             "tool_call_id": cousins_call_id,
                             "name": "find_root_cousins",
-                            "content": ",".join(cousins),
+                            "content": "ok: " + ",".join(cousins),
                         },
                         {
                             "role": "assistant",
@@ -383,13 +410,13 @@ def main():
                             "role": "tool",
                             "tool_call_id": rhyme_call_id,
                             "name": "find_rhymes",
-                            "content": ",".join(rhymes),
+                            "content": "ok: " + ",".join(rhymes),
                         },
                         {
                             "role": "tool",
                             "tool_call_id": pin_call_id,
                             "name": "pin_to_mindmap",
-                            "content": f"pinned:{rhymes[0]}",
+                            "content": f"ok: pinned:{rhymes[0]}",
                         },
                         {
                             "role": "assistant",
@@ -426,7 +453,9 @@ def main():
                             "role": "tool",
                             "tool_call_id": rhyme_call_id,
                             "name": "find_rhymes",
-                            "content": ",".join(rhymes),
+                            "content": "ok: " + ",".join(rhymes)
+                            if rhymes
+                            else f"ok: empty — no rhymes found for '{lemma}' in the lexicon",
                         },
                         {"role": "assistant", "content": reply},
                     ]

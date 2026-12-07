@@ -38,7 +38,7 @@ class AiOrchestratorTest {
         coEvery { tools.execute(call) } answers {
             store.appendMemory(call.args.getValue("fact"))
             telemetry = PersonaTelemetry(123, "3-3-3-3")
-            "memory_saved"
+            "ok: memory_saved"
         }
         aware.handleUserUtterance("Compose a hook", "night")
         val first = JSONObject(captured[0]).getString("creative_context")
@@ -102,7 +102,7 @@ class AiOrchestratorTest {
             LlmResponse(toolCalls = listOf(call)),
             LlmResponse(content = "'heart' comes from Old English."),
         )
-        coEvery { tools.execute(call) } returns "heart (noun, 1 syl): organ"
+        coEvery { tools.execute(call) } returns "ok: heart (noun, 1 syl): organ"
 
         val result = orchestrator.handleUserUtterance("where does heart come from")
         assertEquals("'heart' comes from Old English.", result.spokenReply)
@@ -116,7 +116,7 @@ class AiOrchestratorTest {
         coEvery { router.tryHandle(any()) } returns null
         val call = ToolCall("find_rhymes", mapOf("word" to "night"))
         coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(toolCalls = listOf(call))
-        coEvery { tools.execute(any()) } returns "light"
+        coEvery { tools.execute(any()) } returns "ok: light"
 
         val result = orchestrator.handleUserUtterance("give me rhymes")
         assertEquals("", result.spokenReply)
@@ -129,7 +129,7 @@ class AiOrchestratorTest {
         coEvery { router.tryHandle(any()) } returns null
         val call = ToolCall("find_rhymes", mapOf("word" to "melancholy"))
         every { router.detectPrefetch(any(), any()) } returns call
-        coEvery { tools.execute(call) } returns "holly,molly,jolly"
+        coEvery { tools.execute(call) } returns "ok: holly,molly,jolly"
         coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(
             content = "I'm sorry, but I don't have the ability to look up rhymes.",
         )
@@ -142,11 +142,28 @@ class AiOrchestratorTest {
     }
 
     @Test
+    fun `guard answers not-found honestly when the prefetched tool returns an error envelope`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        val call = ToolCall("lookup_word", mapOf("lemma" to "zebra"))
+        every { router.detectPrefetch(any(), any()) } returns call
+        coEvery { tools.execute(call) } returns
+            "error: lookup_word:not_found — 'zebra' is not in the local lexicon. " +
+            "Fix: check the spelling or try a different word."
+        coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(
+            content = "I'm sorry, but I don't have the ability to look up words.",
+        )
+
+        val result = orchestrator.handleUserUtterance("What does zebra mean?")
+        assertEquals("I couldn't find zebra in your local lexicon.", result.spokenReply)
+        assertEquals(listOf("zebra"), result.suggestedWords)
+    }
+
+    @Test
     fun `rag-lite prefetch grounds hop zero and the guard speaks the grounded answer`() = runTest {
         coEvery { router.tryHandle(any()) } returns null
         val call = ToolCall("lookup_word", mapOf("lemma" to "heart"))
         every { router.detectPrefetch(any(), any()) } returns call
-        coEvery { tools.execute(call) } returns "heart (noun, 1 syl): organ"
+        coEvery { tools.execute(call) } returns "ok: heart (noun, 1 syl): organ"
         val capturedContext = mutableListOf<String>()
         coEvery { llm.complete(any(), capture(capturedContext), any()) } returns
             LlmResponse(content = "'heart' is an organ.")
@@ -164,7 +181,7 @@ class AiOrchestratorTest {
         coEvery { router.tryHandle(any()) } returns null
         val call = ToolCall("find_rhymes", mapOf("word" to "melancholy"))
         every { router.detectPrefetch(any(), any()) } returns call
-        coEvery { tools.execute(call) } returns "holly,molly,jolly"
+        coEvery { tools.execute(call) } returns "ok: holly,molly,jolly"
         // Non-refusal prose that ignores the prefetched tool result.
         coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(
             content = "Melancholy rhymes with 'zebra' and 'quantum'.",
@@ -184,7 +201,7 @@ class AiOrchestratorTest {
         coEvery { router.tryHandle(any()) } returns null
         val speakCall = ToolCall("speak_word", mapOf("word" to "melancholy", "mode" to "sound_it_out"))
         every { router.detectPrefetch(any(), any()) } returns speakCall
-        coEvery { tools.execute(speakCall) } returns "spoken:melancholy"
+        coEvery { tools.execute(speakCall) } returns "ok: spoken:melancholy"
         coEvery { llm.complete(any(), any(), any()) } returnsMany listOf(
             LlmResponse(toolCalls = listOf(speakCall)),
             LlmResponse(content = "Done."),
@@ -203,9 +220,9 @@ class AiOrchestratorTest {
         coEvery { router.tryHandle(any()) } returns null
         val prefetchCall = ToolCall("lookup_word", mapOf("lemma" to "melancholy"))
         every { router.detectPrefetch(any(), any()) } returns prefetchCall
-        coEvery { tools.execute(prefetchCall) } returns "melancholy (noun, 4 syl): a gloomy mood"
+        coEvery { tools.execute(prefetchCall) } returns "ok: melancholy (noun, 4 syl): a gloomy mood"
         val speakCall = ToolCall("speak_word", mapOf("word" to "melancholy", "mode" to "sound_it_out"))
-        coEvery { tools.execute(speakCall) } returns "spoken:melancholy"
+        coEvery { tools.execute(speakCall) } returns "ok: spoken:melancholy"
         coEvery { llm.complete(any(), any(), any()) } returnsMany listOf(
             LlmResponse(toolCalls = listOf(speakCall)),
             LlmResponse(content = "Melancholy is a sad word."),
@@ -223,8 +240,8 @@ class AiOrchestratorTest {
         coEvery { router.tryHandle(any()) } returns null
         val speakCall = ToolCall("speak_word", mapOf("word" to "heart", "mode" to "sound_it_out"))
         val lookupCall = ToolCall("lookup_word", mapOf("lemma" to "heart"))
-        coEvery { tools.execute(speakCall) } returns "spoken:heart"
-        coEvery { tools.execute(lookupCall) } returns "heart (noun, 1 syl): organ"
+        coEvery { tools.execute(speakCall) } returns "ok: spoken:heart"
+        coEvery { tools.execute(lookupCall) } returns "ok: heart (noun, 1 syl): organ"
         coEvery { llm.complete(any(), any(), any()) } returnsMany listOf(
             LlmResponse(toolCalls = listOf(speakCall)),
             LlmResponse(content = "'heart' is an organ."),
@@ -239,9 +256,11 @@ class AiOrchestratorTest {
     @Test
     fun `quoted chips are validated against the lexicon`() = runTest {
         coEvery { router.tryHandle(any()) } returns null
-        coEvery { tools.execute(ToolCall("lookup_word", mapOf("lemma" to "zebra"))) } returns "not_found"
+        coEvery { tools.execute(ToolCall("lookup_word", mapOf("lemma" to "zebra"))) } returns
+            "error: lookup_word:not_found — 'zebra' is not in the local lexicon. " +
+            "Fix: check the spelling or try a different word."
         coEvery { tools.execute(ToolCall("lookup_word", mapOf("lemma" to "heart"))) } returns
-            "heart (noun, 1 syl): organ"
+            "ok: heart (noun, 1 syl): organ"
         coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(
             content = "Try 'zebra' or 'heart' for this.",
         )
@@ -257,7 +276,7 @@ class AiOrchestratorTest {
         coEvery { router.tryHandle(any()) } returns null
         val call = ToolCall("find_rhymes", mapOf("word" to "melancholy"))
         every { router.detectPrefetch(any(), any()) } returns call
-        coEvery { tools.execute(call) } returns "holly,molly,jolly"
+        coEvery { tools.execute(call) } returns "ok: holly,molly,jolly"
         coEvery { llm.complete(any(), any(), any()) } returnsMany listOf(
             LlmResponse(content = "I can't help with that."),
             LlmResponse(content = "I don't know."),
@@ -312,7 +331,7 @@ class AiOrchestratorTest {
             LlmResponse(toolCalls = listOf(call)),
             LlmResponse(content = "done"),
         )
-        coEvery { tools.execute(any()) } returns "x".repeat(3000)
+        coEvery { tools.execute(any()) } returns "ok: " + "x".repeat(3000)
 
         val result = lite.handleUserUtterance("where does heart come from")
         assertEquals("done", result.spokenReply)

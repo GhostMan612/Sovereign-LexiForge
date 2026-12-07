@@ -81,12 +81,21 @@ class AiOrchestrator(
                     onDebugLog?.invoke("skipping duplicate speak_word ${call.args} already in history")
                     return@forEach
                 }
+                // MC-2: a thrown tool failure is an envelope error, not a
+                // bare "tool_error: …" string, and it never leaks the
+                // exception message into the model context.
+                // Cancellation is rethrown (main's structured-concurrency
+                // hygiene), never converted into an envelope error.
                 val result = try {
                     toolRegistry.execute(call)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
-                    "tool_error: ${error.message ?: "unknown error"}"
+                    ToolResult.error(
+                        call.name, "exception",
+                        "the ${call.name} tool failed unexpectedly (${error::class.simpleName ?: "error"})",
+                        "retry the request once; if it repeats, the lexicon may need attention",
+                    )
                 }
                 history += ToolExchange(call, result)
             }
@@ -185,6 +194,10 @@ class AiOrchestrator(
     /** Spoken answer built from a tool result; never invents, never refuses. */
     private fun deterministicTurn(call: ToolCall, result: String): AssistantTurn? {
         val word = call.args["word"] ?: call.args["lemma"] ?: return null
+        // MC-2: parse through the envelope. An error or empty-ok result has
+        // no payload to speak from; the list branches below already answer
+        // honestly on an empty list, and DEFINE answers not-found here.
+        val payload = ToolResult.payloadOf(result)
         val domain = when (call.name) {
             "find_rhymes" -> LexiconDomain.RHYME
             "get_etymology" -> LexiconDomain.ETYMOLOGY
@@ -195,9 +208,7 @@ class AiOrchestrator(
         }
         return when (domain) {
             LexiconDomain.RHYME -> {
-                val rhymes = result.split(",")
-                    .map { it.trim() }
-                    .filter { it.isNotBlank() }
+                val rhymes = ToolResult.listItems(result)
                     .distinctBy { it.lowercase(Locale.ROOT) }
                 if (rhymes.isEmpty()) {
                     AssistantTurn("No rhymes found for $word in lexicon.", suggestedWords = listOf(word))
@@ -209,11 +220,12 @@ class AiOrchestrator(
                 }
             }
             LexiconDomain.ETYMOLOGY -> {
-                val summary = result.substringAfter("etymology of $word: ", "").substringBefore(" | chain:").trim()
+                val text = payload.orEmpty()
+                val summary = text.substringAfter("etymology of $word: ", "").substringBefore(" | chain:").trim()
                 val spoken = when {
                     summary.isNotBlank() -> "$word: ${summary.take(400)}"
-                    result.contains("chain: ") -> {
-                        val chain = result.substringAfter("chain: ")
+                    text.contains("chain: ") -> {
+                        val chain = text.substringAfter("chain: ")
                             .substringBefore(" | morph:").substringBefore(" | doublets:").trim()
                         val spokenChain = chainStringToSpoken(chain)
                         if (spokenChain.isNotBlank()) "$word comes $spokenChain." else null
@@ -223,17 +235,17 @@ class AiOrchestrator(
                 AssistantTurn(spoken, suggestedWords = listOf(word))
             }
             LexiconDomain.DEFINE -> {
-                if (result == "not_found") {
+                if (payload == null) {
                     AssistantTurn("I couldn't find $word in your local lexicon.", suggestedWords = listOf(word))
                 } else {
-                    AssistantTurn(result.substringBefore(" | etym:").trim().take(400), suggestedWords = listOf(word))
+                    val spoken = payload.substringBefore(" | etym:")
+                        .substringBefore(ToolResult.TRUNCATED_MARKER).trim().take(400)
+                    AssistantTurn(spoken, suggestedWords = listOf(word))
                 }
             }
             LexiconDomain.SYNONYM, LexiconDomain.ANTONYM -> {
                 val label = if (domain == LexiconDomain.SYNONYM) "Synonyms" else "Antonyms"
-                val lemmas = result.split(",")
-                    .map { it.trim() }
-                    .filter { it.isNotBlank() }
+                val lemmas = ToolResult.listItems(result)
                     .distinctBy { it.lowercase(Locale.ROOT) }
                 if (lemmas.isEmpty()) {
                     AssistantTurn("No ${label.lowercase(Locale.ROOT)} found for $word in lexicon.", suggestedWords = listOf(word))
@@ -311,8 +323,11 @@ class AiOrchestrator(
             .distinctBy { it.lowercase(Locale.ROOT) }.take(8).toList()
         if (quoted.isEmpty()) return emptyList()
         return quoted.filter { word ->
+            // MC-2: an error envelope is not a lexicon hit. Cancellation is
+            // rethrown (main's structured-concurrency hygiene), never
+            // swallowed into a false chip.
             try {
-                toolRegistry.execute(ToolCall("lookup_word", mapOf("lemma" to word))) != "not_found"
+                !ToolResult.isError(toolRegistry.execute(ToolCall("lookup_word", mapOf("lemma" to word))))
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
