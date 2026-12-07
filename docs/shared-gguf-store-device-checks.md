@@ -8,17 +8,17 @@ laptop is handy. Never claim a result that was not run.
 
 Setup: `./gradlew:app:assembleDebug`, install on the Moto G, grant no
 permissions up front. The shared folder is picked in Settings → Device &
-On-Device AI → Shared Model Folder (Documents is the recommended parent).
+On-Device AI → Shared Model Folder (the internal-storage root is the canonical parent).
 
 ## D1 — First-run onboarding + shared download (LITE)
 
 1. Fresh install (clear app data). Open Settings → Device & On-Device AI.
 2. The Shared Model Folder section offers "Choose Shared Folder" and no
    download starts on its own.
-3. Tap it, pick Documents. Accept: the section now reads
-   `Folder: Documents / .Sovereign_GGUFs` and offers Change folder / Rescan.
+3. Tap it, pick your internal storage root (in the picker, open Internal storage and choose it). Accept: the section now reads
+   `Folder: Internal storage / .Sovereign_GGUFs` (the root volume's display name) and offers Change folder / Rescan.
 4. Verify in a file manager (or `adb shell` + SAF dump): a folder named
-   exactly `.Sovereign_GGUFs` exists under Documents, containing
+   exactly `.Sovereign_GGUFs` exists at the internal-storage root, containing
    `models.json`.
 5. Tap "Download Recommended Model" (LITE, 491 MB). Watch progress, then
    let it finish.
@@ -110,5 +110,5 @@ On-Device AI → Shared Model Folder (Documents is the recommended parent).
    is created/adopted there; the old folder's models are not re-downloaded
    automatically (they stay in the old folder until moved by hand).
 2. (When a second Sovereign app ships the store) Install it, pick the
-   same Documents parent. Accept: it adopts the same `.Sovereign_GGUFs`,
+   same internal storage root. Accept: it adopts the same `.Sovereign_GGUFs`,
    sees LexiForge's models in its scan, and does not re-download them.
