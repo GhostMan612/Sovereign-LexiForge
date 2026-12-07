@@ -431,7 +431,7 @@ class ModelDownloadManagerTest {
             expectedSha256ForTier = { sha256Hex(full) },
             isNetworkMetered = { false },
         )
-        // No explicit requiredFreeMb: the LA-M3 default (741 MB for LITE) applies.
+        // No explicit requiredFreeMb: the SPEC §7 default (982 MB for LITE) applies.
         manager.download(GgufTier.LITE)
         val terminal = awaitTerminal(manager)
         assertTrue("Expected Done, got $terminal", terminal is DownloadState.Done)
@@ -532,21 +532,25 @@ class ModelDownloadManagerTest {
         assertFalse(File(modelsDir, GgufTier.LITE.fileName).exists())
     }
 
-    @Test fun `free-space rule is max of 1-5x and sizeMb plus 250 per tier`() {
-        // LA-M3 table (ceiling on the 1.5x leg): LITE 741, BALANCED 1,676, PRO 3,158.
-        assertEquals(741L, ModelDownloadManager.requiredFreeMbFor(GgufTier.LITE))
-        assertEquals(1_676L, ModelDownloadManager.requiredFreeMbFor(GgufTier.BALANCED))
-        assertEquals(3_158L, ModelDownloadManager.requiredFreeMbFor(GgufTier.PRO))
+    @Test fun `free-space rule is twice the model size per tier`() {
+        // SPEC §7 (D6) gate, Glenn's call 7 Dec 2026 — supersedes the
+        // LA-M3 `max(1.5x, sizeMb + 250)` table (LITE 741, BALANCED
+        // 1,676, PRO 3,158): the shared path holds a full temp copy AND
+        // a full shared copy at install time, so 1.5x under-provisions
+        // the peak. LITE 982, BALANCED 2,234, PRO 4,210.
+        assertEquals(982L, ModelDownloadManager.requiredFreeMbFor(GgufTier.LITE))
+        assertEquals(2_234L, ModelDownloadManager.requiredFreeMbFor(GgufTier.BALANCED))
+        assertEquals(4_210L, ModelDownloadManager.requiredFreeMbFor(GgufTier.PRO))
     }
 
-    @Test fun `free-space default blocks below 741 MB for LITE and passes at 741`() {
+    @Test fun `free-space default blocks below 982 MB for LITE and passes at 982`() {
         val filesDir = temporary.newFolder("model_space_boundary")
         val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
         val valid = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 40)
         val blocked = ModelDownloadManager(
             context = context,
             client = mockClient(valid, contentLength = valid.size.toLong()),
-            freeStorageMb = { 740L },
+            freeStorageMb = { 981L },
             expectedBytesForTier = { valid.size.toLong() },
             expectedSha256ForTier = { sha256Hex(valid) },
             isNetworkMetered = { false },
@@ -554,12 +558,12 @@ class ModelDownloadManagerTest {
         blocked.download(GgufTier.LITE)
         val failure = blocked.state.value
         assertTrue("Expected Failed, got $failure", failure is DownloadState.Failed)
-        assertTrue((failure as DownloadState.Failed).message.contains("741"))
+        assertTrue((failure as DownloadState.Failed).message.contains("982"))
 
         val allowed = ModelDownloadManager(
             context = context,
             client = mockClient(valid, contentLength = valid.size.toLong()),
-            freeStorageMb = { 741L },
+            freeStorageMb = { 982L },
             expectedBytesForTier = { valid.size.toLong() },
             expectedSha256ForTier = { sha256Hex(valid) },
             isNetworkMetered = { false },

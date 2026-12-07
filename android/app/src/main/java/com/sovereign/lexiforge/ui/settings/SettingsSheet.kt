@@ -53,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -68,6 +69,10 @@ import com.sovereign.lexiforge.ai.DownloadState
 import com.sovereign.lexiforge.ai.GgufTier
 import com.sovereign.lexiforge.ai.LocalGgufLlmProvider
 import com.sovereign.lexiforge.ai.ModelCandidate
+import com.sovereign.lexiforge.ai.InventoryFile
+import com.sovereign.lexiforge.ai.MissingModel
+import com.sovereign.lexiforge.ai.MissingModelScan
+import com.sovereign.lexiforge.ai.MissingReason
 import com.sovereign.lexiforge.ai.SharedGgufStore
 import com.sovereign.lexiforge.ai.Suggestion
 import com.sovereign.lexiforge.ai.PersonaFile
@@ -161,6 +166,8 @@ fun SettingsSheet(
     var sharedFolderLabel by remember { mutableStateOf<String?>(null) }
     var sharedScan by remember { mutableStateOf<SharedGgufStore.ScanResult?>(null) }
     var sharedSuggestion by remember { mutableStateOf<Suggestion?>(null) }
+    /** D14: catalog models missing from the shared folder, with fit info. */
+    var missingModels by remember { mutableStateOf<List<MissingModel>>(emptyList()) }
     var pendingMigrations by remember { mutableStateOf<List<SharedGgufStore.LegacyModel>>(emptyList()) }
     /** (file, sha256) awaiting the §11 unknown-model confirmation dialog. */
     var unknownToConfirm by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -197,13 +204,26 @@ fun SettingsSheet(
                         tier = GgufTier.fromFileName(info.file),
                     )
                 }
-                sharedSuggestion = GgufTier.suggest(
-                    DeviceProfile(totalRamMb = spec.totalRamMb, availableRamMb = spec.availableRamMb, cpuCores = spec.cpuCores),
-                    present,
+                val profile = DeviceProfile(
+                    totalRamMb = spec.totalRamMb,
+                    availableRamMb = spec.availableRamMb,
+                    cpuCores = spec.cpuCores,
+                )
+                sharedSuggestion = GgufTier.suggest(profile, present)
+                // D14: diff the catalog against the scan — a tier is
+                // missing when absent, or present with a wrong size/hash.
+                // The suggester's recommendation is flagged when missing.
+                val recommendedTier = (sharedSuggestion as? Suggestion.Recommended)?.candidate?.tier
+                missingModels = MissingModelScan.missingModels(
+                    catalog = GgufTier.entries,
+                    inventory = scan.models.map { InventoryFile(it.file, it.bytes, it.sha256) },
+                    profile = profile,
+                    recommendedTier = recommendedTier,
                 )
             } else {
                 sharedScan = null
                 sharedSuggestion = null
+                missingModels = emptyList()
             }
         }
     }
@@ -627,6 +647,36 @@ fun SettingsSheet(
                                 color = MaterialTheme.colorScheme.error,
                             )
                             null -> Unit
+                        }
+                        // D14: catalog models missing from the shared
+                        // folder, with fit info and a download button per
+                        // model. The suggester's recommendation is
+                        // highlighted when it is missing. Downloads use
+                        // the D6 flow and never auto-download.
+                        if (missingModels.isNotEmpty()) {
+                            Text("Missing from the shared folder:", color = InkMuted)
+                            missingModels.forEach { missing ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "${missing.tier.label} (${missing.tier.sizeMb} MB" +
+                                            (missing.expectedRamMb?.let { " · ~$it MB RAM" } ?: "") +
+                                            (if (missing.fits) "" else " · does not fit this device") +
+                                            when (missing.reason) {
+                                                MissingReason.ABSENT -> ""
+                                                MissingReason.WRONG_SIZE -> " · wrong size — re-download"
+                                                MissingReason.WRONG_HASH -> " · wrong hash — re-download"
+                                            } +
+                                            (if (missing.recommended) " · recommended" else "") +
+                                            ")",
+                                        modifier = Modifier.weight(1f),
+                                        color = if (missing.recommended) LivingGold else Color.Unspecified,
+                                    )
+                                    TextButton(
+                                        onClick = { app.modelDownloadManager.downloadShared(missing.tier) },
+                                        enabled = downloadState !is DownloadState.Downloading,
+                                    ) { Text("Download") }
+                                }
+                            }
                         }
                         val scan = sharedScan
                         if (scan != null && scan.models.isNotEmpty()) {
