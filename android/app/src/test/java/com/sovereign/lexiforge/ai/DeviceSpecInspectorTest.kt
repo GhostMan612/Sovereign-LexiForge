@@ -58,6 +58,16 @@ class DeviceSpecInspectorTest {
     }
 
     @Test
+    fun `safeThreads is measured once at inspect time, not re-read per access`() {
+        // P9: DeviceSpec carries the measured count as a stored value so
+        // reading the spec never re-reads sysfs. This pins the shape: a
+        // revert to a getter would not compile (no such constructor param).
+        val spec = DeviceSpec(8192, 4096, 1000, listOf("arm64-v8a"), 8, emptyList(), GgufTier.PRO, safeThreads = 2)
+        assertEquals(2, spec.safeThreads)
+        assertEquals(2, spec.safeThreads)
+    }
+
+    @Test
     fun `single fast core returns 1, single cluster caps at 4`() {
         assertEquals(
             1,

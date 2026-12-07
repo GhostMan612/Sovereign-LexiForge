@@ -119,7 +119,12 @@ class KeystoreApiKeyStore(context: Context) : ApiKeyStore {
             val encoder = Base64.getEncoder()
             edit.putString("api_key_ciphertext", "${encoder.encodeToString(cipher.iv)}:${encoder.encodeToString(encrypted)}")
         }
-        check(edit.commit()) { "Could not save encrypted API key" }
+        // P9: apply(), not commit() — write() runs on Main via save()
+        // (SettingsSheet Apply). The ciphertext is in the in-memory map
+        // synchronously, so a read() right after write() sees it; only
+        // the disk flush is async. A failed flush is logged by the
+        // framework instead of throwing here.
+        edit.apply()
     }
 
     private companion object {

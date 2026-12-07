@@ -18,9 +18,17 @@ data class DeviceSpec(
     val cpuCores: Int,
     val cpuFeatures: List<String>,
     val tier: GgufTier,
+    /**
+     * P-core count, measured ONCE by [DeviceSpecInspector.inspect] (P9).
+     * It used to be a getter that re-read sysfs on every access — file
+     * I/O on whatever thread read the spec, including Main at provider
+     * construction. Freezing it at inspect time is the safe direction
+     * (a core coming online later leaves the count under, never over);
+     * a re-inspect picks it up, and no code path re-inspects today.
+     */
+    val safeThreads: Int,
 ) {
     val recommendedNctx: Int get() = tier.nCtx
-    val safeThreads: Int get() = DeviceSpecInspector.detectPerformanceCores()
 }
 
 /** Reads real memory, storage and CPU data and maps it to a GGUF tier. */
@@ -43,6 +51,9 @@ class DeviceSpecInspector(private val context: Context) {
             cpuCores = Runtime.getRuntime().availableProcessors(),
             cpuFeatures = features,
             tier = tierForRamMb(totalMb),
+            // P9: measured here, on the inspector's thread — never re-read
+            // per access (see DeviceSpec.safeThreads).
+            safeThreads = detectPerformanceCores(),
         )
     }
 

@@ -44,6 +44,9 @@ class AiSettingsTest {
             secrets.read()
             editor.remove("boost_api_key")
         }
+        // P9: the legacy-key removal is apply(), not a synchronous commit().
+        verify { editor.apply() }
+        verify(exactly = 0) { editor.commit() }
         assertFalse(values.containsKey("boost_api_key"))
     }
 
@@ -149,6 +152,16 @@ class AiSettingsTest {
         AiSettings(context, secrets).save(AiConfig(apiKey = "new-key"))
         verify { secrets.write("new-key") }
         verify(exactly = 0) { editor.putString("boost_api_key", any()) }
+    }
+
+    @Test fun `save persists via apply and never commits synchronously`() {
+        // P9: a full save() used to do synchronous disk I/O on Main on
+        // every Apply. apply() updates the in-memory map synchronously,
+        // so the new values are visible to a load() right after save().
+        AiSettings(context, secrets).save(AiConfig(model = "gpt-4.1-mini"))
+        verify { editor.apply() }
+        verify(exactly = 0) { editor.commit() }
+        assertEquals("gpt-4.1-mini", values["boost_model"])
     }
 
     @Test fun `encryption failure does not delete unmigrated legacy key`() {
