@@ -10,9 +10,11 @@ import io.mockk.just
 import io.mockk.mockk
 import io.mockk.runs
 import io.mockk.verify
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.Rule
@@ -339,6 +341,41 @@ class AiOrchestratorTest {
         assertTrue(capturedContext[1].length <= ToolContextBudget.LITE_CONTEXT_BUDGET_CHARS)
     }
 
+    // R6: offline pre-flight — the cloud turn fails at once, the LLM is never called.
+    @Test fun `offline preflight throws Offline before any LLM call`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        val gated = AiOrchestrator(router, tools, llm, connectivityCheck = { false })
+        try {
+            gated.handleUserUtterance("define heart")
+            fail("expected LlmFailureException")
+        } catch (e: LlmFailureException) {
+            assertTrue(e.failure is NetResult.Offline)
+        }
+        coVerify(exactly = 0) { llm.complete(any(), any(), any()) }
+    }
+
+    @Test fun `online preflight lets the turn through`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        val gated = AiOrchestrator(router, tools, llm, connectivityCheck = { true })
+        coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(content = "online answer")
+        val result = gated.handleUserUtterance("define heart")
+        assertEquals("online answer", result.spokenReply)
+    }
+
+    // R6: turn deadline — a hung endpoint ends the turn at the cap, stops
+    // the native generation, and does not surface as a cancellation.
+    @Test fun `hung turn ends at the deadline with a timeout message`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        every { llm.cancelGeneration() } just runs
+        coEvery { llm.complete(any(), any(), any()) } coAnswers {
+            delay(10_000)
+            LlmResponse(content = "too slow")
+        }
+        val timed = AiOrchestrator(router, tools, llm, turnTimeoutMs = 100)
+        val result = timed.handleUserUtterance("define heart")
+        assertTrue(result.spokenReply.contains("took too long"))
+        verify(exactly = 1) { llm.cancelGeneration() }
+    }
     // -- MB-P1: hop-loop failure budget (Glenn's rule: 2) ------------------
     // Adapted to the MC-2 envelope: a thrown tool failure surfaces as an
     // `error: <tool>:exception` envelope (the exception message is never
@@ -527,5 +564,6 @@ class AiOrchestratorTest {
         )
         assertEquals(2, MAX_RETRY_ATTEMPTS_PER_CALL)
     }
+
 }
 
