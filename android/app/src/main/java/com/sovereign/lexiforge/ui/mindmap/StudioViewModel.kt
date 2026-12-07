@@ -362,6 +362,8 @@ class StudioViewModel internal constructor(
         super.onCleared()
     }
 
+    // PF-3: one bulk syllable-count query for the whole lyric instead of
+    // one full lookupDossier per word (the old per-word lambda).
     private fun countSyllables(text: String) =
-        LyricSyllableCounter.count(text) { lexicon.lookupDossier(it)?.syllableCount }
+        LyricSyllableCounter.countBulk(text) { lexicon.lookupSyllableCounts(it) }
 }

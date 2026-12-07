@@ -19,6 +19,38 @@ class LyricSyllableCounterTest {
         assertEquals(1, result.estimatedWords)
     }
 
+    @Test fun `countBulk calls the bulk lookup once with distinct words`() {
+        var calls = 0
+        var seen: List<String>? = null
+        val counts = mapOf("melancholy" to 4, "petrichor" to 3)
+        val result = LyricSyllableCounter.countBulk("melancholy petrichor melancholy") {
+            calls++
+            seen = it
+            counts
+        }
+        assertEquals(1, calls)
+        assertEquals(listOf("melancholy", "petrichor"), seen)
+        assertEquals(LyricSyllableCounter.Count(11), result)
+    }
+
+    @Test fun `countBulk estimates unknown words and counts them`() {
+        val result = LyricSyllableCounter.countBulk("mystery moon") {
+            mapOf("moon" to 1)
+        }
+        assertTrue(result.total > 2)
+        assertEquals(1, result.estimatedWords)
+    }
+
+    @Test fun `countBulk on empty text never calls the lookup`() {
+        var calls = 0
+        val result = LyricSyllableCounter.countBulk("   ") {
+            calls++
+            emptyMap()
+        }
+        assertEquals(0, calls)
+        assertEquals(LyricSyllableCounter.Count(0), result)
+    }
+
     @Test fun `lookup normalization ignores Turkish locale`() {
         val original = Locale.getDefault()
         try {
