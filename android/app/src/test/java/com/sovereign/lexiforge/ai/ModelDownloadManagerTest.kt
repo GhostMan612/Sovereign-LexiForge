@@ -628,6 +628,24 @@ class ModelDownloadManagerTest {
         assertFalse(File(filesDir, "models/${GgufTier.LITE.fileName}").exists())
     }
 
+    // R6: offline download fails fast without touching the network.
+    @Test fun `offline download fails fast without touching the network`() {
+        val filesDir = temporary.newFolder("model_offline")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val manager = ModelDownloadManager(
+            context = context,
+            client = mockClient(ByteArray(0), 0),
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { 10L },
+            expectedSha256ForTier = { null },
+            connectivityCheck = { false },
+        )
+        manager.download(GgufTier.LITE, requiredFreeMb = 1)
+        val terminal = awaitTerminal(manager)
+        assertTrue("expected Failed, got $terminal", terminal is DownloadState.Failed)
+        assertTrue((terminal as DownloadState.Failed).message.contains("offline"))
+    }
+
     private fun sharedManager(
         filesDir: File,
         cacheDir: File,

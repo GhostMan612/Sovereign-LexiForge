@@ -144,6 +144,105 @@ class OpenAiCompatibleLlmProviderTest {
             }
         }
     }
+
+    // R1: every non-2xx path has a typed result — no raw `LLM HTTP …` dump.
+    // suspend: complete() is suspend, so the block must be too. The
+    // trailing throw is typing only: JUnit's fail() returns Unit (not
+    // Nothing), so without it the function would type as Any.
+    private suspend fun failureOf(block: suspend () -> LlmResponse): LlmFailureException {
+        try {
+            block()
+        } catch (e: LlmFailureException) {
+            return e
+        }
+        fail("expected LlmFailureException")
+        throw AssertionError("expected LlmFailureException")
+    }
+
+    @Test fun `401 maps to HttpError with a key message and the Settings action`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"invalid key"}"""))
+            server.start()
+            val provider = OpenAiCompatibleLlmProvider(baseUrl = server.url("/v1").toString())
+            val failure = failureOf { provider.complete("hi", "{}", emptyList()) }.failure
+            assertTrue(failure is NetResult.HttpError)
+            assertEquals(401, (failure as NetResult.HttpError).code)
+            assertTrue(failure.opensSettings)
+            assertTrue(failure.userMessage.contains("Settings"))
+            assertFalse(failure.userMessage.contains("LLM HTTP"))
+        }
+    }
+
+    @Test fun `429 and 503 map to HttpError with a busy message`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(429).setBody("slow down"))
+            server.enqueue(MockResponse().setResponseCode(503).setBody("unavailable"))
+            server.start()
+            val provider = OpenAiCompatibleLlmProvider(baseUrl = server.url("/v1").toString())
+            assertEquals(429, (failureOf { provider.complete("hi", "{}", emptyList()) }.failure as NetResult.HttpError).code)
+            val second = failureOf { provider.complete("hi", "{}", emptyList()) }.failure
+            assertEquals(503, (second as NetResult.HttpError).code)
+            assertTrue(second.userMessage.contains("busy"))
+        }
+    }
+
+    @Test fun `malformed JSON body maps to Malformed, never an uncaught JSONException`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("this is not json"))
+            server.start()
+            val provider = OpenAiCompatibleLlmProvider(baseUrl = server.url("/v1").toString())
+            val failure = failureOf { provider.complete("hi", "{}", emptyList()) }.failure
+            assertTrue("expected Malformed, got $failure", failure is NetResult.Malformed)
+            assertTrue(failure.userMessage.contains("unexpected reply"))
+        }
+    }
+
+    @Test fun `200 with no choices and with empty choices both map to Malformed`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"id":"x"}"""))
+            server.enqueue(MockResponse().setBody("""{"choices":[]}"""))
+            server.enqueue(MockResponse().setBody("""{"choices":[{}]}"""))
+            server.start()
+            val provider = OpenAiCompatibleLlmProvider(baseUrl = server.url("/v1").toString())
+            repeat(3) {
+                val failure = failureOf { provider.complete("hi", "{}", emptyList()) }.failure
+                assertTrue("expected Malformed, got $failure", failure is NetResult.Malformed)
+            }
+        }
+    }
+
+    @Test fun `unreachable server maps to Offline`() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        val url = server.url("/v1").toString()
+        server.shutdown()
+        val provider = OpenAiCompatibleLlmProvider(baseUrl = url)
+        val failure = failureOf { provider.complete("hi", "{}", emptyList()) }.failure
+        assertTrue("expected Offline, got $failure", failure is NetResult.Offline)
+        assertTrue(failure.userMessage.contains("offline"))
+    }
+
+    @Test fun `each invocation sends a fresh Idempotency-Key`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(CHAT_RESPONSE))
+            server.enqueue(MockResponse().setBody(CHAT_RESPONSE))
+            server.start()
+            val provider = OpenAiCompatibleLlmProvider(baseUrl = server.url("/v1").toString())
+            provider.complete("hi", "{}", emptyList())
+            provider.complete("hi", "{}", emptyList())
+            val first = server.takeRequest().getHeader("Idempotency-Key")
+            val second = server.takeRequest().getHeader("Idempotency-Key")
+            assertNotNull(first)
+            assertNotNull(second)
+            assertNotEquals(first, second)
+        }
+    }
+
+    @Test fun `derived clients share the shared pool`() {
+        assertSame(HttpClients.shared.connectionPool, HttpClients.cloud().connectionPool)
+        assertSame(HttpClients.shared.connectionPool, HttpClients.lexicon().connectionPool)
+        assertSame(HttpClients.shared.connectionPool, HttpClients.model().connectionPool)
+    }
     // -- MB-P2: MockWebServer redirect-behaviour evidence for OE-M3 -------
     //
     // Tests only — no production-code change. Each test records what
