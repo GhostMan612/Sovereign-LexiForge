@@ -51,23 +51,108 @@ class StudioViewModel internal constructor(
     private val mapId = 1L
 
     @Immutable
-    data class UiState(
-        val draftWord: String = "",
-        val nodes: List<MapNodeEntity> = emptyList(),
-        val edges: List<MapEdgeEntity> = emptyList(),
-        val lyrics: String = "",
-        val syllableCount: Int = 0,
-        val estimatedWords: Int = 0,
-        val expandedNodeId: Long? = null,
-        val isLoading: Boolean = true,
-        val error: String? = null,
-        val bpm: Int = 92,
-        val flowPattern: FlowPattern = FlowPattern.CHOPPER_SURGE,
-        val flowLine: String = "",
-        val flowAnalysis: FlowBarAnalysis? = null,
-    )
+    sealed interface UiState {
+        /**
+         * P5: sealed state shape. The stored state is one of Loading / Ready /
+         * Error — a load in flight and an error can no longer coexist. Error
+         * carries the last Ready content, so a failed pin/move/delete shows
+         * its banner over the map instead of replacing it (the old flat
+         * state kept the content too — `error` was a banner, not a screen).
+         *
+         * The interface also carries read-only derived views of the old flat
+         * fields ([nodes], [isLoading], [error], …) so existing readers
+         * (VM-internal logic, tests) keep compiling: they are views, not
+         * stored state. Screens must branch on the variants with an
+         * exhaustive `when`, never on these views.
+         */
+        val draftWord: String
+        val nodes: List<MapNodeEntity>
+        val edges: List<MapEdgeEntity>
+        val lyrics: String
+        val syllableCount: Int
+        val estimatedWords: Int
+        val expandedNodeId: Long?
+        val isLoading: Boolean
+        val error: String?
+        val bpm: Int
+        val flowPattern: FlowPattern
+        val flowLine: String
+        val flowAnalysis: FlowBarAnalysis?
 
-    private val _uiState = MutableStateFlow(UiState(flowPattern = app.settings.loadFlowPattern()))
+        /** The map is still opening; [content] is the (empty) map so far. */
+        data class Loading(val content: Ready) : UiState {
+            override val draftWord get() = content.draftWord
+            override val nodes get() = content.nodes
+            override val edges get() = content.edges
+            override val lyrics get() = content.lyrics
+            override val syllableCount get() = content.syllableCount
+            override val estimatedWords get() = content.estimatedWords
+            override val expandedNodeId get() = content.expandedNodeId
+            override val isLoading = true
+            override val error: String? = null
+            override val bpm get() = content.bpm
+            override val flowPattern get() = content.flowPattern
+            override val flowLine get() = content.flowLine
+            override val flowAnalysis get() = content.flowAnalysis
+        }
+
+        data class Ready(
+            override val draftWord: String = "",
+            override val nodes: List<MapNodeEntity> = emptyList(),
+            override val edges: List<MapEdgeEntity> = emptyList(),
+            override val lyrics: String = "",
+            override val syllableCount: Int = 0,
+            override val estimatedWords: Int = 0,
+            override val expandedNodeId: Long? = null,
+            override val bpm: Int = 92,
+            override val flowPattern: FlowPattern = FlowPattern.CHOPPER_SURGE,
+            override val flowLine: String = "",
+            override val flowAnalysis: FlowBarAnalysis? = null,
+        ) : UiState {
+            override val isLoading = false
+            override val error: String? = null
+        }
+
+        /** A failed write; [content] is the map as it stands, still shown. */
+        data class Error(val message: String, val content: Ready) : UiState {
+            override val draftWord get() = content.draftWord
+            override val nodes get() = content.nodes
+            override val edges get() = content.edges
+            override val lyrics get() = content.lyrics
+            override val syllableCount get() = content.syllableCount
+            override val estimatedWords get() = content.estimatedWords
+            override val expandedNodeId get() = content.expandedNodeId
+            override val isLoading = false
+            override val error get() = message
+            override val bpm get() = content.bpm
+            override val flowPattern get() = content.flowPattern
+            override val flowLine get() = content.flowLine
+            override val flowAnalysis get() = content.flowAnalysis
+        }
+    }
+
+    /** Applies [transform] to the Ready content carried by any variant. */
+    private fun UiState.withContent(
+        transform: UiState.Ready.() -> UiState.Ready,
+    ): UiState = when (this) {
+        is UiState.Loading -> copy(content = content.transform())
+        is UiState.Ready -> transform()
+        is UiState.Error -> copy(content = content.transform())
+    }
+
+    /** The Ready content carried by any variant (Loading/Error unwrap to it). */
+    private fun UiState.asReady(): UiState.Ready = when (this) {
+        is UiState.Loading -> content
+        is UiState.Ready -> this
+        is UiState.Error -> content
+    }
+
+    /** Wraps a failed write as an Error over the current content. */
+    private fun UiState.asError(message: String): UiState.Error =
+        UiState.Error(message, asReady())
+
+    private val _uiState: MutableStateFlow<UiState> =
+        MutableStateFlow(UiState.Loading(UiState.Ready(flowPattern = app.settings.loadFlowPattern())))
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
     val metronomeRunning = app.metronome.isRunning
     val metronomeBeat = app.metronome.currentBeat
@@ -93,20 +178,29 @@ class StudioViewModel internal constructor(
                 val map = withContext(ioDispatcher) { dao.ensureMap(mapId) }
                 if (!bpmEdited) {
                     app.metronome.setBpm(map.bpm ?: 92)
-                    _uiState.update { it.copy(bpm = app.metronome.bpm.value) }
+                    _uiState.update { it.withContent { copy(bpm = app.metronome.bpm.value) } }
                 }
             }.onFailure {
                 if (it is CancellationException) throw it
-                _uiState.update { state -> state.copy(error = "Could not open studio map: ${it.message}") }
+                _uiState.update { state -> state.asError("Could not open studio map: ${it.message}") }
             }
         }
         viewModelScope.launch {
             dao.observeNodes(mapId).collect { nodes ->
-                _uiState.update {
-                    it.copy(
-                        nodes = nodes, isLoading = false,
-                        expandedNodeId = it.expandedNodeId?.takeIf { id -> nodes.any { node -> node.id == id } },
+                // P5: the first nodes emission settles Loading into Ready.
+                // A later emission keeps the phase: an Error banner survives
+                // a DAO refresh, exactly as the old flat state never cleared
+                // `error` on a content update.
+                _uiState.update { state ->
+                    val ready = state.asReady().copy(
+                        nodes = nodes,
+                        expandedNodeId = state.asReady().expandedNodeId?.takeIf { id -> nodes.any { node -> node.id == id } },
                     )
+                    when (state) {
+                        is UiState.Loading -> ready
+                        is UiState.Ready -> ready
+                        is UiState.Error -> state.copy(content = ready)
+                    }
                 }
                 if (nodes.isNotEmpty()) {
                     hasLoadedNodes = true
@@ -119,7 +213,7 @@ class StudioViewModel internal constructor(
             }
         }
         viewModelScope.launch {
-            dao.observeEdges(mapId).collect { edges -> _uiState.update { it.copy(edges = edges) } }
+            dao.observeEdges(mapId).collect { edges -> _uiState.update { it.withContent { copy(edges = edges) } } }
         }
         viewModelScope.launch {
             dao.observeLyrics(mapId).collect { lines ->
@@ -127,7 +221,7 @@ class StudioViewModel internal constructor(
                     val text = lines.sortedBy { it.lineOrder }.joinToString("\n") { it.text }
                     val count = withContext(ioDispatcher) { countSyllables(text) }
                     if (saveJob?.isActive != true) _uiState.update {
-                        it.copy(lyrics = text, syllableCount = count.total, estimatedWords = count.estimatedWords)
+                        it.withContent { copy(lyrics = text, syllableCount = count.total, estimatedWords = count.estimatedWords) }
                     }
                     refreshFlowAnalysis()
                 }
@@ -135,7 +229,7 @@ class StudioViewModel internal constructor(
         }
     }
 
-    fun onDraftWordChange(text: String) = _uiState.update { it.copy(draftWord = text) }
+    fun onDraftWordChange(text: String) = _uiState.update { it.withContent { copy(draftWord = text) } }
 
     /**
      * Seed-sync (m16): pin the active dossier word as the map seed when the
@@ -171,7 +265,7 @@ class StudioViewModel internal constructor(
         val word = _uiState.value.draftWord.trim()
         if (word.isBlank()) return
         pinWord(word)
-        _uiState.update { it.copy(draftWord = "") }
+        _uiState.update { it.withContent { copy(draftWord = "") } }
     }
 
     /** Pin a word from anywhere (Dossier chip, voice tool, Etymology long-press). */
@@ -181,7 +275,7 @@ class StudioViewModel internal constructor(
             runCatching { pinInternal(word.trim().lowercase(Locale.ROOT), nodeType) }
                 .onFailure {
                     if (it is CancellationException) throw it
-                    _uiState.update { state -> state.copy(error = "Could not pin node: ${it.message}") }
+                    _uiState.update { state -> state.asError("Could not pin node: ${it.message}") }
                 }
         }
     }
@@ -194,7 +288,7 @@ class StudioViewModel internal constructor(
         // SW-l12: snapshot the pre-drag position so a failed DB write can
         // roll the UI back instead of leaving UI and DB diverged.
         val previous = _uiState.value.nodes.firstOrNull { it.id == nodeId }?.let { it.x to it.y }
-        _uiState.update { state -> state.copy(nodes = state.nodes.map { if (it.id == nodeId) it.copy(x = x, y = y) else it }) }
+        _uiState.update { state -> state.withContent { copy(nodes = nodes.map { if (it.id == nodeId) it.copy(x = x, y = y) else it }) } }
         viewModelScope.launch(ioDispatcher) {
             runCatching { dao.updateNodePosition(nodeId, x, y) }
                 .onFailure { error ->
@@ -203,30 +297,30 @@ class StudioViewModel internal constructor(
                         val restored = previous?.let { (oldX, oldY) ->
                             state.nodes.map { if (it.id == nodeId) it.copy(x = oldX, y = oldY) else it }
                         } ?: state.nodes
-                        state.copy(nodes = restored, error = "Could not move node: ${error.message}")
+                        UiState.Error("Could not move node: ${error.message}", state.asReady().copy(nodes = restored))
                     }
                 }
         }
     }
 
     fun deleteNode(nodeId: Long) {
-        _uiState.update { if (it.expandedNodeId == nodeId) it.copy(expandedNodeId = null) else it }
+        _uiState.update { if (it.expandedNodeId == nodeId) it.withContent { copy(expandedNodeId = null) } else it }
         viewModelScope.launch(ioDispatcher) {
             runCatching {
                 dao.deleteNodeWithEdges(nodeId)
             }.onFailure {
                 if (it is CancellationException) throw it
-                _uiState.update { state -> state.copy(error = "Could not delete node: ${it.message}") }
+                _uiState.update { state -> state.asError("Could not delete node: ${it.message}") }
             }
         }
     }
 
     fun toggleNode(nodeId: Long) = _uiState.update {
         if (it.nodes.none { node -> node.id == nodeId }) it
-        else it.copy(expandedNodeId = if (it.expandedNodeId == nodeId) null else nodeId)
+        else it.withContent { copy(expandedNodeId = if (expandedNodeId == nodeId) null else nodeId) }
     }
 
-    fun collapseNode() = _uiState.update { it.copy(expandedNodeId = null) }
+    fun collapseNode() = _uiState.update { it.withContent { copy(expandedNodeId = null) } }
 
     /** Direct node action; no selected modal target or fallback seed is required. */
     fun quickSpawn(nodeId: Long, action: QuickSpawnAction) {
@@ -251,13 +345,13 @@ class StudioViewModel internal constructor(
                 }
             }.onFailure {
                 if (it is CancellationException) throw it
-                _uiState.update { state -> state.copy(error = "Quick-spawn failed: ${it.message}") }
+                _uiState.update { state -> state.asError("Quick-spawn failed: ${it.message}") }
             }
         }
     }
 
     fun onLyricsChange(text: String) {
-        _uiState.update { it.copy(lyrics = text) }
+        _uiState.update { it.withContent { copy(lyrics = text) } }
         refreshFlowAnalysis()
         saveJob?.cancel()
         saveJob = viewModelScope.launch(ioDispatcher) {
@@ -265,7 +359,7 @@ class StudioViewModel internal constructor(
             runCatching {
                 val count = countSyllables(text)
                 ensureActive()
-                _uiState.update { it.copy(syllableCount = count.total, estimatedWords = count.estimatedWords) }
+                _uiState.update { it.withContent { copy(syllableCount = count.total, estimatedWords = count.estimatedWords) } }
                 // Preserve blank lines: they are verse/stanza breaks, not noise.
                 // Trailing blank lines are just a trailing newline, not a
                 // verse: drop them, and treat blank-only text as zero lines
@@ -282,7 +376,7 @@ class StudioViewModel internal constructor(
                 dao.replaceLyrics(mapId, lines)
             }.onFailure {
                 if (it is CancellationException) throw it
-                _uiState.update { state -> state.copy(error = "Could not save lyrics: ${it.message}") }
+                _uiState.update { state -> state.asError("Could not save lyrics: ${it.message}") }
             }
         }
     }
@@ -290,7 +384,7 @@ class StudioViewModel internal constructor(
     fun setBpm(bpm: Int) {
         bpmEdited = true
         app.metronome.setBpm(bpm)
-        _uiState.update { it.copy(bpm = app.metronome.bpm.value) }
+        _uiState.update { it.withContent { copy(bpm = app.metronome.bpm.value) } }
         viewModelScope.launch {
             runCatching {
                 bpmSaveMutex.withLock {
@@ -298,7 +392,7 @@ class StudioViewModel internal constructor(
                 }
             }.onFailure {
                 if (it is CancellationException) throw it
-                _uiState.update { state -> state.copy(error = "Could not save tempo: ${it.message}") }
+                _uiState.update { state -> state.asError("Could not save tempo: ${it.message}") }
             }
         }
     }
@@ -311,7 +405,7 @@ class StudioViewModel internal constructor(
 
     fun selectFlowPattern(pattern: FlowPattern) {
         app.settings.saveFlowPattern(pattern)
-        _uiState.update { it.copy(flowPattern = pattern) }
+        _uiState.update { it.withContent { copy(flowPattern = pattern) } }
         refreshFlowAnalysis()
     }
 
@@ -327,15 +421,15 @@ class StudioViewModel internal constructor(
         val state = _uiState.value
         val line = state.lyrics.lines().lastOrNull { it.isNotBlank() }.orEmpty()
         // Clear stale pads immediately when text or targets change.
-        _uiState.update { it.copy(flowLine = line, flowAnalysis = null) }
+        _uiState.update { it.withContent { copy(flowLine = line, flowAnalysis = null) } }
         analysisJob = viewModelScope.launch(ioDispatcher) {
             runCatching {
                 val analysis = FlowGridEngine.sliceLineToBeats(line, state.flowPattern) { countSyllables(it).total }
                 ensureActive()
-                _uiState.update { it.copy(flowAnalysis = analysis) }
+                _uiState.update { it.withContent { copy(flowAnalysis = analysis) } }
             }.onFailure {
                 if (it is CancellationException) throw it
-                _uiState.update { state -> state.copy(error = "Could not analyze flow: ${it.message}") }
+                _uiState.update { state -> state.asError("Could not analyze flow: ${it.message}") }
             }
         }
     }

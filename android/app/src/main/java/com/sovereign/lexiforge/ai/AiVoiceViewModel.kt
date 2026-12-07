@@ -37,8 +37,69 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
     private val orchestrator: AiOrchestrator get() = app.orchestrator
     internal var ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 
-    private val _uiState = MutableStateFlow(VoiceUiState())
+    private val _uiState: MutableStateFlow<VoiceUiState> = MutableStateFlow(VoiceUiState.Idle())
     val uiState: StateFlow<VoiceUiState> = _uiState.asStateFlow()
+
+    // P5: phase transitions for the sealed VoiceUiState. Each engine signal
+    // maps to a phase change, and a signal that is irrelevant in the
+    // current phase is dropped (it must not resurrect a superseded phase):
+    // a late `isListening=false` after a turn started must not end the
+    // turn, and a late `isGenerating=false` after the turn already settled
+    // must not clear the new Idle/Error.
+    /** Replaces the turn record in any phase (heard text, reply, suggestions). */
+    private fun VoiceUiState.withContent(transform: VoiceUiState.Content.() -> VoiceUiState.Content): VoiceUiState =
+        when (this) {
+            is VoiceUiState.Idle -> copy(content = content.transform())
+            is VoiceUiState.Listening -> copy(content = content.transform())
+            is VoiceUiState.Generating -> copy(content = content.transform())
+            is VoiceUiState.Error -> copy(content = content.transform())
+        }
+
+    /** Engine STT signal: true starts Listening (a fresh listen supersedes
+     * an error, as startListening does); false ends Listening only. */
+    private fun VoiceUiState.withListening(listening: Boolean): VoiceUiState =
+        when {
+            listening -> when (this) {
+                is VoiceUiState.Idle -> VoiceUiState.Listening(content)
+                is VoiceUiState.Error -> VoiceUiState.Listening(content)
+                is VoiceUiState.Listening, is VoiceUiState.Generating -> this
+            }
+            else -> when (this) {
+                is VoiceUiState.Listening -> VoiceUiState.Idle(content)
+                else -> this
+            }
+        }
+
+    /** Live mic level; only meaningful while Listening. */
+    private fun VoiceUiState.withAudioLevel(level: Float): VoiceUiState =
+        if (this is VoiceUiState.Listening) copy(audioLevel = level) else this
+
+    /** STT auto-retry flag; only meaningful while Listening. */
+    private fun VoiceUiState.withReconnecting(reconnecting: Boolean): VoiceUiState =
+        if (this is VoiceUiState.Listening) copy(isReconnecting = reconnecting) else this
+
+    /** Turn-active signal: true starts Generating from any phase (a new
+     * turn supersedes an error); false ends Generating only. */
+    private fun VoiceUiState.withGenerating(generating: Boolean): VoiceUiState =
+        when {
+            generating -> when (this) {
+                is VoiceUiState.Generating -> this
+                else -> VoiceUiState.Generating(content)
+            }
+            else -> when (this) {
+                is VoiceUiState.Generating -> VoiceUiState.Idle(content)
+                else -> this
+            }
+        }
+
+    /** A turn or playback failed: Error over the current turn record. The
+     * flat state's `requiresModelSetup` is preserved from the phase that
+     * held it (it was never cleared by a failure). */
+    private fun VoiceUiState.asError(message: String, opensSettings: Boolean = false): VoiceUiState =
+        when (this) {
+            is VoiceUiState.Error -> copy(message = message, opensSettings = opensSettings)
+            else -> VoiceUiState.Error(message, content, opensSettings, requiresModelSetup)
+        }
 
     /** Lemma open on screen (the Dossier word), used to resolve "this word" / "it". */
     private var activeWord: String? = null
@@ -62,35 +123,35 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
     init {
         viewModelScope.launch {
             voiceInput.isListening.collect { listening ->
-                _uiState.update { it.copy(isListening = listening) }
+                _uiState.update { it.withListening(listening) }
             }
         }
         viewModelScope.launch {
             voiceInput.partialTranscript.collect { text ->
-                _uiState.update { it.copy(transcript = text) }
+                _uiState.update { it.withContent { copy(transcript = text) } }
             }
         }
         viewModelScope.launch {
             voiceInput.isReconnecting.collect { reconnecting ->
-                _uiState.update { it.copy(isReconnecting = reconnecting) }
+                _uiState.update { it.withReconnecting(reconnecting) }
             }
         }
         // Q2 (G1-2, m42): surface the live mic level so the orb glow can
         // track it. Collected like every other engine flow here.
         viewModelScope.launch {
             voiceInput.audioLevel.collect { level ->
-                _uiState.update { it.copy(audioLevel = level) }
+                _uiState.update { it.withAudioLevel(level) }
             }
         }
         viewModelScope.launch {
             combine(app.engineBusy, turnActive) { busy, active -> busy || active }
                 .collect { generating ->
-                    _uiState.update { it.copy(isGenerating = generating) }
+                    _uiState.update { it.withGenerating(generating) }
                 }
         }
         viewModelScope.launch {
             app.voiceErrorEvents.collect { message ->
-                _uiState.update { it.copy(error = message) }
+                _uiState.update { it.asError(message) }
             }
         }
         viewModelScope.launch {
@@ -112,31 +173,22 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
         awaitingSpeechCompletion = false
         voiceOutput.stop() // Barge-in: stop any in-flight TTS before listening.
         app.soundscape.playVoiceWake()
-        _uiState.update {
-            it.copy(
-                transcript = "",
-                reply = "",
-                suggestedWords = emptyList(),
-                toolEvents = emptyList(),
-                error = null,
-                errorOpensSettings = false,
-                requiresModelSetup = false,
-            )
-        }
+        // A fresh listen clears the previous turn and any error, as before.
+        _uiState.update { VoiceUiState.Listening() }
         voiceInput.startListening(
             onFinalResult = { text ->
-                _uiState.update { it.copy(transcript = text) }
+                _uiState.update { it.withContent { copy(transcript = text) } }
                 handleUtterance(text)
             },
             onError = { message ->
-                _uiState.update { it.copy(isListening = false, error = message) }
+                _uiState.update { it.asError(message) }
             },
         )
     }
 
     fun stopListening() {
         voiceInput.stopListening()
-        _uiState.update { it.copy(isListening = false) }
+        _uiState.update { if (it is VoiceUiState.Listening) VoiceUiState.Idle(it.content) else it }
     }
 
     /** Stops STT, TTS, and any in-flight utterance turn (called on Activity pause or VM clear). */
@@ -151,7 +203,17 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
         awaitingSpeechCompletion = false
         voiceInput.stopListening()
         voiceOutput.stop()
-        _uiState.update { it.copy(isListening = false, isGenerating = false) }
+        // A stop clears a live listen / a running turn, but never the
+        // error banner — exactly as the flat state behaved (it never
+        // cleared `error` here).
+        _uiState.update {
+            when (it) {
+                is VoiceUiState.Error -> it
+                is VoiceUiState.Listening -> VoiceUiState.Idle(it.content)
+                is VoiceUiState.Generating -> VoiceUiState.Idle(it.content)
+                is VoiceUiState.Idle -> it
+            }
+        }
     }
 
     /** Debug/QA hook: routes a typed utterance through the same fast-path/AI turn as speech. */
@@ -162,16 +224,22 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
         voiceInput.stopListening()
         voiceOutput.stop()
         app.soundscape.playVoiceWake()
+        // Typed text becomes the transcript; the reply and any error clear.
+        // A turn already in flight stays Generating: the flat state never
+        // cleared `isGenerating` here, and the turnActive combine only
+        // re-fires on a change — resetting to Idle would strand the
+        // spinner off while the superseding turn runs (the superseded
+        // test proves it: the first turn's finally must not hide the
+        // newer turn, and neither may this reset).
         _uiState.update {
-            it.copy(transcript = text, reply = "", error = null, errorOpensSettings = false, requiresModelSetup = false, isListening = false)
+            val content = VoiceUiState.Content(transcript = text)
+            if (it is VoiceUiState.Generating) VoiceUiState.Generating(content) else VoiceUiState.Idle(content)
         }
         handleUtterance(text, activeWord)
     }
 
     fun onPermissionDenied() {
-        _uiState.update {
-            it.copy(error = "Microphone permission is required for voice input.")
-        }
+        _uiState.update { it.asError("Microphone permission is required for voice input.") }
     }
 
     private fun handleUtterance(text: String, activeWord: String? = this.activeWord) {
@@ -204,27 +272,35 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
                     // offers the "Open Settings" action (X-m1).
                     ensureActive()
                     _uiState.update {
-                        it.copy(
-                            reply = "",
-                            error = error.failure.userMessage,
-                            errorOpensSettings = error.failure.opensSettings,
+                        VoiceUiState.Error(
+                            message = error.failure.userMessage,
+                            content = it.content.copy(reply = ""),
+                            opensSettings = error.failure.opensSettings,
+                            requiresModelSetup = it.requiresModelSetup,
                         )
                     }
                     return@launch
                 } catch (error: Exception) {
                     ensureActive()
-                    _uiState.update { it.copy(reply = "", error = error.orUnknown()) }
+                    _uiState.update {
+                        VoiceUiState.Error(
+                            message = error.orUnknown(),
+                            content = it.content.copy(reply = ""),
+                            requiresModelSetup = it.requiresModelSetup,
+                        )
+                    }
                     return@launch
                 }
                 ensureActive()
                 withContext(Dispatchers.Main) {
                     ensureActive()
                     _uiState.update { state ->
-                        state.copy(
-                            reply = turn.spokenReply,
-                            suggestedWords = turn.suggestedWords,
-                            toolEvents = turn.toolEvents,
-                            error = null,
+                        VoiceUiState.Idle(
+                            content = state.content.copy(
+                                reply = turn.spokenReply,
+                                suggestedWords = turn.suggestedWords,
+                                toolEvents = turn.toolEvents,
+                            ),
                             requiresModelSetup = turn.requiresModelSetup,
                         )
                     }

@@ -100,6 +100,18 @@ fun MindMapStudioScreen(
     onGestureActive: () -> Unit = {},
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
+    // P5: the sealed UiState is resolved exhaustively here — Loading shows
+    // the (empty) map, Ready shows it, Error shows it plus the banner.
+    // No `else`: a new variant breaks the build here. The rest of the body
+    // reads the resolved content, never the variants. (This screen never
+    // used `isLoading`: the initial load renders the empty map, as before.)
+    // `when (val s = state)`: `state` is a delegated property, which
+    // the compiler will not smart-cast — the fresh local `s` it is.
+    val (content, errorMessage) = when (val s = state) {
+        is StudioViewModel.UiState.Loading -> s.content to null
+        is StudioViewModel.UiState.Ready -> s to null
+        is StudioViewModel.UiState.Error -> s.content to s.message
+    }
     val haptic = LocalHapticFeedback.current
     var scale by remember { mutableFloatStateOf(0.55f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
@@ -133,12 +145,12 @@ fun MindMapStudioScreen(
         Text("Poem & Song Mind Map Studio", color = LivingGold, fontWeight = FontWeight.Bold)
         // SW-l11: errors render in the error colour and weight, distinct
         // from the muted-grey info text elsewhere on this screen.
-        state.error?.let { Text("Error: $it", color = DoubletCoral, fontWeight = FontWeight.SemiBold) }
+        errorMessage?.let { Text("Error: $it", color = DoubletCoral, fontWeight = FontWeight.SemiBold) }
         Spacer(Modifier.height(8.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
-                value = state.draftWord,
+                value = content.draftWord,
                 onValueChange = vm::onDraftWordChange,
                 label = { Text("Word to pin") },
                 singleLine = true,
@@ -200,14 +212,14 @@ fun MindMapStudioScreen(
                             detectTapGestures(onTap = { vm.collapseNode() })
                         }
                         .drawWithCache {
-                            val byId = state.nodes.associateBy { it.id }
+                            val byId = content.nodes.associateBy { it.id }
                             val dragging = draggingId
                             // Edges not touching the dragged node: built once
                             // in world coordinates. worldPosition reads
                             // dragOrigin/dragDelta only for the dragged node,
                             // which is excluded here, so the cache reads
                             // nodes/edges/draggingId and nothing gesture-live.
-                            val edgePaths = state.edges.mapNotNull { edge ->
+                            val edgePaths = content.edges.mapNotNull { edge ->
                                 if (dragging != null && (edge.srcNodeId == dragging || edge.dstNodeId == dragging)) {
                                     return@mapNotNull null
                                 }
@@ -255,7 +267,7 @@ fun MindMapStudioScreen(
                                     // while the card is dragged.
                                     val dragId = draggingId
                                     if (dragId != null) {
-                                        state.edges.forEach { edge ->
+                                        content.edges.forEach { edge ->
                                             if (edge.srcNodeId != dragId && edge.dstNodeId != dragId) return@forEach
                                             val from = byId[edge.srcNodeId]?.let { worldPosition(it) } ?: return@forEach
                                             val to = byId[edge.dstNodeId]?.let { worldPosition(it) } ?: return@forEach
@@ -272,7 +284,7 @@ fun MindMapStudioScreen(
                 ) {}
 
                 // Like the Root Map labels, cards stay legible while their board anchors zoom.
-                state.nodes.forEach { node ->
+                content.nodes.forEach { node ->
                     key(node.id) {
                         val position = screenPosition(node)
                         var widthPx by remember { mutableFloatStateOf(with(density) { 152.dp.toPx() }) }
@@ -280,7 +292,7 @@ fun MindMapStudioScreen(
                         val headerHalfHeight = with(density) { 24.dp.toPx() }
                         StudioNodeCard(
                             node = node,
-                            expanded = state.expandedNodeId == node.id,
+                            expanded = content.expandedNodeId == node.id,
                             accent = edgeColor(node.nodeType),
                             onToggle = {
                                 vm.toggleNode(node.id)
@@ -291,7 +303,7 @@ fun MindMapStudioScreen(
                             onSpeak = { onSpeakText(node.label) },
                             onDelete = { vm.deleteNode(node.id) },
                             modifier = Modifier
-                                .zIndex(if (state.expandedNodeId == node.id || draggingId == node.id) 1f else 0f)
+                                .zIndex(if (content.expandedNodeId == node.id || draggingId == node.id) 1f else 0f)
                                 .offset { IntOffset((position.x - widthPx / 2f).roundToInt(), (position.y - headerHalfHeight).roundToInt()) }
                                 .onSizeChanged { widthPx = it.width.toFloat() },
                             dragModifier = Modifier.pointerInput(node.id) {
@@ -327,7 +339,7 @@ fun MindMapStudioScreen(
                     }
                 }
 
-                if (state.nodes.isEmpty()) {
+                if (content.nodes.isEmpty()) {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = SlateSurface.copy(alpha = 0.92f)),
                         modifier = Modifier.align(Alignment.Center).padding(24.dp),
@@ -354,7 +366,7 @@ fun MindMapStudioScreen(
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
-                value = state.lyrics,
+                value = content.lyrics,
                 onValueChange = vm::onLyricsChange,
                 label = { Text("Lyric / Poem Scratchpad (saved to studio.db)") },
                 modifier = Modifier.weight(1f),
@@ -362,8 +374,8 @@ fun MindMapStudioScreen(
             )
             Card(colors = CardDefaults.cardColors(containerColor = SlateSurface)) {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("${state.syllableCount}", color = RhymeCyan, fontWeight = FontWeight.Bold)
-                    Text(if (state.estimatedWords > 0) "syllables (est.)" else "syllables", color = InkMuted, fontSize = 10.sp)
+                    Text("${content.syllableCount}", color = RhymeCyan, fontWeight = FontWeight.Bold)
+                    Text(if (content.estimatedWords > 0) "syllables (est.)" else "syllables", color = InkMuted, fontSize = 10.sp)
                 }
             }
         }
@@ -371,15 +383,15 @@ fun MindMapStudioScreen(
         val speaking by vm.isSpeaking.collectAsStateWithLifecycle()
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
-                onClick = { onSpeakText(state.lyrics) },
-                enabled = state.lyrics.isNotBlank(),
+                onClick = { onSpeakText(content.lyrics) },
+                enabled = content.lyrics.isNotBlank(),
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(horizontal = 8.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = LivingGold, contentColor = ObsidianBg),
             ) { Text("Read Cadence", maxLines = 1, softWrap = false) }
             Button(
                 onClick = vm::spitFlow,
-                enabled = state.flowLine.isNotBlank() && state.flowAnalysis != null,
+                enabled = content.flowLine.isNotBlank() && content.flowAnalysis != null,
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(horizontal = 8.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = LivingGold, contentColor = ObsidianBg),
@@ -447,6 +459,15 @@ private fun StudioNodeCard(
 @Composable
 private fun PocketAndFlowCard(vm: StudioViewModel) {
     val state by vm.uiState.collectAsStateWithLifecycle()
+    // P5: exhaustive resolution; this card only needs the content — the
+    // error banner lives on the main screen. `when (val s = state)`:
+    // `state` is a delegated property, which the compiler will not
+    // smart-cast — the fresh local `s` it is.
+    val content: StudioViewModel.UiState.Ready = when (val s = state) {
+        is StudioViewModel.UiState.Loading -> s.content
+        is StudioViewModel.UiState.Ready -> s
+        is StudioViewModel.UiState.Error -> s.content
+    }
     val running by vm.metronomeRunning.collectAsStateWithLifecycle()
     val metronomeBeat by vm.metronomeBeat.collectAsStateWithLifecycle()
     val speechBeat by vm.activeBeatIndex.collectAsStateWithLifecycle()
@@ -457,14 +478,14 @@ private fun PocketAndFlowCard(vm: StudioViewModel) {
             TextButton(onClick = vm::toggleMetronome, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) {
                 Text(if (running) "Stop" else "Play", maxLines = 1, softWrap = false)
             }
-            TextButton(onClick = { vm.setBpm(state.bpm - 5) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("−5") }
-            Text("${state.bpm} BPM", color = InkPrimary, maxLines = 1, modifier = Modifier.weight(1.5f), textAlign = TextAlign.Center)
-            TextButton(onClick = { vm.setBpm(state.bpm + 5) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("+5") }
+            TextButton(onClick = { vm.setBpm(content.bpm - 5) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("−5") }
+            Text("${content.bpm} BPM", color = InkPrimary, maxLines = 1, modifier = Modifier.weight(1.5f), textAlign = TextAlign.Center)
+            TextButton(onClick = { vm.setBpm(content.bpm + 5) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("+5") }
             TextButton(onClick = vm::tapTempo, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("Tap") }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            state.flowPattern.beats.forEachIndexed { index, target ->
-                val slot = state.flowAnalysis?.slots?.getOrNull(index)
+            content.flowPattern.beats.forEachIndexed { index, target ->
+                val slot = content.flowAnalysis?.slots?.getOrNull(index)
                 val accent = when {
                     activeBeat == index -> LivingGold
                     slot?.status == BeatStatus.OVER -> DoubletCoral
@@ -493,7 +514,7 @@ private fun PocketAndFlowCard(vm: StudioViewModel) {
         ) {
             FlowPattern.PRESETS.forEach { pattern ->
                 FilterChip(
-                    selected = state.flowPattern.beats == pattern.beats,
+                    selected = content.flowPattern.beats == pattern.beats,
                     onClick = { vm.selectFlowPattern(pattern) },
                     label = { Text(pattern.name, maxLines = 1, softWrap = false, fontSize = 11.sp) },
                 )

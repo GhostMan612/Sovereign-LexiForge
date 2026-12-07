@@ -63,16 +63,75 @@ class EtymologyViewModel internal constructor(
     private var pendingBloomedNodeIds: Set<Long> = emptySet()
 
 @Immutable
-    data class UiState(
-        val seedWord: String = "",
-        val nodes: List<EtymologyNode> = emptyList(),
-        val bloomedCousins: Map<Long, List<EtymologyNode>> = emptyMap(),
-        val selectedNode: EtymologyNode? = null,
-        val isLoading: Boolean = false,
-        val error: String? = null,
-    )
+sealed interface UiState {
+    /**
+     * P5: sealed state shape. The stored state is one of Loading / Ready /
+     * Error — a load in flight and an error can no longer coexist, and
+     * neither can be combined with stale content of the wrong kind.
+     *
+     * The interface also carries read-only derived views of the old flat
+     * fields ([seedWord], [nodes], [isLoading], [error], …) so existing
+     * readers (MainActivity sync, VM-internal logic, tests) keep compiling:
+     * they are views, not stored state — Loading reports `isLoading = true`
+     * and `error = null`, Error reports its message, Ready reports its
+     * content. Screens must branch on the variants with an exhaustive
+     * `when`, never on these views.
+     */
+    val seedWord: String
+    val nodes: List<EtymologyNode>
+    val bloomedCousins: Map<Long, List<EtymologyNode>>
+    val selectedNode: EtymologyNode?
+    val isLoading: Boolean
+    val error: String?
 
-    private val _uiState = MutableStateFlow(UiState())
+    /** A trace is in flight; [content] is the seed being traced (nodes cleared). */
+    data class Loading(val content: Ready) : UiState {
+        override val seedWord get() = content.seedWord
+        override val nodes get() = content.nodes
+        override val bloomedCousins get() = content.bloomedCousins
+        override val selectedNode get() = content.selectedNode
+        override val isLoading = true
+        override val error: String? = null
+    }
+
+    data class Ready(
+        override val seedWord: String = "",
+        override val nodes: List<EtymologyNode> = emptyList(),
+        override val bloomedCousins: Map<Long, List<EtymologyNode>> = emptyMap(),
+        override val selectedNode: EtymologyNode? = null,
+    ) : UiState {
+        override val isLoading = false
+        override val error: String? = null
+    }
+
+    /** [content] is the seed that failed to trace (nodes empty, as before). */
+    data class Error(val message: String, val content: Ready) : UiState {
+        override val seedWord get() = content.seedWord
+        override val nodes get() = content.nodes
+        override val bloomedCousins get() = content.bloomedCousins
+        override val selectedNode get() = content.selectedNode
+        override val isLoading = false
+        override val error get() = message
+    }
+}
+
+/** Applies [transform] to the Ready content carried by any variant. */
+private fun EtymologyViewModel.UiState.withContent(
+    transform: EtymologyViewModel.UiState.Ready.() -> EtymologyViewModel.UiState.Ready,
+): EtymologyViewModel.UiState = when (this) {
+    is EtymologyViewModel.UiState.Loading -> copy(content = content.transform())
+    is EtymologyViewModel.UiState.Ready -> transform()
+    is EtymologyViewModel.UiState.Error -> copy(content = content.transform())
+}
+
+/** The Ready content carried by any variant (Loading/Error unwrap to it). */
+private fun EtymologyViewModel.UiState.asReady(): EtymologyViewModel.UiState.Ready = when (this) {
+    is EtymologyViewModel.UiState.Loading -> content
+    is EtymologyViewModel.UiState.Ready -> this
+    is EtymologyViewModel.UiState.Error -> content
+}
+
+    private val _uiState: MutableStateFlow<UiState> = MutableStateFlow(UiState.Ready())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
     private var loadJob: Job? = null
     private var bloomJob: Job? = null
@@ -117,16 +176,9 @@ class EtymologyViewModel internal constructor(
         savedStateHandle?.set(SEED_WORD_KEY, word)
         loadJob?.cancel()
         bloomJob?.cancel()
-        _uiState.update {
-            it.copy(
-                seedWord = word,
-                nodes = emptyList(),
-                bloomedCousins = emptyMap(),
-                selectedNode = null,
-                isLoading = true,
-                error = null,
-            )
-        }
+        // P5: Loading carries the seed being traced; nodes/blooms/selection
+        // are cleared exactly as the old copy() did.
+        _uiState.value = UiState.Loading(UiState.Ready(seedWord = word))
         loadJob = viewModelScope.launch {
             val dossier = try {
                 withContext(ioDispatcher) { lexicon.lookupDossier(word) }
@@ -137,9 +189,10 @@ class EtymologyViewModel internal constructor(
             }
             ensureActive()
             if (dossier == null) {
-                _uiState.update {
-                    it.copy(isLoading = false, error = "$word has no etymology entry in the local lexicon.")
-                }
+                _uiState.value = UiState.Error(
+                    "$word has no etymology entry in the local lexicon.",
+                    UiState.Ready(seedWord = word),
+                )
                 return@launch
             }
             val nodes = try {
@@ -150,7 +203,7 @@ class EtymologyViewModel internal constructor(
                 emptyList()
             }
             ensureActive()
-            _uiState.update { it.copy(seedWord = dossier.lemma, nodes = nodes, isLoading = false) }
+            _uiState.value = UiState.Ready(seedWord = dossier.lemma, nodes = nodes)
             applyPendingRestore(word, nodes)
         }
     }
@@ -170,7 +223,7 @@ class EtymologyViewModel internal constructor(
         pendingBloomedNodeIds = emptySet()
         val selected = selectedId?.let { id -> nodes.firstOrNull { it.id == id } }
         selected?.let {
-            _uiState.update { state -> state.copy(selectedNode = it) }
+            _uiState.update { state -> state.withContent { copy(selectedNode = it) } }
             saveSelection()
         }
         bloomedIds.forEach { id -> nodes.firstOrNull { it.id == id }?.let { bloom(it) } }
@@ -189,17 +242,17 @@ class EtymologyViewModel internal constructor(
     }
 
     fun select(node: EtymologyNode) {
-        _uiState.update { it.copy(selectedNode = node) }
+        _uiState.update { it.withContent { copy(selectedNode = node) } }
         // P4: persist the selection so process death restores it.
         saveSelection()
     }
 
     /** Tap an ancestor to expand/collapse its modern English descendants. */
     fun toggleBloom(node: EtymologyNode) {
-        _uiState.update { it.copy(selectedNode = node) }
+        _uiState.update { it.withContent { copy(selectedNode = node) } }
         saveSelection()
         if (_uiState.value.bloomedCousins.containsKey(node.id)) {
-            _uiState.update { it.copy(bloomedCousins = it.bloomedCousins - node.id) }
+            _uiState.update { it.withContent { copy(bloomedCousins = bloomedCousins - node.id) } }
             saveBloomedIds()
             return
         }
@@ -218,7 +271,7 @@ class EtymologyViewModel internal constructor(
                 emptyList()
             }
             ensureActive()
-            _uiState.update { it.copy(bloomedCousins = it.bloomedCousins + (node.id to cousins)) }
+            _uiState.update { it.withContent { copy(bloomedCousins = bloomedCousins + (node.id to cousins)) } }
             saveBloomedIds()
         }
     }

@@ -48,6 +48,35 @@ fun VoiceOrbOverlay(
     onHintPicked: (String) -> Unit = {},
     ttsError: String? = null,
 ) {
+    // P5: the sealed VoiceUiState is resolved exhaustively here — the phase
+    // locals drive the button / status / banner lines, while the turn
+    // record (transcript / reply / tool events / suggestions) is shared by
+    // every phase and is read from `state` directly below. No `else`: a
+    // new variant breaks the build here.
+    val isListening: Boolean
+    val isGenerating: Boolean
+    val isReconnecting: Boolean
+    val errorMessage: String?
+    val opensSettings: Boolean
+    when (state) {
+        is VoiceUiState.Idle -> {
+            isListening = false; isGenerating = false; isReconnecting = false
+            errorMessage = null; opensSettings = state.requiresModelSetup
+        }
+        is VoiceUiState.Listening -> {
+            isListening = true; isGenerating = false; isReconnecting = state.isReconnecting
+            errorMessage = null; opensSettings = false
+        }
+        is VoiceUiState.Generating -> {
+            isListening = false; isGenerating = true; isReconnecting = false
+            errorMessage = null; opensSettings = false
+        }
+        is VoiceUiState.Error -> {
+            isListening = false; isGenerating = false; isReconnecting = false
+            errorMessage = state.message
+            opensSettings = state.opensSettings || state.requiresModelSetup
+        }
+    }
     Card(
         colors = CardDefaults.cardColors(containerColor = SlateSurface),
         border = BorderStroke(1.dp, SlantViolet),
@@ -61,17 +90,17 @@ fun VoiceOrbOverlay(
             Spacer(Modifier.height(10.dp))
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = if (state.isListening) onStop else onListen) {
-                    Text(if (state.isListening) "Stop" else "Speak")
+                Button(onClick = if (isListening) onStop else onListen) {
+                    Text(if (isListening) "Stop" else "Speak")
                 }
                 OutlinedButton(onClick = onDismiss) { Text("Close") }
             }
 
-            if (state.isGenerating) {
+            if (isGenerating) {
                 Spacer(Modifier.height(6.dp))
                 Text("Generating on-device…", color = LivingGold)
             }
-            if (state.isReconnecting) {
+            if (isReconnecting) {
                 Spacer(Modifier.height(6.dp))
                 Text("Reconnecting…", color = LivingGold)
             }
@@ -87,12 +116,12 @@ fun VoiceOrbOverlay(
                 Spacer(Modifier.height(6.dp))
                 Text("Tools: ${state.toolEvents.joinToString(", ")}", color = InkMuted)
             }
-            if (state.error != null) {
+            if (errorMessage != null) {
                 Spacer(Modifier.height(6.dp))
-                Text(state.error, color = DoubletCoral)
+                Text(errorMessage, color = DoubletCoral)
             }
             ttsError?.let { Spacer(Modifier.height(6.dp)); Text(it, color = DoubletCoral) }
-            if (state.requiresModelSetup || state.errorOpensSettings) {
+            if (opensSettings) {
                 OutlinedButton(onClick = onOpenSettings) { Text("Open Settings") }
             }
 
