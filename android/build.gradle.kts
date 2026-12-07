@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Glenn Lee Clark IV
 // SPDX-License-Identifier: MIT
 
-// P10: plugin versions live in gradle/libs.versions.toml — no hardcoded
+// P10: plugin versions live in android/gradle/libs.versions.toml — no hardcoded
 // version remains in this file.
 plugins {
     alias(libs.plugins.agp) apply false

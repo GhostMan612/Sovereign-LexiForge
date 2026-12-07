@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Glenn Lee Clark IV
 // SPDX-License-Identifier: MIT
 
-// P10: every dependency/plugin version lives in gradle/libs.versions.toml —
+// P10: every dependency/plugin version lives in android/gradle/libs.versions.toml —
 // no hardcoded version remains in this file. SDK levels stay inline (they
 // are config, not dependency versions); the NDK/CMake pins are catalog
 // versions (libs.versions.ndk / libs.versions.cmake).
@@ -126,7 +126,7 @@ dependencies {
     implementation(libs.compose.material.icons.extended)
 
     // Room (User Studio DB: studio.db). Version + bump rationale live in
-    // gradle/libs.versions.toml (room = 2.8.5, PB-P1 fallback).
+    // android/gradle/libs.versions.toml (room = 2.8.5, PB-P1 fallback).
     // room-ktx is an empty artifact since 2.7 (merged into room-runtime);
     // the line is kept so the diff stays a one-line version bump.
     implementation(libs.room.runtime)
