@@ -1,113 +1,101 @@
-# REPO_STATE — Sovereign-LexiForge (updated 6 Dec 2026)
+# REPO_STATE — Sovereign-LexiForge (updated 7 Dec 2026)
 
 Offline Android etymology app (Kotlin, GGUF local-AI engine, ETL-built
-lexicon). State as of 6 Dec 2026, after the Phase 2 handbook merge run
-and the closeout merge (PR #68).
+lexicon). State as of 7 Dec 2026, after the full recursive reconciliation
+(Glenn, 6 Dec ~18:30 CST: "fully reconcile, fix as much as you can, merge
+green PRs, spec the rest; code work, not docs-only").
 
 ## Head
-- **Main:** `30cee06` — "Merge pull request #68 from
-  GhostMan612/docs/knowledge-base-2026-12-06" (6 Dec 2026).
-  PR #68: closeout decisions + repo state snapshot (4 files).
-- **Default branch:** `main`.
+- **Main:** `1f78dccf` — "Merge pull request #156 from
+  GhostMan612/p12-turbine-flow-sequences" (7 Dec 2026, 00:30 CST).
+- **Default branch:** `main`. Main CI (etl-tests + android-unit-tests)
+  green on the head.
 
-## Phase 2 merge run (6 Dec 2026, under the standing mandate)
-Main `e3191d8` → `30cee06`. Merged, all CI-green on the PR head and
-MERGEABLE/CLEAN, squash-merged, branches pruned after confirmation:
-- #24 Kotlin Android 10-Pack (`7d69be8`), #32 Android Graphics +
-  Git/CI-CD (`63a635b`), #33 QA (`0de251d`), #34 Performance Profiling
-  (`4c195f1`), #35 MCP Servers (`0801f02`), #38 Gradle/NDK (`493538b`),
-  #39 Audio (`d63b632`), #40 Offline KG (`c340eb3`), #41 SQL/SQLite
-  (`9608a01`), #42 Testing/QA v1.2 (`8261e2f`), #43 Android Security
-  (`ec3f595`), #47 Play Billing (`5bb7ce5`), #48 OSINT v1.1 (`548c1a4`),
-  #49 Offline Doc Publishing (`87363a9`), #50 OSS Licensing v1.1
-  (`09fbce0`), #51 Multimedia (`ce59ce9`), #52 MCP Tool Bridges
-  (`8277444`), #53 Background v1.1 (`837237f`), #55 Flutter Play
-  Billing v1.1 (`a93b9a7`), #56 Offline Backup (`0d58bed`), #68
-  closeout (`30cee06`).
-- Also merged in the same window, outside Phase 2: #69 shared GGUF
-  model store (`.Sovereign_GGUFs`, `f08334e`) — merged by Glenn/another
-  agent while Phase 2 was running; it touches code +
-  `docs/shared-gguf-store-device-checks.md` only, no handbook README
-  overlap.
-- `docs/handbooks/README.md` is now the cumulative union of all 20
-  merged handbooks (62,953 bytes, 20 `##` sections, blob `f321280…`,
-  verified live on main; the Local AI section is absent — see #44
-  below). The README sections for #42–#53 are audit-corrected
-  transcriptions, not the raw placement texts: they drop known-false
-  claims from the raw READMEs (e.g. the OSINT "4,638,845" figure, the
-  SQL "24 pp" count). The raw mechanical union lives at
-  `~/workspace/lexiforge-phase2/union-full.md` (67,292 bytes, all 21
-  sections) — not on the repo. FLV-P1 markers verified present on main
-  (live PAD limits table, BALANCED one pack / PRO 2-pack split, C9
-  linked-token rule).
+## Reconciliation run (6–7 Dec 2026, under the standing mandate)
+Main `b567d13` → `1f78dccf`. All merges CI-green on the PR head and
+MERGEABLE/CLEAN, squash-merged with expectedHeadSha pinned, branches
+pruned after confirmation. Full ledger in the reconciliation handoff;
+heads below are merge commits.
 
-## Open pull requests: 1 — DRAFT
-| PR | Handbook | State |
-|----|----------|-------|
-| #44 | Local AI 10-Pack | RED — CI failing on head `eb44f7e` |
+- **Wave 1 remainder (resume coordinator + W1/W2):** #83 TQ-P10+QVV-P1
+  (`6d514f26`), #89 GX-P1+Q1–Q3 (`fcf54f13`), #90 D3 spec (`cbc76240`),
+  #91 closed unmerged (superseded by #83; branch pruned), #93 S13 spec
+  (`cc600f27`), #95 LA-P2 (`37959082`), #96 LC-P1 (`da886df7`), #97
+  Q4/Q5/Q6 specs (`deb81611`), #98 handbook index conformed to the raw
+  union (`b567d13`, Glenn's call), #86 TQ-P1 Robolectric spike
+  (`57fef990` — verdict doc now records PASS, correcting #78's
+  Room 2.6.1 FAIL), #87 MC-2 envelope (`fdb13397`), #92 R1+R6
+  (`4850649f`), #94 PF-2 (`94a417ee`).
+- **Staged pushes (W3):** #99 LC-P9 pyphen election LGPL-2.1-or-later
+  (`08a38671`, recommendation adopted), #101 PB-P2 release.yml spec
+  (`cff36862`), #102 OE-P5 (`df6a2377`), #103 MB-P3 (`eeedefb3`),
+  #104 OE-P1 spec + MB-P7 (`23e132bf`), #105 MB-P1 (`114840e9`),
+  #106 MB-P2 (`0c7ed536`), #107 R2 StrictMode/trim/LeakCanary
+  (`15764aa7`).
+- **Build wave (B1/B1b, B2/B2b, B3):** #108 S1 (`a85237c2`), #109 PF-3
+  (`141be791`), #110 MC-5 design doc (`1924207d`), #111 R3 spec
+  (`27c5b369`), #112 P13 spec (`dc3faf25`), #113 PF-8 (`57e8172e`),
+  #114 P15 note (`6967fe06`), #115 R4 runbook (`98e7eb66`), #116 SW-l2
+  (`f3928f3f`), #117 MM-P1 (`87c73c88`), #118 AU-P1/P15 (`038652c6`),
+  #119 BG-P2 evaluation (`a5f59626`), #120 SW-k5 (`232d5ca9`), #121
+  BG-P6 (`e0f2ee21`), #122 P10 (`2bd5d649`), #123 PF-4 (`7c5da7d6`),
+  #124 BG-P5 (`88a37515`), #125 PF-6 (`39c904f1`), #126 PF-9
+  (`076b97f2`), #127 AU-P2 (`e34d1030`), #128 BG-P1 (`5a64f191`),
+  #129 SW-D2 (`a4bce729`), #130 P4 (`c01ccbd4`), #131 PF-7
+  (`9da7655e`), #132 S2 (`723e422d`), #133 S3 (`ccac982a`), #134 R8
+  (`2860ef57`), #135 S4 (`27de9034`), #136 S5 (`d0058731`), #137 S6
+  (`c9d26f79`), #138 BG-P3 (`7b43e254`), #139 PF-5 (`eb34b4f7`),
+  #140 S7 (`70c994ef`), #141 S9 (`cbccd0d5`), #142 S12 (`62cd55cd`),
+  #143 R7 (`b42c8b91`), #146 P5 (`afe9d891`), #148 P11 (`30290b56`),
+  #149 P7 (`0811d14a`), #150 MC-3 (`3c24414c`), #151 MC-6 (`9fda1fa2`),
+  #152 MC-4 (`a9bcdf37`), #153 MC-9 (`3d4f32d8`), #154 MC-8
+  (`97942132`), #155 P9 first half (`b69454e2`), #156 P12 Turbine
+  (`1f78dccf`).
+- **Outside this reconciliation (Glenn / another chat):** #144 GGUF
+  shared-store parent → internal-storage root (`40d20500`), #147
+  revert to Documents (`7db32d48`, canonical per Glenn's reversal);
+  shared GGUF store is Documents/.Sovereign_GGUFs.
 
-#44 (Local AI 10-Pack, head `eb44f7e`): android-unit-tests fails 3/3
-attempts on the same test — `LexiconDownloadManagerTest > cancel aborts
-in-flight download...` (`LexiconDownloadManagerTest.kt:800`, 1 of 382
-failed). The same test flaked once each on #33, #51, #53, #55, #56 and
-passed on re-run; on #44 it failed three consecutive attempts, so the
-PR stays open under the merge rule (red stays open). The failure is a
-timing-sensitive cancel test, not a docs change — #44's rebase touches
-only `docs/handbooks/README.md` + the Local AI PDF. Main CI itself
-failed on the same test at `a93b9a7` (run 47693975891) — the flake is
-in the current main tree, not PR-specific. Follow-up: quarantine or
-harden the cancel test (TQ-M17 flake inventory), then re-run #44.
+## Current pins (verified on main)
+- Room **2.8.5**, Kotlin **2.2.10**, KSP **2.2.10-2.0.2**,
+  `versionName` **0.2.0-alpha**, targetSdk 35, minSdk 26.
+- `docs/handbooks/README.md` conformed to the raw union (PR #98; 21
+  `##` sections). FLV-P1 markers intact.
+- `android/app/schemas/1.json` still does NOT exist on main
+  (exportSchema=true is on; K6 laptop step open).
+- Main still NOT branch-protected (404 re-verified 7 Dec 2026).
+
+## Open pull requests: 2 — both DRAFT
+| PR | What | State |
+|----|------|-------|
+| #100 | LV-P1 license & SBOM gate (staging doc) | CI green on head `2714b7df`; gated on Glenn's D3 call (adoption order) + browser/laptop apply of the workflow file |
+| #145 | Jetpack Compose 10-Pack Masterbook (handbook placement) | Open draft, another chat's work |
 
 ## Open issues: 0
 No open issues.
 
-## Key open decisions (from the audit program, NOT RECONCILED)
-- **Masterbook closeout (6 Dec 2026)** — now on main at
-  `docs/decisions/masterbook-closeout-2026-12-06.md`. Repo-relevant:
-  Flutter D1/C9 (C9 parked until the D1 monetize product call),
-  QA D15 (one JSON file per QA run at
-  `docs/qa/runs/<date>_<sha>.json`; status
-  `pass | fail | flaky | quarantined`), Federal D11 short-load note.
-- **Audits #4–#14 NOT RECONCILED**, no green light. Headlines:
-  K1 16 KB alignment at risk (NDK r27; Play blocks API 35+ updates
-  from 1 Feb 2027); SE-M1 native-code hardening; X-M1 uninstall
-  destroys all user data, no export/backup; QA-M12 main not
-  branch-protected; SQ-M1 `ROW_NUMBER()` unsafe on minSdk 26
-  (SQLite 3.18, window functions need 3.25) — narrowed by audit #16:
-  safe on the lexicon path via bundled SQLite 3.50.1, still unsafe
-  on the Studio/Room path.
-- **Audit #15 (Local AI 10-pack lens)** NOT RECONCILED — 0 blockers,
-  5 majors / 12 minors. LA-M1 `n_threads=4` vs Dimensity 6300's
-  2 performance cores — CLOSED by PR #67 (merged 6 Dec). LA-M2 no Range
-  resume by design; LA-M3 free-space rule weaker than 1.5x.
-- **Audit #16 (Offline Document Publishing lens)** NOT RECONCILED —
-  0 blockers, 4 majors / 10 minors. DP-M1 release `.gz` written
-  before verification, non-atomically; DP-M2 build writes directly
-  to the final `.db` path; no `integrity_check` gate, no SHA-256
-  manifest on the ETL output.
-- **Audits #29/#30 (delta audits, 6 Dec 2026)** — on main as
-  `docs/testing-qa-v12-delta-audit-2026-12-06.md` (#29)
-  and `docs/flutter-play-billing-v11-delta-audit-2026-12-06.md` (#30).
-- **SE-P1 closed by PR #54** — GGUF downloads now have SHA-256
-  verification (ModelCatalog per-tier `expectedSha256`, enforced in
-  ModelDownloadManager before the atomic move).
-- **PR #36 (MC-1), #37 (PF-1), #23 (audio lifecycle)** — all merged
-  6 Dec in the Phase 1 queue.
-- **#58 §2.1 laptop leg STILL OWED** (assemble + Moto G device checks
-  for the JNI cancel work; its native C++ was never compile-verified
-  here or by CI).
-
-## Live notes
-- Local clone `~/workspace/sovereign-lexiforge-docs/voice-build/repo`
-  stays at `e3191d8` (stale); remote main is `30cee06`. No fetch/pull
-  was run for this update (no-fetch method; all state verified via
-  the GitHub API).
-- Main CI: run 47693975891 on `a93b9a7` FAILED (the cancel-test flake
-  above); runs on `0d58bed` and `30cee06` were queued at update time.
-  Main CI status is informational — PR merges proceed on PR-head green.
-
-## Snapshot
-- **Date:** 6 Dec 2026
-- **Placed by:** PR "docs: update REPO_STATE.md post-Phase-2 merges",
-  branch `docs/repo-state-post-phase2-2026-12-06`, off `origin/main`
-  (`30cee06`).
+## What remains (pointers, not a re-audit)
+- **Glenn's decisions (no recommendation on record):** LC-D1 PRO tier
+  disposition (most consequential — gates LC-P2 and any commercial
+  distribution); D3 LV-P1 adoption order; OE-D5 phonetics-dedupe
+  rebuild/re-release (Option A recommended); R2 onStop-release of the
+  GGUF engine (Option A recommended); BG-D1 vehicle pick (evaluation
+  recommends UDT); BG-P6 durable half (K6 gate + reboot-survival call);
+  SE-T2 D7 (commission a fresh SE-T2 track or explicitly defer —
+  never re-create the removed track); MM-P1 + AU-P1 ratification.
+- **Laptop / local-model spec:** `audit-2026-12-04/laptop-reconciliation-spec-2026-12-05.md`
+  §10 (7 Dec 2026 addendum) — device legs, laptop-only builds, and
+  workflow applies. Device legs include GGUF D1–D9, #58 §2.1 native
+  assemble/device check, K6 `schemas/1.json` commit + Moto G PRAGMA
+  read, AU-P2 legs, BG-P1 shedding ladder, BG-P3 device leg, S9 first
+  smoke.sh + am-kill runs.
+- **Next wave's backlog:** the deep-audit standing-findings long tail
+  (W4 re-verification queue,
+  `~/workspace/lexiforge-p3/recon-2026-12-06/w4-reverification/REVERIFICATION-QUEUE.md`,
+  624 lines; 345 open minors in scope C2 + 66 open plans in §5, all
+  with file:line evidence on main `b567d13`). Audits #24–#30 were not
+  individually re-verified in this run. `etl/push_model.py:178` has
+  the same `chmod 666` defect class SW-l2 fixed in `push_lexicon.py`.
+- **Known staleness:** `etl/test_query_plans.py` SQL snapshots omit
+  KG-P1's `path`/`instr()` cycle guard (header says so); syncing is
+  optional future work.
