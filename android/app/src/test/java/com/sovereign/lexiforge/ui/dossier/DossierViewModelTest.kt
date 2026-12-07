@@ -5,6 +5,7 @@ package com.sovereign.lexiforge.ui.dossier
 
 import android.app.Application
 import android.content.Context
+import androidx.lifecycle.SavedStateHandle
 import com.sovereign.lexiforge.data.lexicon.LexiconCursor
 import com.sovereign.lexiforge.data.lexicon.LexiconDatabase
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
@@ -387,5 +388,58 @@ class DossierViewModelTest {
         assertTrue(note.contains("Rhymes"))
         assertTrue(note.contains("related words"))
         assertTrue(note.contains("couldn't be loaded"))
+    }
+
+    // P4: after process death the VM restores the saved word instead of
+    // reloading the Word of the Day.
+    @Test fun `saved word restores instead of Word of the Day after process death`() = runTest(testDispatcher) {
+        val repo = buildRepository()
+        try {
+            val app = mockk<Application>(relaxed = true)
+            val handle = SavedStateHandle(
+                mapOf(DossierViewModel.SAVED_WORD_KEY to "vigilant"),
+            )
+            val vm = DossierViewModel(
+                app, repo, testDispatcher,
+                epochDayProvider = { 20_001L },
+                savedStateHandle = handle,
+            )
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.isWordOfTheDay)
+            assertEquals("vigilant", vm.uiState.value.dossier?.lemma)
+        } finally {
+            repo.invalidate()
+        }
+    }
+
+    // P4: selectWord persists the word into the handle; clearQuery drops it
+    // so the next cold start shows the Word of the Day again.
+    @Test fun `selectWord persists the word and clearQuery drops it`() = runTest(testDispatcher) {
+        val repo = buildRepository()
+        try {
+            val app = mockk<Application>(relaxed = true)
+            val handle = SavedStateHandle()
+            val vm = DossierViewModel(
+                app, repo, testDispatcher,
+                epochDayProvider = { 20_001L },
+                savedStateHandle = handle,
+            )
+            advanceUntilIdle()
+            assertEquals("cordial", vm.uiState.value.dossier?.lemma)
+            assertFalse(handle.contains(DossierViewModel.SAVED_WORD_KEY))
+
+            vm.selectWord("petrichor")
+            advanceUntilIdle()
+            assertEquals("petrichor", vm.uiState.value.dossier?.lemma)
+            assertEquals("petrichor", handle[DossierViewModel.SAVED_WORD_KEY])
+
+            vm.clearQuery()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.isWordOfTheDay)
+            assertEquals("cordial", vm.uiState.value.dossier?.lemma)
+            assertFalse(handle.contains(DossierViewModel.SAVED_WORD_KEY))
+        } finally {
+            repo.invalidate()
+        }
     }
 }

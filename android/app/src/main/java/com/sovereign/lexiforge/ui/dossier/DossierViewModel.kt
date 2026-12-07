@@ -7,6 +7,7 @@ import android.app.Application
 import androidx.annotation.Keep
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.sovereign.lexiforge.LexiForgeApp
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.async
@@ -43,6 +45,9 @@ class DossierViewModel internal constructor(
     private val epochDayProvider: () -> Long,
     private val voiceOutput: VoiceOutputEngine? = null,
     private val isAutoReadEnabled: () -> Boolean = { false },
+    // P4: restores the last viewed word after process death. Null in unit
+    // tests that construct the VM directly (defaults to WOTD).
+    private val savedStateHandle: SavedStateHandle? = null,
 ) : AndroidViewModel(application) {
     constructor(application: Application) : this(
         application = application,
@@ -53,9 +58,24 @@ class DossierViewModel internal constructor(
         isAutoReadEnabled = { (application as LexiForgeApp).settings.isAutoReadAfterSearchEnabled() },
     )
 
+    // P4: SavedStateViewModelFactory prefers the (Application,
+    // SavedStateHandle) constructor for AndroidViewModel subclasses.
+    constructor(application: Application, savedStateHandle: SavedStateHandle) : this(
+        application = application,
+        lexicon = (application as LexiForgeApp).lexiconRepo,
+        ioDispatcher = Dispatchers.IO,
+        epochDayProvider = { LocalDate.now().toEpochDay() },
+        voiceOutput = (application as LexiForgeApp).voiceOutput,
+        isAutoReadEnabled = { (application as LexiForgeApp).settings.isAutoReadAfterSearchEnabled() },
+        savedStateHandle = savedStateHandle,
+    )
+
     companion object {
         /** Chips shown when a typed query misses exact lookup and reverseSearch hits. */
         private const val REVERSE_MATCH_LIMIT = 8
+
+        /** P4: SavedStateHandle key for the last viewed (non-WOTD) word. */
+        const val SAVED_WORD_KEY = "dossier_word"
     }
 
     @Immutable
@@ -99,9 +119,19 @@ class DossierViewModel internal constructor(
                 }
             }
         }
-        loadWordOfTheDay()
+        // P4: restore-before-WOTD — a saved word replaces the cold-start Word
+        // of the Day, and isWordOfTheDay=false keeps the query-debounce
+        // collector below from reloading WOTD over it.
+        val savedWord = savedStateHandle?.get<String>(SAVED_WORD_KEY)?.trim()
+            ?.takeIf { it.isNotBlank() }
+        if (savedWord != null) load(savedWord, isWordOfTheDay = false, triggerAutoRead = false) else loadWordOfTheDay()
         viewModelScope.launch {
-            _query.debounce(200L)
+            // P4: drop(1) skips the StateFlow's initial "" replay. Without it
+            // the empty branch below would reload WOTD over a restored word
+            // (restored state has isWordOfTheDay=false, so the
+            // "!current.isWordOfTheDay" guard fires). A real user-clear still
+            // reaches the branch as a later "" emission and restores WOTD.
+            _query.drop(1).debounce(200L)
                 .map { it.trim() }
                 .collect { trimmed ->
                     val current = _uiState.value
@@ -183,6 +213,9 @@ class DossierViewModel internal constructor(
     }
 
     private fun loadWordOfTheDay() {
+        // P4: WOTD is the default view — drop any saved word so the next
+        // cold start (or a clearQuery) shows the new Word of the Day.
+        savedStateHandle?.remove<String>(SAVED_WORD_KEY)
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, isWordOfTheDay = true, error = null, reverseMatches = emptyList()) }
@@ -231,6 +264,10 @@ class DossierViewModel internal constructor(
     }
 
     private fun load(word: String, isWordOfTheDay: Boolean, triggerAutoRead: Boolean) {
+        // P4: persist the viewed word so process death restores it; a WOTD
+        // load drops the key, so the next cold start shows the new WOTD.
+        if (isWordOfTheDay) savedStateHandle?.remove<String>(SAVED_WORD_KEY)
+        else savedStateHandle?.set(SAVED_WORD_KEY, word)
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, word = word, isWordOfTheDay = isWordOfTheDay, error = null, companionNote = null, reverseMatches = emptyList()) }
