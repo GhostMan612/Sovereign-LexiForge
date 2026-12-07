@@ -4,8 +4,9 @@
 
 """Sideload a lexicon.db into a debuggable LexiForge install via adb run-as.
 
-The DB is staged in /data/local/tmp (world-readable) and copied with run-as,
-which avoids Android's scoped-storage restrictions on /sdcard.
+The DB is staged in /data/local/tmp (owner-only, mode 0600 — SW-l2) and
+copied into the app with a shell redirect, which avoids Android's
+scoped-storage restrictions on /sdcard.
 
 Validation (audit m24): the DB used to be adb-copied with zero checks, so a
 truncated push or a WAL-mode file would land silently and only fail later
@@ -26,6 +27,7 @@ on with the checks that did run — it never silently skips validation.
 """
 import argparse
 import hashlib
+import re
 import sqlite3
 import subprocess
 import sys
@@ -42,6 +44,41 @@ ADB_TIMEOUT_S = 600
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_DB = HERE / "lexicon.db"
+
+# SW-l2: the staged copy in /data/local/tmp must never be world-readable.
+# `adb push` creates it world-readable by default, so the mode is tightened
+# to owner-only (0600, shell UID) immediately after the push — and the copy
+# into the app runs as a shell redirect (`run-as ... sh -c 'cat >
+# files/lexicon.db' < staged`), because run-as (app UID) cannot read a 0600
+# file owned by shell. The staged copy is removed after a successful
+# install so no copy lingers in the world-readable /data/local/tmp dir.
+# The package name is interpolated into that one `sh -c` string, so it is
+# validated against a strict pattern first; anything else fails closed.
+_PACKAGE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$")
+
+
+def install_staged_copy(run, package: str, staged: str) -> None:
+    """Copy the staged DB into the app's filesDir without ever making it world-readable.
+
+    `run` is the adb runner (same call signature as in main()). The staged
+    file is owned by the shell UID, so run-as (app UID) cannot read it
+    directly: the shell opens it (0600, owner shell) and redirects it into
+    `run-as <package> sh -c 'cat > files/lexicon.db'`, which writes as the
+    app UID. The installed file is then 0644 inside the app-private filesDir
+    (unchanged — the directory itself is app-private).
+    """
+    if not _PACKAGE_RE.fullmatch(package):
+        raise SystemExit(
+            f"Refusing to interpolate unexpected package name into a shell command: {package!r}"
+        )
+    run("shell", "chmod", "600", staged)
+    run(
+        "shell",
+        "sh",
+        "-c",
+        f"run-as {package} sh -c 'cat > files/lexicon.db' < {staged}",
+    )
+    run("shell", "run-as", package, "chmod", "644", "files/lexicon.db")
 
 
 def sha256_of(path: Path) -> str:
@@ -182,17 +219,24 @@ def main() -> None:
     print(f"stopping {package} ...")
     run("shell", "am", "force-stop", package)
     if not args.reuse_device_copy:
+        # SW-l2: pre-create the staged file owner-only so that, if `adb
+        # push` preserves an existing file's mode, the copy is never
+        # world-readable even during the transfer. Whether push preserves
+        # the mode is unverified on-device; install_staged_copy() chmods
+        # 0600 again right after the push either way.
+        run("shell", "touch", staged)
+        run("shell", "chmod", "600", staged)
         print(f"pushing {args.db.stat().st_size / 1e6:.1f} MB to {staged} ...", flush=True)
         run("push", str(args.db), staged)
     else:
         print(f"reusing {staged}")
-    run("shell", "chmod", "666", staged)
-    run("shell", "run-as", package, "cp", staged, "files/lexicon.db")
-    run("shell", "run-as", package, "chmod", "644", "files/lexicon.db")
+    install_staged_copy(run, package, staged)
     # m24: the staged file is re-validated against the local file after the
     # copy, so a truncated push (or a stale --reuse-device-copy) fails here
     # instead of inside the app.
     validate_on_device(run, package, local_size, local_sha256)
+    # SW-l2: no staged copy lingers in /data/local/tmp after a successful install.
+    run("shell", "rm", "-f", staged)
     print("launching app ...")
     run("shell", "am", "start", "-n", f"{package}/.MainActivity")
     print("done")
