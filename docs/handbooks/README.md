@@ -444,3 +444,13 @@ Decisions for Glenn: D5 LexiForge downloader Pack 8 adoption (K3); D6 Pack 10 Te
 
 Working notes (tuned to this repo): `~/workspace/research_notes/local-ai-master-handbook-notes.md` (580 → 1,509 lines) on Phoenix's side.
 
+## Jetpack Compose Complete 10-Pack Masterbook
+
+- `00_Jetpack_Compose_Master_For_Dummies_Handbook_0_f9bk.pdf` — Jetpack Compose Master Handbook, all 10 packs, 63 pp (UI & Screen Architecture; Canvas HUDs, Maps & Audio/EQ; Motion, Gestures & AGSL Shaders; Architecture, StateFlow & Data; Testing, ADB QA & Release; Material 3 Theming & Adaptive; AI, Voice & Hardware Quick-Peek; Visual UI Wireframe Gallery; Full-Screen Archetypes Gallery; Master Index & Prompt-Builder)
+
+Fit here: the entire UI is Compose, so this is the one set that covers the whole UI layer. Pack 1 (screen architecture — splash via installSplashScreen before super.onCreate, drawers/sheets, orbs), Pack 2 (Canvas HUDs — the drawWithCache golden rule, compass tape, map overlays; the Root Map / Mind Map Canvas is the first place to apply it), Pack 3 (motion, gestures, AGSL), Pack 4 (StateFlow/UDF — collectAsStateWithLifecycle, the side-effects matrix), Pack 5 (Compose UI tests, 16 KB, R8, Free/Pro flavors), Pack 6 (M3 theming — surface ladder, Red Night), Pack 7 (AI/voice/hardware quick-peek — GGUF, PTT, sensors), Packs 8–9 (wireframe + archetype galleries), Pack 10 (master index + prompt templates).
+
+Corrections / gotchas that matter here: drawWithCache is the book's #1 Canvas rule — never allocate Path/Brush/Stroke inside Canvas{} on animated frames. collectAsState() is a background battery leak — always collectAsStateWithLifecycle(). AGSL RuntimeShader is API 33+ with a gradient fallback below. 16 KB alignment is a ship-blocker (zipalign -c -P 16). No overall Compose/BOM version is printed anywhere in the set.
+
+Working notes (tuned to this repo): `~/workspace/knowledge/jetpack-compose-handbook-notes.md` (404 lines) on Phoenix's side.
+
