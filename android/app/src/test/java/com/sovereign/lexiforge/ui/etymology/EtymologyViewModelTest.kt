@@ -9,29 +9,33 @@ import androidx.lifecycle.SavedStateHandle
 import com.sovereign.lexiforge.data.lexicon.EtymologyNode
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.lexicon.WordDossier
+import com.sovereign.lexiforge.test.MainDispatcherRule
 import com.sovereign.lexiforge.ui.dossier.DossierViewModel
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
-import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class EtymologyViewModelTest {
-    private val dispatcher = StandardTestDispatcher()
+    // R8: shared Main-dispatcher rule (StandardTestDispatcher) replaces the
+    // hand-rolled setMain/resetMain block. The background collector below
+    // is the ONE documented Unconfined exception (see the comment there):
+    // it must subscribe before the dossier's Word-of-the-Day load
+    // completes, and with Standard the launch queues behind that load and
+    // the sync is missed (CI run 47734758401).
+    @get:Rule val mainDispatcherRule = MainDispatcherRule()
+    private val dispatcher get() = mainDispatcherRule.testDispatcher
     private val app = mockk<Application>(relaxed = true)
     private val lexicon = mockk<LexiconRepository>(relaxed = true)
     private val ancestor = EtymologyNode(10, 1, "derived", "la", "Latin", "cor", "heart", null)
@@ -44,12 +48,9 @@ class EtymologyViewModelTest {
     )
 
     @Before fun setUp() {
-        Dispatchers.setMain(dispatcher)
         every { lexicon.lookupDossier(any()) } answers { dossier(firstArg()) }
         every { lexicon.traceEtymology(any()) } returns listOf(ancestor)
     }
-
-    @After fun tearDown() = Dispatchers.resetMain()
 
     private fun vm() = EtymologyViewModel(app, lexicon, dispatcher)
 
@@ -67,6 +68,13 @@ class EtymologyViewModelTest {
         every { lexicon.wordOfTheDay(any()) } returns "cordial"
         val roots = vm()
         val dossier = DossierViewModel(app, lexicon, dispatcher, epochDayProvider = { 20_001 })
+        // R8 exception: Unconfined, not the rule's Standard dispatcher. The
+        // collector must subscribe to dossier.uiState BEFORE the dossier's
+        // Word-of-the-Day load completes, so it observes the null -> lemma
+        // transition and syncs it into the roots. With Standard the launch
+        // queues behind the load job and the sync is missed (the WOTD
+        // assertion at the end of this test fails — CI run 47734758401).
+        // Unconfined executes the subscription eagerly at launch time.
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             dossier.uiState.map { it.dossier?.lemma }.distinctUntilChanged().collect(roots::syncActiveWord)
         }

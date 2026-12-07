@@ -10,6 +10,7 @@ import com.sovereign.lexiforge.data.lexicon.WordSense
 import com.sovereign.lexiforge.voice.AndroidVoiceInputEngine
 import com.sovereign.lexiforge.voice.AndroidVoiceOutputEngine
 import com.sovereign.lexiforge.voice.SoundscapeManager
+import com.sovereign.lexiforge.test.MainDispatcherRule
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.just
@@ -17,33 +18,23 @@ import io.mockk.mockk
 import io.mockk.runs
 import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AiVoiceViewModelTest {
-    private val testDispatcher = StandardTestDispatcher()
-
-    @Before fun setUp() {
-        Dispatchers.setMain(testDispatcher)
-    }
-
-    @After fun tearDown() {
-        Dispatchers.resetMain()
-    }
+    // R8: shared Main-dispatcher rule (StandardTestDispatcher) replaces the
+    // hand-rolled setMain/resetMain block.
+    @get:Rule val mainDispatcherRule = MainDispatcherRule()
+    private val testDispatcher get() = mainDispatcherRule.testDispatcher
 
     private fun buildApp(
         orchestrator: AiOrchestrator,
