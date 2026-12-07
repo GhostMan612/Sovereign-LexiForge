@@ -102,28 +102,22 @@ fun MindMapStudioScreen(
     val state by vm.uiState.collectAsStateWithLifecycle()
     // P5: exhaustive resolution (see the main screen above); this card only
     // needs the content — the error banner lives on the main screen.
-    val content: StudioViewModel.UiState.Ready = when (state) {
-        is StudioViewModel.UiState.Loading -> state.content
-        is StudioViewModel.UiState.Ready -> state
-        is StudioViewModel.UiState.Error -> state.content
+    val content: StudioViewModel.UiState.Ready = when (val s = state) {
+        is StudioViewModel.UiState.Loading -> s.content
+        is StudioViewModel.UiState.Ready -> s
+        is StudioViewModel.UiState.Error -> s.content
     }
     // P5: the sealed UiState is resolved exhaustively here — Loading shows
     // the (empty) map, Ready shows it, Error shows it plus the banner.
     // No `else`: a new variant breaks the build here. The rest of the body
     // reads the resolved content, never the variants. (This screen never
     // used `isLoading`: the initial load renders the empty map, as before.)
-    val content: StudioViewModel.UiState.Ready
-    val errorMessage: String?
-    when (state) {
-        is StudioViewModel.UiState.Loading -> {
-            content = state.content; errorMessage = null
-        }
-        is StudioViewModel.UiState.Ready -> {
-            content = state; errorMessage = null
-        }
-        is StudioViewModel.UiState.Error -> {
-            content = state.content; errorMessage = state.message
-        }
+    // `when (val s = state)`: `state` is a delegated property, which
+    // the compiler will not smart-cast — the fresh local `s` it is.
+    val (content, errorMessage) = when (val s = state) {
+        is StudioViewModel.UiState.Loading -> s.content to null
+        is StudioViewModel.UiState.Ready -> s to null
+        is StudioViewModel.UiState.Error -> s.content to s.message
     }
     val haptic = LocalHapticFeedback.current
     var scale by remember { mutableFloatStateOf(0.55f) }

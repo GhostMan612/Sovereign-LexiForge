@@ -181,19 +181,12 @@ fun EtymologyMapScreen(
     // the seed being traced, Ready shows the chain, Error shows the seed
     // plus the message. No `else`: a new variant breaks the build here.
     // The rest of the body reads the resolved content, never the variants.
-    val content: EtymologyViewModel.UiState.Ready
-    val showLoading: Boolean
-    val errorMessage: String?
-    when (state) {
-        is EtymologyViewModel.UiState.Loading -> {
-            content = state.content; showLoading = true; errorMessage = null
-        }
-        is EtymologyViewModel.UiState.Ready -> {
-            content = state; showLoading = false; errorMessage = null
-        }
-        is EtymologyViewModel.UiState.Error -> {
-            content = state.content; showLoading = false; errorMessage = state.message
-        }
+    // `when (val s = state)`: `state` is a delegated property, which
+    // the compiler will not smart-cast — the fresh local `s` it is.
+    val (content, showLoading, errorMessage) = when (val s = state) {
+        is EtymologyViewModel.UiState.Loading -> Triple(s.content, true, null)
+        is EtymologyViewModel.UiState.Ready -> Triple(s, false, null)
+        is EtymologyViewModel.UiState.Error -> Triple(s.content, false, s.message)
     }
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current

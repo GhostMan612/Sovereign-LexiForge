@@ -88,19 +88,12 @@ fun WordDossierScreen(
     // shows its content plus the message banner. No `else`: a new variant
     // breaks the build here. The rest of the body reads the resolved
     // content, never the variants.
-    val content: DossierViewModel.UiState.Ready
-    val showLoading: Boolean
-    val errorMessage: String?
-    when (state) {
-        is DossierViewModel.UiState.Loading -> {
-            content = state.content; showLoading = true; errorMessage = null
-        }
-        is DossierViewModel.UiState.Ready -> {
-            content = state; showLoading = false; errorMessage = null
-        }
-        is DossierViewModel.UiState.Error -> {
-            content = state.content; showLoading = false; errorMessage = state.message
-        }
+    // `when (val s = state)`: `state` is a delegated property, which
+    // the compiler will not smart-cast — the fresh local `s` it is.
+    val (content, showLoading, errorMessage) = when (val s = state) {
+        is DossierViewModel.UiState.Loading -> Triple(s.content, true, null)
+        is DossierViewModel.UiState.Ready -> Triple(s, false, null)
+        is DossierViewModel.UiState.Error -> Triple(s.content, false, s.message)
     }
     val isSpeaking by voiceOutput.isSpeaking.collectAsStateWithLifecycle()
     var activeReadSection by remember(content.dossier?.lemma) { mutableStateOf<String?>(null) }

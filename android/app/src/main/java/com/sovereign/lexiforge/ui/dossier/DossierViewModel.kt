@@ -251,7 +251,7 @@ class DossierViewModel internal constructor(
     fun clearQuery() {
         voiceOutput?.stop()
         _query.value = ""
-        _uiState.update { UiState.Ready(it.asReady().copy(query = "", isWordOfTheDay = true, reverseMatches = emptyList())) }
+        _uiState.update { it.asReady().copy(query = "", isWordOfTheDay = true, reverseMatches = emptyList()) }
         loadWordOfTheDay()
     }
 
@@ -266,7 +266,7 @@ class DossierViewModel internal constructor(
             voiceOutput?.stop()
         }
         _query.value = trimmed
-        _uiState.update { UiState.Ready(it.asReady().copy(query = trimmed, word = trimmed, isWordOfTheDay = false, reverseMatches = emptyList())) }
+        _uiState.update { it.asReady().copy(query = trimmed, word = trimmed, isWordOfTheDay = false, reverseMatches = emptyList()) }
         load(trimmed, isWordOfTheDay = false, triggerAutoRead = allowAutoRead)
     }
 
@@ -337,16 +337,14 @@ class DossierViewModel internal constructor(
             if (dailyOutcome.isNullOrBlank()) {
                 val seedWords = currentStarterSeedWords()
                 _uiState.update {
-                    UiState.Ready(
-                        it.asReady().copy(
-                            isWordOfTheDay = true,
-                            dossier = null,
-                            rhymes = emptyList(),
-                            ontology = emptyList(),
-                            reverseMatches = emptyList(),
-                            starterSeedWords = seedWords,
-                            quarantineNotice = currentQuarantineNotice(),
-                        ),
+                    it.asReady().copy(
+                        isWordOfTheDay = true,
+                        dossier = null,
+                        rhymes = emptyList(),
+                        ontology = emptyList(),
+                        reverseMatches = emptyList(),
+                        starterSeedWords = seedWords,
+                        quarantineNotice = currentQuarantineNotice(),
                     )
                 }
                 return@launch
@@ -508,8 +506,7 @@ class DossierViewModel internal constructor(
         kotlin.coroutines.coroutineContext.ensureActive()
         val seedWords = currentStarterSeedWords()
         _uiState.update {
-            UiState.Ready(
-                it.asReady().copy(
+            it.asReady().copy(
                     word = dossier.lemma,
                     isWordOfTheDay = isWordOfTheDay,
                     dossier = dossier,
@@ -525,7 +522,6 @@ class DossierViewModel internal constructor(
                     ontologyFailure != null -> "Related words couldn't be loaded."
                     else -> null
                     },
-                ),
             )
         }
         if (!isWordOfTheDay && triggerAutoRead && isAutoReadEnabled() && voiceOutput?.isSpeaking?.value != true) {
