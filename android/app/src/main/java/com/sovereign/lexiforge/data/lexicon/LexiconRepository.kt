@@ -772,7 +772,20 @@ class LexiconRepository internal constructor(
             openReadOnly(tmp).use { candidate ->
                 validateOpenDatabase(candidate, source = "Bundled")
             }
-            if (!tmp.renameTo(dbFile)) error("Could not move lexicon.db into place")
+            // X-m13 (folded into R2): atomic move instead of plain renameTo
+            // — the temp file was already fd.sync()d after the copy above,
+            // so the move is the only remaining non-atomic step. Falls back
+            // to a plain move where the filesystem does not support it.
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    dbFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), dbFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
             true
         }.onFailure { error ->
             logWarn("Bundled lexicon asset could not be installed", error)
@@ -1198,3 +1211,4 @@ class LexiconRepository internal constructor(
         }
     }
 }
+
