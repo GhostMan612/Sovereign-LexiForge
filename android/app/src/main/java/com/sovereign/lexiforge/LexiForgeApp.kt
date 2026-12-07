@@ -283,6 +283,12 @@ class LexiForgeApp : Application() {
 
     /** Startup wiring, split out so onCreate() can time it as one slice. */
     private fun initApp() {
+        // D11 (global shared GGUF path, hardened status quo): recover a
+        // persisted SAF grant whose stored URI was lost (e.g. app data
+        // was cleared) instead of re-prompting. Best-effort — never
+        // crashes startup; a failed recovery just means the user re-picks
+        // when they next open the model screen.
+        runCatching { sharedGgufStore.recoverGrantIfNeeded() }
         // MC-8 (MC-m13): sweep stale temp files once at startup, before
         // any manager exists to (lazily) sweep its own. The sweep is a
         // pure companion function on LexiconDownloadManager — no manager
