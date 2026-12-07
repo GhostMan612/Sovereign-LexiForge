@@ -36,6 +36,12 @@ for the record; it does not stand as the verdict.
 - Re-verified on the rebased head by the CI run on this PR (see PR #86
   checks) under main's Room 2.8.5 pin.
 
+### The S1 suite (PR #108)
+
+- `android/app/src/test/java/com/sovereign/lexiforge/data/studio/StudioDaoJvmTest.kt` — 21 real-Room DAO tests on this exact config (Room 2.8.5, Robolectric 4.14.1, `@Config(sdk = [34])`): `ensureMap`/`setBpm`/`updateBpm`, `pinWord` seed/branch/idempotent/blank/custom-type, Upsert-not-REPLACE map re-save, `replaceLyrics`, `observe*` Flows, `deleteNodeWithEdges` seed promotion (SW-l10) and reseed-after-last-delete, `getOldestNode`/`promoteToSeed`.
+- CI run **47729899818**, PR #108 head `4cbb71e`, 7 Dec 2026 — both jobs success (`android-unit-tests` 481 tests, 1 skipped; `etl-tests`). The run's only failure on the first head (`fa40423`) was a test bug, not the config: the `getOldestNode` test inserted nodes for map 19 without a parent `MindMapEntity` and hit the FK constraint; fixed by upserting the map first.
+- `StudioDatabase.kt`'s `PRAGMA_STATEMENTS` comment (which still said Room cannot open on the JVM) is corrected in the same PR.
+
 ### Consequence for S1
 
 - **S1 is a JVM suite.** The 19 DAO tests (and BU-P5's DB gates) run in

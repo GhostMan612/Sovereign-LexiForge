@@ -35,8 +35,11 @@ abstract class StudioDatabase : RoomDatabase() {
          * Do NOT copy this block onto the lexicon open path: the shipped
          * read-only asset is DELETE-by-design with its own validation gate.
          * Kept as a list so the JVM test can execute the exact shipped
-         * statements against real SQLite (Room itself cannot open on the JVM
-         * at Room 2.6.1 — see docs/qa/jvm-room-spike.md).
+         * statements against real SQLite — and so the Robolectric real-Room
+         * suite (S1, StudioDaoJvmTest.kt; spike verdict PASS at Room 2.8.5,
+         * docs/qa/jvm-room-spike.md) can assert them through a real
+         * in-memory Room DB. The pre-spike note that Room cannot open on
+         * the JVM is superseded by that verdict.
          */
         val PRAGMA_STATEMENTS: List<String> = listOf(
             "PRAGMA journal_mode = WAL",
