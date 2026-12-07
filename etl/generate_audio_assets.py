@@ -14,9 +14,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import subprocess
 import tempfile
 from pathlib import Path
+
+from subprocess_util import main_with_timeout_exit, run_checked
 
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "manifests" / "tcs_audio_manifest.json"
@@ -157,10 +158,13 @@ def main() -> None:
             with tempfile.TemporaryDirectory() as tmp:
                 wav = Path(tmp) / f"{cue_id}.wav"
                 sf.write(wav, data.astype("float32"), sr, format="WAV", subtype="PCM_16")
-                subprocess.run(
+                # MB-P3: the ffmpeg encode is bounded (a hung encode is
+                # killed with its process group) and runs with the minimal
+                # environment instead of the operator's full one.
+                run_checked(
                     [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error",
                      "-i", str(wav), "-c:a", "libvorbis", "-q:a", "5", str(tmp_ogg)],
-                    check=True,
+                    timeout_s=600, check=True,
                 )
             size = publish_ogg(tmp_ogg, target)
         finally:
@@ -169,4 +173,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main_with_timeout_exit(main))

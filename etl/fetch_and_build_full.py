@@ -15,15 +15,25 @@ import hashlib
 import os
 import shutil
 import sqlite3
-import subprocess
 import sys
 import urllib.request
 from pathlib import Path
+
+from subprocess_util import main_with_timeout_exit, minimal_env, run_checked
 
 HERE = Path(__file__).resolve().parent
 RAW = HERE / "raw"
 DB = HERE / "lexicon.db"
 GZ = HERE / "lexicon.db.gz"
+
+# MB-P3 wall-clock bounds for the child processes (seconds). The build
+# is multi-hour by design, so its bound is generous (6 h) — it exists
+# to reap a hung build, not to rush a slow one. The probe is a quick
+# smoke check; pip/wn downloads get 15 minutes each.
+PROBE_TIMEOUT_S = 300
+PIP_TIMEOUT_S = 900
+WN_TIMEOUT_S = 900
+BUILD_TIMEOUT_S = 21600
 
 SOURCES = {
     "kaikki.org-dictionary-English.jsonl.gz":
@@ -130,10 +140,14 @@ def report() -> None:
 
     for word in PROBE_WORDS:
         print(f"\nverifying '{word}':", flush=True)
-        result = subprocess.run(
+        # MB-P3: bounded, process-group-reaped, minimal-env probe. The
+        # full operator environment is no longer passed through — only
+        # the allow-list plus PYTHONIOENCODING.
+        result = run_checked(
             [sys.executable, str(HERE / "test_queries.py"), "--db", str(DB), "--word", word],
-            cwd=HERE, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            env=dict(os.environ, PYTHONIOENCODING="utf-8"),
+            timeout_s=PROBE_TIMEOUT_S, cwd=HERE, capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
+            env=minimal_env(extra={"PYTHONIOENCODING": "utf-8"}),
         )
         print(result.stdout.strip() or "(no output)")
         if result.returncode:
@@ -160,8 +174,10 @@ def main() -> None:
         cmu = download("cmudict.dict", SOURCES["cmudict.dict"])
         if not args.skip_oewn:
             print("installing/updating Open English WordNet (oewn:2024) ...", flush=True)
-            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", str(HERE / "requirements.txt")], check=True)
-            subprocess.run([sys.executable, "-m", "wn", "download", "oewn:2024"], check=True)
+            run_checked([sys.executable, "-m", "pip", "install", "-q", "-r", str(HERE / "requirements.txt")],
+                        timeout_s=PIP_TIMEOUT_S, check=True)
+            run_checked([sys.executable, "-m", "wn", "download", "oewn:2024"],
+                        timeout_s=WN_TIMEOUT_S, check=True)
     else:
         kaikki = RAW / "kaikki.org-dictionary-English.jsonl.gz"
         cmu = RAW / "cmudict.dict"
@@ -176,7 +192,7 @@ def main() -> None:
     ]
     if args.skip_oewn:
         command.append("--skip-oewn")
-    subprocess.run(command, cwd=HERE, check=True)
+    run_checked(command, timeout_s=BUILD_TIMEOUT_S, cwd=HERE, check=True)
     # DP-P1/DP-M1: verify (report: counts, probe words, and the finalize
     # integrity gate inside the build) BEFORE any .gz exists. A failed
     # verification must not leave a release candidate behind.
@@ -185,4 +201,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main_with_timeout_exit(main))
