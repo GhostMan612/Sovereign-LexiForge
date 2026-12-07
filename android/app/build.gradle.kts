@@ -11,6 +11,9 @@ plugins {
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
+    // PF-5: Baseline Profile Gradle plugin — adds :app:generateBaselineProfile
+    // and the `baselineProfile` dependency configuration (see dependencies).
+    alias(libs.plugins.baselineprofile)
 }
 
 ksp {
@@ -70,6 +73,18 @@ android {
             }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+        // PF-5: `benchmark` build type (Macrobenchmark docs, "Set up the
+        // app"). A copy of release — minified, non-debuggable — signed with
+        // the debug key so it installs on the Moto G. The :macrobenchmark
+        // module targets this variant; the release build type itself keeps
+        // no signing config (P2/GD-P2 signing route is still Glenn's call).
+        // matchingFallbacks: :benchmarkable has no `benchmark` build type,
+        // so it resolves to `release` (same rule as :macrobenchmark).
+        create("benchmark") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+        }
     }
 
     compileOptions {
@@ -125,6 +140,12 @@ dependencies {
     // 1.0.0-beta01. FrameDataApi31 (overrun/GPU nanos) needs API 31+; the
     // Moto G (API 36) reports it, below 31 the tracker degrades to 0.
     implementation(libs.metrics.performance)
+    // PF-5: ProfilerInstaller 1.3+ in the target app (Macrobenchmark docs,
+    // "Set up the app") — profile capture/reset and shader-cache clearing.
+    implementation(libs.profileinstaller)
+    // PF-5: the Baseline Profile generator lives in :macrobenchmark; this
+    // wires :app:generateBaselineProfile to it.
+    baselineProfile(project(":macrobenchmark"))
     implementation(libs.activity.compose)
     implementation(libs.documentfile)
     implementation(libs.lifecycle.runtime.ktx)

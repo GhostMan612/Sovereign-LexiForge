@@ -22,3 +22,7 @@ include(":app")
 // "Benchmark > Microbenchmark" wizard shape (see docs/benchmarks/ratchet.md).
 include(":benchmarkable")
 include(":microbenchmark")
+// PF-5: :macrobenchmark is a com.android.test module (Macrobenchmark docs:
+// "Macrobenchmarks require a com.android.test module") holding the
+// BaselineProfileGenerator + the cold-start StartupBenchmark.
+include(":macrobenchmark")
