@@ -5,6 +5,7 @@ package com.sovereign.lexiforge.ui.dossier
 
 import android.app.Application
 import androidx.annotation.Keep
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sovereign.lexiforge.LexiForgeApp
@@ -57,6 +58,7 @@ class DossierViewModel internal constructor(
         private const val REVERSE_MATCH_LIMIT = 8
     }
 
+    @Immutable
     data class UiState(
         val query: String = "",
         val word: String = "",

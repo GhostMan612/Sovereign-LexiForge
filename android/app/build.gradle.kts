@@ -84,6 +84,15 @@ android {
         buildConfig = true
     }
 
+    composeCompiler {
+        // PF-9: stability reports — written to build/compose-metrics and
+        // build/compose-reports on every build. Read them to find unstable
+        // classes before annotating further; not a gate, and the reports
+        // are build outputs, never committed.
+        metricsDestination = layout.buildDirectory.dir("compose-metrics")
+        reportsDestination = layout.buildDirectory.dir("compose-reports")
+    }
+
     testOptions {
         unitTests {
             // TQ-P1: Robolectric needs the merged resources + manifest on the
