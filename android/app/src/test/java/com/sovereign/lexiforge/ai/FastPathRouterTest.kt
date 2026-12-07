@@ -253,9 +253,9 @@ class FastPathRouterTest {
     @Test
     fun `what smells like rain reverse-searches and returns matches as reply and chips`() = runTest {
         every { lexicon.reverseSearch(any(), any()) } returns listOf(
-            1L to "petrichor",
-            2L to "rain",
-            3L to "drizzle",
+            WordId(1) to "petrichor",
+            WordId(2) to "rain",
+            WordId(3) to "drizzle",
         )
         val turn = router.tryHandle("what smells like rain")
         assertEquals("Top matches for \"smell of rain\": petrichor, rain, drizzle.", turn?.spokenReply)
@@ -267,8 +267,8 @@ class FastPathRouterTest {
     @Test
     fun `what's the word for the smell of rain reverse-searches instead of defining smell`() = runTest {
         every { lexicon.reverseSearch(any(), any()) } returns listOf(
-            1L to "petrichor",
-            2L to "rain",
+            WordId(1) to "petrichor",
+            WordId(2) to "rain",
         )
         val turn = router.tryHandle("what's the word for the smell of rain")
         assertEquals("Top matches for \"the smell of rain\": petrichor, rain.", turn?.spokenReply)
@@ -280,7 +280,7 @@ class FastPathRouterTest {
 
     @Test
     fun `what word means phrasing reverse-searches instead of defining the trailing word`() = runTest {
-        every { lexicon.reverseSearch(any(), any()) } returns listOf(1L to "sorrowful")
+        every { lexicon.reverseSearch(any(), any()) } returns listOf(WordId(1) to "sorrowful")
         val turn = router.tryHandle("what word means a deep sadness")
         assertEquals("Top matches for \"a deep sadness\": sorrowful.", turn?.spokenReply)
         verify { lexicon.reverseSearch("a deep sadness", any()) }
@@ -289,7 +289,7 @@ class FastPathRouterTest {
 
     @Test
     fun `describe phrasing reverse-searches the description`() = runTest {
-        every { lexicon.reverseSearch(any(), any()) } returns listOf(1L to "acrophobia")
+        every { lexicon.reverseSearch(any(), any()) } returns listOf(WordId(1) to "acrophobia")
         val turn = router.tryHandle("describe: a fear of heights")
         assertEquals("Top matches for \"a fear of heights\": acrophobia.", turn?.spokenReply)
         verify { lexicon.reverseSearch("a fear of heights", any()) }

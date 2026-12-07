@@ -97,9 +97,9 @@ class StudioViewModelTest {
         advanceUntilIdle()
         assertNull(vm.uiState.value.expandedNodeId)
         vm.toggleNode(MapNodeId(1))
-        assertEquals(1L, vm.uiState.value.expandedNodeId)
+        assertEquals(MapNodeId(1), vm.uiState.value.expandedNodeId)
         vm.toggleNode(MapNodeId(2))
-        assertEquals(2L, vm.uiState.value.expandedNodeId)
+        assertEquals(MapNodeId(2), vm.uiState.value.expandedNodeId)
         vm.toggleNode(MapNodeId(2))
         assertNull(vm.uiState.value.expandedNodeId)
         vm.toggleNode(MapNodeId(1))
@@ -132,7 +132,7 @@ class StudioViewModelTest {
         vm.quickSpawn(MapNodeId(1), QuickSpawnAction.SYNONYMS)
         advanceUntilIdle()
         coVerify { dao.pinWord(MapId(1), "warm", "synonyms") }
-        assertEquals(1L, vm.uiState.value.expandedNodeId)
+        assertEquals(MapNodeId(1), vm.uiState.value.expandedNodeId)
     }
 
     @Test fun `cousin action traces ancestors and dispatches grounded descendants`() = runTest(dispatcher) {
@@ -166,7 +166,7 @@ class StudioViewModelTest {
         advanceUntilIdle()
         coVerify { dao.updateNodePosition(MapNodeId(1), 123f, 456f) }
         coVerify { dao.updateNodePosition(MapNodeId(2), 789f, 321f) }
-        assertEquals(2L, vm.uiState.value.expandedNodeId)
+        assertEquals(MapNodeId(2), vm.uiState.value.expandedNodeId)
     }
 
     @Test fun `failed drag rolls the node back to its saved position and surfaces the error`() = runTest(dispatcher) {

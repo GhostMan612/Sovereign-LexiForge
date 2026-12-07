@@ -686,7 +686,7 @@ class LexiconDownloadManagerTest {
         val repo = LexiconRepository(context) { db }
         try {
             val nodes = repo.traceEtymology(WordId(42))
-            assertEquals(listOf(9L, 5L), nodes.map { it.id })
+            assertEquals(listOf(EtymologyNodeId(9), EtymologyNodeId(5)), nodes.map { it.id })
             assertEquals(listOf(1, 2), nodes.map { it.depth })
         } finally {
             repo.invalidate()

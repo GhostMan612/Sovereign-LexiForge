@@ -59,7 +59,7 @@ class StudioDaoJvmTest {
     @Test
     fun `ensureMap creates a default-titled map when missing`() = runBlocking {
         val map = dao.ensureMap(MapId(1))
-        assertEquals(1L, map.id)
+        assertEquals(MapId(1), map.id)
         assertEquals("LexiForge Studio", map.title)
         assertNotNull(dao.getMap(MapId(1)))
         Unit

@@ -135,8 +135,8 @@ class LexiconRepositoryDedupeTest {
 
         assertEquals("Every lemma_lower must appear at most once: $lemmas", lowerSet.size, lemmas.size)
         assertEquals(listOf("unmelancholy", "holly", "molly", "Ali", "body"), lemmas)
-        assertEquals(11L, rhymes.first { it.lemma == "holly" }.wordId)
-        assertEquals(20L, rhymes.first { it.lemma == "molly" }.wordId)
+        assertEquals(WordId(11), rhymes.first { it.lemma == "holly" }.wordId)
+        assertEquals(WordId(20), rhymes.first { it.lemma == "molly" }.wordId)
         assertEquals(RhymeTier.PERFECT, rhymes[0].tier)
         assertEquals(RhymeTier.TAIL, rhymes[1].tier)
         assertEquals(RhymeTier.TAIL, rhymes[3].tier)
@@ -177,14 +177,14 @@ class LexiconRepositoryDedupeTest {
 
         val synonyms = repo.getOntology(WordId(1), "SYN")
         assertEquals(listOf("sorrow", "sadness"), synonyms.map { it.lemma })
-        assertEquals(3L, synonyms.first().wordId)
+        assertEquals(WordId(3), synonyms.first().wordId)
 
         val ftsHits = repo.reverseSearch("prickly evergreen shrub", limit = 10)
-        assertEquals(listOf(11L to "holly"), ftsHits)
+        assertEquals(listOf(WordId(11) to "holly"), ftsHits)
 
         val cousins = repo.findRootCousins(EtymologyNodeId(100))
         assertEquals(listOf("cordial"), cousins.map { it.lemma })
-        assertEquals(21L, cousins.single().wordId)
+        assertEquals(WordId(21), cousins.single().wordId)
 
         repo.invalidate()
     }
@@ -329,7 +329,7 @@ class LexiconRepositoryDedupeTest {
         // because 100 is already in path, so 101's wordless node is the end.
         val cousins = repo.findRootCousins(EtymologyNodeId(100))
         assertEquals(listOf(EtymologyNodeId(102)), cousins.map { it.id })
-        assertEquals(setOf(2L), cousins.map { it.wordId }.toSet())
+        assertEquals(setOf(WordId(2)), cousins.map { it.wordId }.toSet())
         assertEquals(1, cousins.size)
         assertEquals(listOf("loopy"), cousins.map { it.lemma })
 

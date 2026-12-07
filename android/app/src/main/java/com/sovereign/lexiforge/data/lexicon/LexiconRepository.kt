@@ -818,7 +818,7 @@ class LexiconRepository internal constructor(
         }.getOrDefault(false)
     }
 
-    fun reverseSearch(query: String, limit: Int = 15): List<Pair<Long, String>> {
+    fun reverseSearch(query: String, limit: Int = 15): List<Pair<WordId, String>> {
         return timedRead("reverseSearch") {
         if (limit <= 0) return emptyList()
         val database = ensureOpen() ?: return emptyList()
@@ -857,7 +857,7 @@ class LexiconRepository internal constructor(
             if (quoted.size == 1) quoted[0] else "(${quoted.joinToString(" OR ")})"
         }
         val candidateLimit = maxOf(limit * 8, 200)
-        val results = mutableListOf<Pair<Long, String>>()
+        val results = mutableListOf<Pair<WordId, String>>()
         runCatching {
             // Materialize the inner FTS5 bm25(lexicon_fts) scan with LIMIT so SQLite does not
             // flatten bm25() into the outer GROUP BY aggregate, then dedupe by lemma_lower
@@ -883,7 +883,7 @@ class LexiconRepository internal constructor(
                    LIMIT ?""",
                 arrayOf(ftsQuery, candidateLimit.toString(), limit.toString()),
             ).use { c ->
-                while (c.moveToNext()) results += c.getLong(0) to c.getString(1).orEmpty()
+                while (c.moveToNext()) results += WordId(c.getLong(0)) to c.getString(1).orEmpty()
             }
         }.onFailure {
             // If a connection's reported capability is stale, ordinary sense lookup
@@ -898,7 +898,7 @@ class LexiconRepository internal constructor(
         database: LexiconDatabase,
         groups: List<List<String>>,
         limit: Int,
-    ): List<Pair<Long, String>> = runCatching {
+    ): List<Pair<WordId, String>> = runCatching {
         val where = groups.joinToString(" AND ") { group ->
             group.joinToString(" OR ", prefix = "(", postfix = ")") {
                 "LOWER(s.definition) LIKE ? ESCAPE '\\'"
@@ -907,7 +907,7 @@ class LexiconRepository internal constructor(
         val arguments = groups.flatten().map { term ->
             "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         } + limit.toString()
-        val results = mutableListOf<Pair<Long, String>>()
+        val results = mutableListOf<Pair<WordId, String>>()
         database.rawQuery(
             """SELECT w.id, w.lemma,
                       MIN(
@@ -922,7 +922,7 @@ class LexiconRepository internal constructor(
                LIMIT ?""",
             arguments.toTypedArray(),
         ).use { cursor ->
-            while (cursor.moveToNext()) results += cursor.getLong(0) to cursor.getString(1).orEmpty()
+            while (cursor.moveToNext()) results += WordId(cursor.getLong(0)) to cursor.getString(1).orEmpty()
         }
         results
     }.getOrDefault(emptyList())
