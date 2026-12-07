@@ -420,6 +420,23 @@ class LexiconRepository internal constructor(
         pendingQuarantine = null
     }
 
+    /**
+     * SW-D2: deletes the quarantined `lexicon.db.bad` copy and clears the
+     * notice, at the user's request from Settings. The starter seed stays
+     * installed — this only removes the set-aside copy (138–323 MB) once
+     * the user has decided they no longer need it for diagnosis. Returns
+     * true when a quarantined copy existed and was deleted, false when
+     * there was nothing to delete.
+     */
+    fun deleteQuarantinedLexicon(): Boolean = databaseLock.write {
+        val badFile = File(context.filesDir, "lexicon.db.bad")
+        if (!badFile.exists()) return@write false
+        val deleted = runCatching { badFile.delete() }.getOrDefault(false)
+        if (deleted) clearQuarantineNotice()
+        else logWarn("Could not delete quarantined lexicon.db.bad")
+        deleted
+    }
+
     /** Drop the cached handle so a newly downloaded DB is picked up on the next query. */
     fun invalidate() = databaseLock.write { invalidateLocked() }
 

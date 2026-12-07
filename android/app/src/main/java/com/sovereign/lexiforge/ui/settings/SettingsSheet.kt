@@ -117,6 +117,9 @@ fun SettingsSheet(
     // the Lexicon Status card below — the re-download buttons are right
     // there, so this is the repair path, not just a notice.
     var quarantineNotice by remember { mutableStateOf<String?>(null) }
+    // SW-D2: result of the last "Delete quarantined copy" tap; kept
+    // outside the notice block below so it survives the notice clearing.
+    var quarantineDeleteResult by remember { mutableStateOf<String?>(null) }
     // App-scoped download state: closing this sheet does not cancel the job.
     val lexDownloadState by app.lexiconDownloadManager.state.collectAsStateWithLifecycle()
     val downloading = lexDownloadState is com.sovereign.lexiforge.data.lexicon.LexiconDownloadState.Downloading
@@ -300,7 +303,26 @@ fun SettingsSheet(
                     quarantineNotice?.let { notice ->
                         Spacer(Modifier.height(8.dp))
                         Text(notice, color = MaterialTheme.colorScheme.error)
+                        // SW-D2: the quarantined copy (138–323 MB) is kept
+                        // for diagnosis until the user deletes it; the
+                        // starter seed stays installed either way.
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    val deleted = withContext(Dispatchers.IO) {
+                                        app.lexiconRepo.deleteQuarantinedLexicon()
+                                    }
+                                    if (deleted) quarantineNotice = null
+                                    quarantineDeleteResult = if (deleted) {
+                                        "Quarantined copy deleted."
+                                    } else {
+                                        "No quarantined copy to delete."
+                                    }
+                                }
+                            },
+                        ) { Text("Delete quarantined copy") }
                     }
+                    quarantineDeleteResult?.let { Text(it, color = InkMuted) }
                     Spacer(Modifier.height(12.dp))
                     fun startLexiconDownload(tier: LexiconTier) {
                         app.lexiconDownloadManager.downloadAsync(tier)
