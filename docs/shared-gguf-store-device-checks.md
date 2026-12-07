@@ -8,17 +8,17 @@ laptop is handy. Never claim a result that was not run.
 
 Setup: `./gradlew:app:assembleDebug`, install on the Moto G, grant no
 permissions up front. The shared folder is picked in Settings → Device &
-On-Device AI → Shared Model Folder (the internal-storage root is the canonical parent).
+On-Device AI → Shared Model Folder (Documents is the recommended parent).
 
 ## D1 — First-run onboarding + shared download (LITE)
 
 1. Fresh install (clear app data). Open Settings → Device & On-Device AI.
 2. The Shared Model Folder section offers "Choose Shared Folder" and no
    download starts on its own.
-3. Tap it, pick your internal storage root (in the picker, open Internal storage and choose it). Accept: the section now reads
-   `Folder: Internal storage / .Sovereign_GGUFs` (the root volume's display name) and offers Change folder / Rescan.
+3. Tap it, pick Documents. Accept: the section now reads
+   `Folder: Documents / .Sovereign_GGUFs` and offers Change folder / Rescan.
 4. Verify in a file manager (or `adb shell` + SAF dump): a folder named
-   exactly `.Sovereign_GGUFs` exists at the internal-storage root, containing
+   exactly `.Sovereign_GGUFs` exists under Documents, containing
    `models.json`.
 5. Tap "Download Recommended Model" (LITE, 491 MB). Watch progress, then
    let it finish.
@@ -110,5 +110,18 @@ On-Device AI → Shared Model Folder (the internal-storage root is the canonical
    is created/adopted there; the old folder's models are not re-downloaded
    automatically (they stay in the old folder until moved by hand).
 2. (When a second Sovereign app ships the store) Install it, pick the
-   same internal storage root. Accept: it adopts the same `.Sovereign_GGUFs`,
+   same Documents parent. Accept: it adopts the same `.Sovereign_GGUFs`,
    sees LexiForge's models in its scan, and does not re-download them.
+
+## D10 — Move models from a storage-root install (revert safety net)
+
+1. On a build where the shared folder was set up at the internal-storage
+   root (the 6 Dec root call, reverted the same day), put a GGUF in the
+   root `.Sovereign_GGUFs` folder.
+2. Update to this build. In Settings → Device & On-Device AI, with the
+   Documents shared folder set up, tap "Move models from storage-root
+   folder" and pick the root `.Sovereign_GGUFs` folder itself.
+3. Accept: the model appears in the Documents `.Sovereign_GGUFs` with a
+   matching SHA-256 in `models.json`, the root copy is gone, and the
+   result line reports it as moved. Tapping it again reports 0 moved
+   (already-moved files are skipped, never re-migrated).

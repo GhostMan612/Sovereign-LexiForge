@@ -20,12 +20,9 @@ import java.util.Locale
 /**
  * The shared GGUF model store (shared-store spec §2–§10). All file access
  * goes through the Storage Access Framework: the user picks a parent folder
- * once (the internal-storage root is canonical), the app creates or adopts
- * a hidden `.Sovereign_GGUFs` folder inside it, and every Sovereign app
- * reads and writes models there. No MANAGE_EXTERNAL_STORAGE, no Android/data
- * sharing. The picker cannot start at the storage root itself, so the UI
- * guides the user to pick the internal-storage root; an existing
- * `.Sovereign_GGUFs` there is adopted, never duplicated.
+ * once (Documents is canonical), the app creates or adopts a hidden
+ * `.Sovereign_GGUFs` folder inside it, and every Sovereign app reads and
+ * writes models there. No MANAGE_EXTERNAL_STORAGE, no Android/data sharing.
  *
  * Trust: the shared folder is untrusted input (spec D4). The `models.json`
  * index is advisory only; [SharedModelIndex] drops entries without a valid
@@ -55,8 +52,26 @@ class SharedGgufStore(
         const val PREFS_NAME = "shared_gguf_store"
         private const val KEY_TREE_URI = "tree_uri"
         private const val KEY_MOVED_PREFIX = "migration_moved_"
+        private const val KEY_ROOT_MOVED_PREFIX = "root_migration_moved_"
         private const val KEY_DECLINED_PREFIX = "migration_declined_version_"
         private const val KEY_CONFIRM_UNKNOWN_PREFIX = "confirm_unknown_"
+
+        /**
+         * Pure candidate selection for a root-folder migration: which of
+         * the listed file names are GGUF files not already moved. Public
+         * (not internal) so the JVM unit test can call it on the store
+         * class, the same precedent as
+         * [LocalGgufLlmProvider.buildSystemPrefix]. A name ending in
+         * `.gguf` is a candidate even if the entry turns out not to be a
+         * file — the migration checks [DocumentFile.isFile] per candidate.
+         */
+        fun selectRootMigrationCandidates(
+            fileNames: List<String>,
+            isAlreadyMoved: (String) -> Boolean,
+        ): List<String> = fileNames
+            .filter { it.endsWith(".gguf", ignoreCase = true) }
+            .filter { !isAlreadyMoved(it) }
+            .sorted()
     }
 
     // ---- Grant / onboarding (spec §10) ----
@@ -468,6 +483,113 @@ class SharedGgufStore(
         )
         writeIndex(SharedModelIndex.upsert(readIndex(), entry, packageName))
         modelInfoFor(created, tier)
+    }
+
+    /** True when this file was already moved out of the storage-root folder (never re-migrated). */
+    fun isRootMoved(fileName: String): Boolean =
+        prefs.getBoolean(KEY_ROOT_MOVED_PREFIX + fileName, false)
+
+    data class RootMigrationResult(
+        val migrated: List<String>,
+        val skipped: List<String>,
+        val failed: List<String>,
+    )
+
+    /**
+     * One-time migration from a storage-root install (Glenn's 6 Dec root
+     * call, reverted the same day): the user picks the root
+     * `.Sovereign_GGUFs` folder itself — a subfolder grant, which the
+     * picker allows — and every GGUF in it is moved into the Documents
+     * shared folder: hash, copy, verify the copy, delete the original,
+     * record the index entry. The picked tree IS the source folder (not
+     * a parent; do not look for `.Sovereign_GGUFs` inside it). Files
+     * already marked moved are skipped; a per-file failure is recorded
+     * and the migration continues with the next file. Never
+     * re-downloads. The result is reported to the UI, which names the
+     * moved / skipped / failed files.
+     */
+    suspend fun migrateFromRootFolder(rootFolderTreeUri: Uri): RootMigrationResult =
+        withContext(Dispatchers.IO) {
+            val folder = sharedFolder() ?: throw IllegalStateException("Shared model folder is not set up")
+            val source = DocumentFile.fromTreeUri(appContext, rootFolderTreeUri)
+                ?: throw IllegalStateException("Could not open the storage-root folder")
+            val names = runCatching { source.listFiles() }.getOrNull()?.mapNotNull { it.name }
+                ?: emptyList()
+            val candidates = selectRootMigrationCandidates(names) { isRootMoved(it) }
+            val skipped = names
+                .filter { it.endsWith(".gguf", ignoreCase = true) && it !in candidates }
+                .sorted()
+            val migrated = mutableListOf<String>()
+            val failed = mutableListOf<String>()
+            for (name in candidates) {
+                val src = source.findFile(name)
+                if (src == null || !src.isFile) {
+                    failed += name
+                    continue
+                }
+                runCatching { migrateRootFile(folder, src, name) }
+                    .onSuccess { migrated += name }
+                    .onFailure { failed += name }
+            }
+            RootMigrationResult(migrated.sorted(), skipped, failed.sorted())
+        }
+
+    /**
+     * Move one root-folder GGUF into the shared folder: hash it, copy it
+     * in (skip the copy when an identical SHA-256 is already there),
+     * verify the copy, delete the original, add the index entry. Mirrors
+     * [migrateOne] (spec §9) but the source is a [DocumentFile], not a
+     * [File]. The entry records `verified_at` because the copy was
+     * hash-verified against the source — the same rule [migrateOne]
+     * applies to legacy private-dir models. A file whose hash no catalog
+     * knows still needs the §11 confirmation at load time.
+     */
+    private fun migrateRootFile(folder: DocumentFile, src: DocumentFile, name: String): ModelInfo {
+        val bytes = src.length()
+        val sha = sha256Of(src.uri)
+        val existing = folder.findFile(name)
+        if (existing != null && existing.isFile) {
+            val existingSha = runCatching { sha256Of(existing.uri) }.getOrNull()
+            if (existingSha?.equals(sha, ignoreCase = true) == true) {
+                src.delete()
+                prefs.edit().putBoolean(KEY_ROOT_MOVED_PREFIX + name, true).apply()
+                return modelInfoFor(existing, GgufTier.fromFileName(name))
+            }
+            existing.delete()
+        }
+        val created = folder.createFile("application/octet-stream", name)
+            ?: throw IllegalStateException("Could not create $name in the shared folder")
+        try {
+            appContext.contentResolver.openOutputStream(created.uri)?.use { out ->
+                appContext.contentResolver.openInputStream(src.uri)?.use { input ->
+                    copyStream(input, out)
+                } ?: throw IllegalStateException("Could not read $name from the storage-root folder")
+            } ?: throw IllegalStateException("Could not write $name")
+            val copySha = sha256Of(created.uri)
+            require(copySha.equals(sha, ignoreCase = true)) {
+                "SHA-256 mismatch after migrating $name"
+            }
+        } catch (e: Exception) {
+            runCatching { created.delete() }
+            throw e
+        }
+        src.delete()
+        prefs.edit().putBoolean(KEY_ROOT_MOVED_PREFIX + name, true).apply()
+        val tier = GgufTier.fromFileName(name)
+        val entry = SharedModelEntry(
+            file = name,
+            name = tier?.label,
+            sourceUrl = tier?.url,
+            sha256 = sha.lowercase(Locale.ROOT),
+            paramsB = tier?.paramsB,
+            quant = "Q4_K_M",
+            bytes = bytes,
+            addedBy = packageName,
+            addedAt = SharedModelIndex.nowIso(),
+            verifiedAt = SharedModelIndex.nowIso(),
+        )
+        writeIndex(SharedModelIndex.upsert(readIndex(), entry, packageName))
+        return modelInfoFor(created, tier)
     }
 
     // ---- Unknown-file confirmation (spec §11) ----
