@@ -3,11 +3,13 @@
 
 package com.sovereign.lexiforge
 
+import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.os.StrictMode
 import android.os.SystemClock
 import android.util.Log
+import com.sovereign.lexiforge.util.MemoryPressureLog
 import com.sovereign.lexiforge.util.PerfTrace
 import com.sovereign.lexiforge.ai.AiConfig
 import com.sovereign.lexiforge.ai.AiEngineMode
@@ -356,6 +358,15 @@ class LexiForgeApp : Application() {
      */
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        // PF-4: meminfo logging — one line per trim event so a
+        // before/after-backgrounding comparison is a logcat grep
+        // (`adb logcat -s LexiForgeMemory`) instead of a fresh dumpsys
+        // meminfo run. Log-only; the release half is R2 below.
+        Log.d(
+            "LexiForgeMemory",
+            "onTrimMemory ${MemoryPressureLog.describeLevel(level)} " +
+                MemoryPressureLog.snapshot(getSystemService(ActivityManager::class.java)),
+        )
         if (!::lexiconRepo.isInitialized) return
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             appScope.launch { runCatching { lexiconRepo.invalidate() } }
