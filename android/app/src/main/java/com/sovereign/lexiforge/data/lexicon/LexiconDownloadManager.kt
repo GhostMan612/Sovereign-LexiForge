@@ -123,7 +123,7 @@ class LexiconDownloadManager(
          * lexicon download temps (`lexicon.db.gz.download`,
          * `lexicon.db.download`, `lexicon.db.tmp` — the bundled-seed temp
          * in `LexiconRepository.installBundledSeed`) and crashed persona
-         * writes (`<persona>/*.tmp` — `PersonaMemoryStore` deletes its
+         * writes (persona-dir `*.tmp` files — `PersonaMemoryStore` deletes its
          * `.tmp` in `finally`, but process death leaves it). Called once
          * from `LexiForgeApp` startup, before any manager is constructed:
          * the old sweeps lived in manager `init` blocks and only ran when
