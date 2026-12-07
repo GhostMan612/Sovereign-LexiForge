@@ -4,9 +4,9 @@
 package com.sovereign.lexiforge.data.lexicon
 
 import android.content.Context
+import app.cash.turbine.test
 import io.mockk.every
 import io.mockk.mockk
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -909,30 +909,44 @@ class LexiconDownloadManagerTest {
             // with the throttle above ~300 ms of stream remain after the
             // first chunk while cancel propagates within ~100 ms, and the
             // ensureActive guard before replaceDatabase is the backstop.
-            // Fail fast (instead of spinning forever) if the download ends
+            // Fail fast (instead of waiting forever) if the download ends
             // before the first chunk is ever observed.
-            while (true) {
-                when (val state = manager.state.value) {
-                    is LexiconDownloadState.Downloading -> if (state.progress > 0f) break
-                    is LexiconDownloadState.Failed -> error("Download failed before first chunk: ${state.message}")
-                    is LexiconDownloadState.Done -> error("Download completed before cancel could be issued")
-                    else -> { /* Idle/Cancelled: keep waiting */ }
+            // P12: the wait is Turbine, not a polling loop — the state
+            // stream is awaited event-by-event, with the same fail-fast
+            // on Failed/Done. The drain loops after each join consume any
+            // stale Downloading emissions buffered before the terminal
+            // state landed, so the terminal assertions read the terminal
+            // state, not a buffered intermediate.
+            manager.state.test {
+                var state = awaitItem()
+                while (true) {
+                    when (state) {
+                        is LexiconDownloadState.Downloading -> if (state.progress > 0f) break
+                        is LexiconDownloadState.Failed -> error("Download failed before first chunk: ${state.message}")
+                        is LexiconDownloadState.Done -> error("Download completed before cancel could be issued")
+                        else -> { /* Idle/Cancelled: keep waiting */ }
+                    }
+                    state = awaitItem()
                 }
-                delay(10)
-            }
-            manager.cancel()
-            job.join()
-            assertTrue("Expected Cancelled, got ${manager.state.value}", manager.state.value is LexiconDownloadState.Cancelled)
-            assertFalse(File(filesDir, "lexicon.db.gz.download").exists())
-            assertFalse(File(filesDir, "lexicon.db.download").exists())
-            assertEquals("good-seed", repo.readMeta()["profile"])
+                manager.cancel()
+                job.join()
+                var end = awaitItem()
+                while (end is LexiconDownloadState.Downloading) end = awaitItem()
+                assertTrue("Expected Cancelled, got $end", end is LexiconDownloadState.Cancelled)
+                assertFalse(File(filesDir, "lexicon.db.gz.download").exists())
+                assertFalse(File(filesDir, "lexicon.db.download").exists())
+                assertEquals("good-seed", repo.readMeta()["profile"])
 
-            val retry = manager.downloadAsync(LexiconTier.SLIM)
-            assertNotSame("Fresh start after cancel must be a new job", job, retry)
-            retry.join()
-            assertTrue("Expected Done, got ${manager.state.value}", manager.state.value is LexiconDownloadState.Done)
-            assertEquals(2, server.requestCount)
-            assertEquals("cancel-new", repo.readMeta()["profile"])
+                val retry = manager.downloadAsync(LexiconTier.SLIM)
+                assertNotSame("Fresh start after cancel must be a new job", job, retry)
+                retry.join()
+                var done = awaitItem()
+                while (done is LexiconDownloadState.Downloading) done = awaitItem()
+                assertTrue("Expected Done, got $done", done is LexiconDownloadState.Done)
+                assertEquals(2, server.requestCount)
+                assertEquals("cancel-new", repo.readMeta()["profile"])
+                cancelAndIgnoreRemainingEvents()
+            }
         }
         repo.invalidate()
     }

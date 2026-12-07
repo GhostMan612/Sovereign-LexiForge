@@ -3,6 +3,7 @@
 
 package com.sovereign.lexiforge.voice
 
+import app.cash.turbine.test
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -84,19 +85,27 @@ class MetronomeEngineTest {
             clock = { testScheduler.currentTime + offset },
             scope = backgroundScope,
         )
-        engine.setBpm(20)
-        assertEquals(60, engine.bpm.value)
-        engine.start()
-        runCurrent()
-        offset = 2_000
-        advanceTimeBy(1_000)
-        runCurrent()
-        assertEquals(listOf(0, 3), beats)
-        engine.setBpm(300)
-        runCurrent()
-        assertEquals(180, engine.bpm.value)
-        assertEquals(0, beats.last())
-        engine.release()
+        // P12: the BPM clamp sequence as an ordered stream (92 default ->
+        // 60 -> 180), not sampled .value reads. The tick assertions below
+        // still read the beat list the onTick callback accumulates, and
+        // the final currentBeat check stays a .value read (single state).
+        engine.bpm.test {
+            assertEquals(92, awaitItem())
+            engine.setBpm(20)
+            assertEquals(60, awaitItem())
+            engine.start()
+            runCurrent()
+            offset = 2_000
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertEquals(listOf(0, 3), beats)
+            engine.setBpm(300)
+            runCurrent()
+            assertEquals(180, awaitItem())
+            assertEquals(0, beats.last())
+            engine.release()
+            cancelAndIgnoreRemainingEvents()
+        }
         assertEquals(-1, engine.currentBeat.value)
     }
 }
