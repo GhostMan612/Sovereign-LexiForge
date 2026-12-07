@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import com.sovereign.lexiforge.BuildConfig
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +16,7 @@ import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
+import java.time.Instant
 import java.util.Locale
 
 /**
@@ -27,6 +29,15 @@ import java.util.Locale
  * Trust: the shared folder is untrusted input (spec D4). The `models.json`
  * index is advisory only; [SharedModelIndex] drops entries without a valid
  * SHA-256, and the loader verifies hashes itself before first load.
+ *
+ * Hardened status quo (spec D9–D13, adopted 7 Dec 2026): the tree picker
+ * is launched with the canonical folder as its initial URI (D9); the
+ * shared folder is resolved by stored document ID, falling back to name
+ * lookup (D10); a lost stored URI is recovered from the persisted grant
+ * list on startup instead of re-prompting (D11); `models.json` follows
+ * the single-writer convention with an explicit rescan-rebuild path
+ * (D12); and deletion is guarded by per-(package, file) leases in the
+ * index, stale after 30 days, plus an only-copy confirmation (D13).
  *
  * This class is the Android shell around the pure modules
  * ([GgufHeaderParser], [SharedModelIndex], [ModelSuggester]). The pure
@@ -51,10 +62,101 @@ class SharedGgufStore(
         const val SHARED_FOLDER_NAME = ".Sovereign_GGUFs"
         const val PREFS_NAME = "shared_gguf_store"
         private const val KEY_TREE_URI = "tree_uri"
+        private const val KEY_FOLDER_DOCUMENT_ID = "folder_document_id"
         private const val KEY_MOVED_PREFIX = "migration_moved_"
         private const val KEY_ROOT_MOVED_PREFIX = "root_migration_moved_"
         private const val KEY_DECLINED_PREFIX = "migration_declined_version_"
         private const val KEY_CONFIRM_UNKNOWN_PREFIX = "confirm_unknown_"
+
+        /** Authority of the system external-storage documents provider. */
+        const val DOCUMENTS_PROVIDER_AUTHORITY = "com.android.externalstorage.documents"
+
+        /** Document ID of the canonical parent (Documents). */
+        const val CANONICAL_PARENT_DOCUMENT_ID = "primary:Documents"
+
+        /** Document ID of the canonical shared folder. */
+        const val CANONICAL_FOLDER_DOCUMENT_ID = "primary:Documents/.Sovereign_GGUFs"
+
+        /**
+         * D9 convergence hint: the `EXTRA_INITIAL_URI` value for the tree
+         * picker — the canonical folder. A display hint only: it grants
+         * nothing and does not force the pick. The exact document-ID
+         * string (`primary%3ADocuments%2F.Sovereign_GGUFs`) is the
+         * design's assumed construction; device leg T1 confirms it and
+         * the not-yet-created-folder case on the Moto G.
+         */
+        const val CANONICAL_INITIAL_URI_STRING =
+            "content://com.android.externalstorage.documents/document/primary%3ADocuments%2F.Sovereign_GGUFs"
+
+        /** D9: the canonical folder as a [Uri] for the picker launch. */
+        fun canonicalInitialUri(): Uri = Uri.parse(CANONICAL_INITIAL_URI_STRING)
+
+        /**
+         * D10/D11 (pure): the document ID carried by a tree URI, or null
+         * when the string is not a tree URI. A tree URI is
+         * `content://<authority>/tree/<encoded document ID>`; the ID is
+         * its last (single, percent-encoded) path segment.
+         */
+        fun documentIdFromTreeUriString(treeUri: String): String? {
+            val marker = "/tree/"
+            val idx = treeUri.indexOf(marker)
+            if (idx < 0) return null
+            val segment = treeUri.substring(idx + marker.length).substringBefore('/')
+            if (segment.isEmpty()) return null
+            return percentDecode(segment)
+        }
+
+        /**
+         * D11 (pure): true when [documentId] is the canonical parent
+         * (Documents) or a folder under it — a grant worth recovering.
+         * A grant for anywhere else (Download, the storage root, another
+         * provider) is not a shared-folder grant.
+         */
+        fun isCanonicalParentDocumentId(documentId: String): Boolean =
+            documentId == CANONICAL_PARENT_DOCUMENT_ID ||
+                documentId.startsWith("$CANONICAL_PARENT_DOCUMENT_ID/")
+
+        /**
+         * D11 (pure): pick the persisted grant URI to recover from, or
+         * null when none qualifies. Prefers the canonical parent itself;
+         * otherwise any folder under Documents (e.g. the user picked the
+         * shared folder itself as the parent). Sorted for determinism
+         * when several grants qualify. Only tree grants count — a
+         * single-document grant cannot be a parent.
+         */
+        fun pickRecoveryCandidate(grantUriStrings: List<String>): String? {
+            val qualifying = grantUriStrings.mapNotNull { uri ->
+                val docId = documentIdFromTreeUriString(uri) ?: return@mapNotNull null
+                if (!isCanonicalParentDocumentId(docId)) return@mapNotNull null
+                uri to docId
+            }.sortedBy { it.first }
+            return qualifying.firstOrNull { it.second == CANONICAL_PARENT_DOCUMENT_ID }?.first
+                ?: qualifying.firstOrNull()?.first
+        }
+
+        /** Percent-decode one URI segment (ASCII document IDs); null on a malformed escape. */
+        private fun percentDecode(encoded: String): String? {
+            val bytes = ByteArray(encoded.length)
+            var n = 0
+            var i = 0
+            while (i < encoded.length) {
+                val c = encoded[i]
+                if (c == '%') {
+                    if (i + 2 >= encoded.length) return null
+                    val value = encoded.substring(i + 1, i + 3).toIntOrNull(16) ?: return null
+                    bytes[n++] = value.toByte()
+                    i += 3
+                } else if (c.code < 128) {
+                    bytes[n++] = c.code.toByte()
+                    i++
+                } else {
+                    val utf8 = c.toString().toByteArray(Charsets.UTF_8)
+                    for (b in utf8) bytes[n++] = b
+                    i++
+                }
+            }
+            return String(bytes, 0, n, Charsets.UTF_8)
+        }
 
         /**
          * Pure candidate selection for a root-folder migration: which of
@@ -96,6 +198,8 @@ class SharedGgufStore(
      * Persist the user's folder pick. Takes the persistable read+write
      * grant and stores the tree URI. Throws when the provider refuses the
      * grant — the caller surfaces that instead of proceeding without one.
+     * D10: also stores the shared folder's document ID (best-effort) so
+     * later resolves survive a rename of the folder.
      */
     fun adoptTreeUri(uri: Uri) {
         appContext.contentResolver.takePersistableUriPermission(
@@ -103,6 +207,7 @@ class SharedGgufStore(
             Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
         )
         prefs.edit().putString(KEY_TREE_URI, uri.toString()).apply()
+        runCatching { sharedFolder()?.let { storeFolderDocumentId(it) } }
     }
 
     fun clearGrant() {
@@ -114,7 +219,7 @@ class SharedGgufStore(
                 )
             }
         }
-        prefs.edit().remove(KEY_TREE_URI).apply()
+        prefs.edit().remove(KEY_TREE_URI).remove(KEY_FOLDER_DOCUMENT_ID).apply()
     }
 
     /** Display name of the picked parent folder, or null when not set up. */
@@ -123,16 +228,69 @@ class SharedGgufStore(
         return runCatching { DocumentFile.fromTreeUri(appContext, uri)?.name }.getOrNull()
     }
 
+    /** The stored `.Sovereign_GGUFs` folder document ID (D10), or null when never recorded. */
+    fun storedFolderDocumentId(): String? =
+        prefs.getString(KEY_FOLDER_DOCUMENT_ID, null)?.takeIf { it.isNotBlank() }
+
+    /**
+     * D10: record the shared folder's document ID. Best-effort — a
+     * provider that cannot report it just leaves the stored ID alone,
+     * and resolution falls back to the name lookup.
+     */
+    private fun storeFolderDocumentId(folder: DocumentFile) {
+        runCatching { DocumentsContract.getDocumentId(folder.uri) }
+            .getOrNull()?.takeIf { it.isNotBlank() }?.let { docId ->
+                prefs.edit().putString(KEY_FOLDER_DOCUMENT_ID, docId).apply()
+            }
+    }
+
+    /**
+     * D11 grant-recovery on startup: if the stored tree URI is gone
+     * (e.g. app data was cleared) but the system still lists a persisted
+     * grant for the canonical parent, recover it instead of re-prompting.
+     * Returns true when a grant was recovered. Never throws. The grant
+     * is already persisted system-side, so this only re-records the URI
+     * string (and the folder document ID); it never calls
+     * `takePersistableUriPermission`. Whether the system grant survives
+     * a data-clear is device leg T2 — untested on device.
+     */
+    fun recoverGrantIfNeeded(): Boolean {
+        if (storedTreeUri() != null) return false
+        val candidate = runCatching {
+            appContext.contentResolver.persistedUriPermissions
+                .filter { it.isReadPermission && it.isWritePermission }
+                .map { it.uri.toString() }
+                .let { pickRecoveryCandidate(it) }
+        }.getOrNull() ?: return false
+        val uri = runCatching { Uri.parse(candidate) }.getOrNull() ?: return false
+        prefs.edit().putString(KEY_TREE_URI, uri.toString()).apply()
+        runCatching { sharedFolder()?.let { storeFolderDocumentId(it) } }
+        return true
+    }
+
     /**
      * The `.Sovereign_GGUFs` folder: adopted when it already exists under
      * the picked parent (created by another Sovereign app), created when it
      * does not. Never a second folder. Null when no grant is held.
+     *
+     * D10: resolves by the stored folder document ID first, so a rename
+     * of the folder (via the Files app) still finds it; falls back to the
+     * name lookup + adopt, and re-stores the document ID after a
+     * fallback resolve so the next lookup is ID-based again.
      */
     fun sharedFolder(): DocumentFile? {
         val uri = storedTreeUri() ?: return null
         return runCatching {
+            storedFolderDocumentId()?.let { docId ->
+                val authority = uri.authority ?: DOCUMENTS_PROVIDER_AUTHORITY
+                val folderUri = DocumentsContract.buildDocumentUri(authority, docId)
+                val byId = DocumentFile.fromSingleUri(appContext, folderUri)
+                if (byId != null && byId.exists() && byId.isDirectory) return@runCatching byId
+            }
             val tree = DocumentFile.fromTreeUri(appContext, uri) ?: return null
-            tree.findFile(SHARED_FOLDER_NAME) ?: tree.createDirectory(SHARED_FOLDER_NAME)
+            val folder = tree.findFile(SHARED_FOLDER_NAME) ?: tree.createDirectory(SHARED_FOLDER_NAME)
+            folder?.let { storeFolderDocumentId(it) }
+            folder
         }.getOrNull()
     }
 
@@ -199,10 +357,16 @@ class SharedGgufStore(
     /**
      * Enumerate *.gguf files in the shared folder with header info and
      * index cross-check. Files whose header does not parse land in
-     * [ScanResult.unrecognized] and are never suggested or loaded. A file
-     * with no index entry is stream-hashed once and the hash is recorded in
-     * the index (without `verified_at` — the hash alone is not a trust
-     * anchor), so later scans do not re-hash multi-GB files.
+     * [ScanResult.unrecognized] and are never suggested or loaded.
+     *
+     * D12 single-writer convention: the scan is read-only with respect to
+     * the index (merge-on-read in memory) — it does NOT record hashes for
+     * files with no entry. Only the app that downloads a model writes its
+     * entry ([installVerifiedFile], [migrateOne]); a file with no entry is
+     * stream-hashed for this scan's result and the hash is recorded only
+     * by an explicit [rebuildIndexFromScan]. The price is a re-hash on
+     * every scan for files no app has recorded — the index entry is what
+     * makes a file cheap to rescan, and the rebuild path is the remedy.
      */
     suspend fun scan(): ScanResult = withContext(Dispatchers.IO) {
         val folder = sharedFolder() ?: return@withContext ScanResult(emptyList(), emptyList())
@@ -210,7 +374,6 @@ class SharedGgufStore(
         val byFile = index.models.associateBy { it.file }
         val models = mutableListOf<ModelInfo>()
         val unrecognized = mutableListOf<String>()
-        var indexDirty = false
         val children = runCatching { folder.listFiles() }.getOrNull() ?: emptyArray()
         for (child in children) {
             if (!child.isFile) continue
@@ -234,27 +397,11 @@ class SharedGgufStore(
                 sha = entry.sha256
                 verified = entry.verifiedAt != null
             } else {
+                // No entry: hash for this scan's result only (D12 — the
+                // scan does not write the index). No verified_at: the hash
+                // alone proves nothing about where the file came from.
                 sha = runCatching { sha256Of(child.uri) }.getOrNull()
                 verified = false
-                if (sha != null) {
-                    // Record the hash so the next scan does not re-hash a
-                    // multi-GB file. No verified_at: the hash alone proves
-                    // nothing about where the file came from.
-                    val recorded = SharedModelEntry(
-                        file = name,
-                        name = parsed.name,
-                        sourceUrl = null,
-                        sha256 = sha,
-                        paramsB = paramsB,
-                        quant = quant,
-                        bytes = child.length(),
-                        addedBy = packageName,
-                        addedAt = SharedModelIndex.nowIso(),
-                        verifiedAt = null,
-                    )
-                    writeIndex(SharedModelIndex.upsert(readIndex(), recorded, packageName))
-                    indexDirty = true
-                }
             }
             models += ModelInfo(
                 file = name,
@@ -269,18 +416,70 @@ class SharedGgufStore(
                 source = if (entry != null) ModelInfo.Source.BOTH else ModelInfo.Source.HEADER,
             )
         }
-        // Re-read the index when the scan recorded hashes, so the returned
-        // verified flags match what is now on disk.
-        if (indexDirty) {
-            val fresh = readIndex().models.associateBy { it.file }
-            val refreshed = models.map { info ->
-                val entry = fresh[info.file]
-                if (entry != null) info.copy(verified = entry.verifiedAt != null) else info
-            }
-            ScanResult(refreshed.sortedBy { it.file }, unrecognized.sorted())
-        } else {
-            ScanResult(models.sortedBy { it.file }, unrecognized.sorted())
+        ScanResult(models.sortedBy { it.file }, unrecognized.sorted())
+    }
+
+    /**
+     * D12 rescan-rebuild: rebuild `models.json` from the folder contents.
+     * Every parseable .gguf gets an entry (hashed when the index has
+     * none); entries for files no longer present are dropped; `verified_at`
+     * is kept per SHA-256 from the existing index; leases are kept for
+     * files still present. The rebuilt index is published atomically
+     * (temp + rename). A lost entry is metadata, never a lost model.
+     * Called explicitly (Settings "Rebuild index") — the scan itself no
+     * longer writes the index. Throws when no shared folder is set up.
+     */
+    suspend fun rebuildIndexFromScan(): SharedModelIndex = withContext(Dispatchers.IO) {
+        val folder = sharedFolder() ?: throw IllegalStateException("Shared model folder is not set up")
+        val existing = readIndex()
+        val children = runCatching { folder.listFiles() }.getOrNull() ?: emptyArray()
+        val scanned = mutableListOf<SharedModelIndex.ScannedFile>()
+        for (child in children) {
+            if (!child.isFile) continue
+            val name = child.name ?: continue
+            if (!name.endsWith(".gguf", ignoreCase = true)) continue
+            val header = runCatching {
+                appContext.contentResolver.openInputStream(child.uri)?.use { GgufHeaderParser.parse(it) }
+            }.getOrNull()
+            val parsed = (header as? GgufHeaderParser.Result.Parsed)?.info ?: continue
+            val tier = GgufTier.fromFileName(name)
+            val entry = existing.models.firstOrNull { it.file == name }
+            val sha = entry?.sha256 ?: runCatching { sha256Of(child.uri) }.getOrNull() ?: continue
+            scanned += SharedModelIndex.ScannedFile(
+                file = name,
+                name = parsed.name ?: entry?.name,
+                sourceUrl = entry?.sourceUrl ?: tier?.url,
+                sha256 = sha,
+                paramsB = parsed.params?.let { it / 1_000_000_000.0 } ?: tier?.paramsB ?: entry?.paramsB,
+                quant = parsed.quantLabel ?: tier?.let { "Q4_K_M" } ?: entry?.quant,
+                bytes = child.length(),
+                addedBy = entry?.addedBy,
+                addedAt = entry?.addedAt,
+            )
         }
+        val rebuilt = SharedModelIndex.rebuild(existing, scanned, packageName)
+        writeIndex(rebuilt)
+        rebuilt
+    }
+
+    /**
+     * D13: the deletion guard for one file — the live leases on it and
+     * whether it is the only copy of its model. Read-only; the UI prompts
+     * from this before deleting. A missing or corrupt `leases` array
+     * reads as no leases (no guard), and the only-copy confirmation still
+     * applies.
+     */
+    data class DeleteGuard(
+        val liveLeases: List<SharedModelLease>,
+        val onlyCopy: Boolean,
+    )
+
+    fun deleteGuardFor(fileName: String): DeleteGuard {
+        val index = readIndex()
+        return DeleteGuard(
+            liveLeases = SharedModelIndex.liveLeases(index, fileName, Instant.now()),
+            onlyCopy = SharedModelIndex.isOnlyCopy(index.models, fileName),
+        )
     }
 
     /**
@@ -288,22 +487,31 @@ class SharedGgufStore(
      * Returns false when the file is not in the shared folder (the caller
      * falls back to the legacy dir). Synchronous — DocumentFile delete is a
      * single ContentResolver call; call off the main thread for large trees.
+     *
+     * D13: a live lease blocks the delete — returns false without
+     * deleting. The UI prompts from [deleteGuardFor] instead; a direct
+     * call here refuses. The only-copy confirmation is UI-side (this
+     * function cannot prompt). When the file IS deleted, its lease
+     * entries are removed too — the ones that can still be present are
+     * the stale ones, since a live lease blocks the delete above.
      */
     fun deleteSharedFile(fileName: String): Boolean {
         val folder = sharedFolder() ?: return false
         val file = folder.findFile(fileName) ?: return false
         if (!file.isFile) return false
+        if (SharedModelIndex.liveLeases(readIndex(), fileName, Instant.now()).isNotEmpty()) return false
         val removed = file.delete()
         if (removed) {
             val index = readIndex()
-            if (index.models.any { it.file == fileName }) {
-                writeIndex(
-                    index.copy(
-                        models = index.models.filter { it.file != fileName },
-                        updatedAt = SharedModelIndex.nowIso(),
-                        updatedBy = packageName,
-                    ),
+            val hasEntry = index.models.any { it.file == fileName }
+            val hasLeases = index.leases.any { it.file == fileName }
+            if (hasEntry || hasLeases) {
+                val withoutFile = index.copy(
+                    models = index.models.filter { it.file != fileName },
+                    updatedAt = SharedModelIndex.nowIso(),
+                    updatedBy = packageName,
                 )
+                writeIndex(SharedModelIndex.removeLeasesForFile(withoutFile, fileName, packageName))
             }
         }
         return removed
@@ -311,10 +519,28 @@ class SharedGgufStore(
 
     // ---- Loader (spec §8) ----
 
-    /** Open a model file for reading. The caller holds the descriptor for the model's lifetime. */
-    fun openModelFd(info: ModelInfo): ParcelFileDescriptor =
-        appContext.contentResolver.openFileDescriptor(info.uri, "r")
+    /**
+     * Open a model file for reading. The caller holds the descriptor for the model's lifetime.
+     *
+     * D13: opening a model writes/refreshes this app's lease in
+     * `models.json` — one per (package, file), `last_open` = now. Best
+     * effort: a lease-write failure (a lost grant, a concurrent writer)
+     * never fails the open. The lease is refreshed on open only, never
+     * on scan or download. Called on a background thread by the loader
+     * (LocalGgufLlmProvider.resolveModel), so the index round-trip does
+     * not run on Main. Same read-modify-write race as the other index
+     * writers (D12: no cross-process lock exists) — a lost lease weakens
+     * the guard for that file, it never loses a model.
+     */
+    fun openModelFd(info: ModelInfo): ParcelFileDescriptor {
+        val pfd = appContext.contentResolver.openFileDescriptor(info.uri, "r")
             ?: throw IllegalStateException("Could not open ${info.file} in the shared folder")
+        runCatching {
+            val fresh = readIndex()
+            writeIndex(SharedModelIndex.refreshLease(fresh, packageName, info.file, SharedModelIndex.nowIso()))
+        }
+        return pfd
+    }
 
     /** The path llama.cpp loads: the fd's /proc entry. The descriptor must stay open while the model is loaded. */
     fun fdPath(pfd: ParcelFileDescriptor): String = "/proc/self/fd/${pfd.fd}"

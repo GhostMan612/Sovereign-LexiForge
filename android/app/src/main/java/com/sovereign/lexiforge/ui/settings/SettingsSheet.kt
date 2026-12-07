@@ -166,9 +166,57 @@ fun SettingsSheet(
     var unknownToConfirm by remember { mutableStateOf<Pair<String, String>?>(null) }
     /** Last root-folder migration outcome, shown once under the folder row. */
     var rootMigrationResult by remember { mutableStateOf<SharedGgufStore.RootMigrationResult?>(null) }
+    /** D13: a delete blocked by a live lease — (file, leasing packages) shown in a prompt. */
+    var leaseBlockedDelete by remember { mutableStateOf<Pair<String, List<String>>?>(null) }
+    /** D13: a delete awaiting the only-copy confirmation — the file name. */
+    var onlyCopyToConfirm by remember { mutableStateOf<String?>(null) }
+
+    /**
+     * D13: guard-checked delete for a shared model. A live lease blocks
+     * the delete with a prompt naming the file and the leasing app; the
+     * only copy of a model needs explicit confirmation naming the file;
+     * otherwise the model is deleted now. Runs the guard read on IO.
+     */
+    fun requestDeleteSharedModel(file: String) {
+        scope.launch(Dispatchers.IO) {
+            val guard = runCatching { sharedStore.deleteGuardFor(file) }.getOrNull()
+            when {
+                guard == null -> deleteSharedModelNow(file)
+                guard.liveLeases.isNotEmpty() -> {
+                    leaseBlockedDelete = file to guard.liveLeases.map { it.packageName }.distinct().sorted()
+                }
+                guard.onlyCopy -> onlyCopyToConfirm = file
+                else -> deleteSharedModelNow(file)
+            }
+        }
+    }
+
+    /**
+     * D13: the actual delete after the guard has cleared (or the user
+     * confirmed the only-copy prompt). Deletes, refreshes the scan, and
+     * clears the selection when the deleted model was selected. The
+     * store still refuses a live-lease delete, so a stale guard read
+     * cannot delete a model another app has just opened.
+     */
+    fun deleteSharedModelNow(file: String) {
+        scope.launch(Dispatchers.IO) {
+            app.modelDownloadManager.delete(file)
+            refreshShared()
+        }
+        if (file == config.selectedGgufFile) {
+            app.settings.saveSelectedGgufFile(null)
+            config = config.copy(selectedGgufFile = null)
+            app.configureAi(app.settings.load())
+        }
+    }
 
     fun refreshShared() {
         scope.launch {
+            if (!sharedStore.hasGrant()) {
+                // D11: a data-clear wipes the stored URI but the system
+                // grant may survive — recover it instead of re-prompting.
+                runCatching { sharedStore.recoverGrantIfNeeded() }
+            }
             hasSharedGrant = sharedStore.hasGrant()
             sharedFolderLabel = withContext(Dispatchers.IO) { sharedStore.parentDisplayName() }
             pendingMigrations = withContext(Dispatchers.IO) { sharedStore.pendingMigrations() }
@@ -513,19 +561,36 @@ fun SettingsSheet(
                     Text("Shared Model Folder", color = LivingGold, fontWeight = FontWeight.SemiBold)
                     if (!hasSharedGrant) {
                         Text(
-                            "Models live in one shared folder (.Sovereign_GGUFs) so every Sovereign app " +
-                                "can use them without re-downloading. Pick a folder — Documents is recommended.",
+                            "Models live in one shared folder — Documents/.Sovereign_GGUFs — so every " +
+                                "Sovereign app can use them without re-downloading. In the picker, " +
+                                "choose Documents and the app creates (or adopts) .Sovereign_GGUFs " +
+                                "inside it. Picking the same folder in every Sovereign app is what " +
+                                "keeps each model downloaded once.",
                             color = InkMuted,
                         )
                         OutlinedButton(
-                            onClick = { folderPicker.launch(null) },
+                            // D9: the picker opens at the canonical folder,
+                            // so the user is nudged to the same folder in
+                            // every Sovereign app. A hint only — the user
+                            // can still pick elsewhere.
+                            onClick = { folderPicker.launch(SharedGgufStore.canonicalInitialUri()) },
                             border = BorderStroke(1.dp, LivingGold),
                         ) { Text("Choose Shared Folder", color = LivingGold) }
                     } else {
                         Text("Folder: ${sharedFolderLabel ?: "…"} / .Sovereign_GGUFs", color = InkMuted)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = { folderPicker.launch(null) }) { Text("Change folder") }
+                            TextButton(onClick = { folderPicker.launch(SharedGgufStore.canonicalInitialUri()) }) { Text("Change folder") }
                             TextButton(onClick = { refreshShared() }) { Text("Rescan") }
+                            // D12: rebuild models.json from the folder
+                            // contents — a lost entry is metadata, never a
+                            // lost model.
+                            TextButton(onClick = {
+                                scope.launch(Dispatchers.IO) {
+                                    runCatching { sharedStore.rebuildIndexFromScan() }
+                                        .onSuccess { refreshShared() }
+                                        .onFailure { settingsError = it.message ?: "Could not rebuild the model index" }
+                                }
+                            }) { Text("Rebuild index") }
                         }
                         // Revert safety net (Glenn, 6 Dec): a root-folder
                         // install from the 23-minute root call moves its
@@ -582,17 +647,10 @@ fun SettingsSheet(
                                             Text("Confirm")
                                         }
                                     }
-                                    TextButton(onClick = {
-                                        scope.launch(Dispatchers.IO) {
-                                            app.modelDownloadManager.delete(info.file)
-                                            refreshShared()
-                                        }
-                                        if (info.file == config.selectedGgufFile) {
-                                            app.settings.saveSelectedGgufFile(null)
-                                            config = config.copy(selectedGgufFile = null)
-                                            app.configureAi(app.settings.load())
-                                        }
-                                    }) { Text("Delete") }
+                                    // D13: the delete is guard-checked —
+                                    // a live lease blocks it with a prompt,
+                                    // the only copy needs confirmation.
+                                    TextButton(onClick = { requestDeleteSharedModel(info.file) }) { Text("Delete") }
                                 }
                             }
                         }
@@ -649,6 +707,53 @@ fun SettingsSheet(
                             },
                             dismissButton = {
                                 TextButton(onClick = { unknownToConfirm = null }) { Text("Cancel") }
+                            },
+                        )
+                    }
+                    // D13: a live lease blocks deletion — prompt naming the
+                    // file and the leasing app's package. No delete happens
+                    // from this dialog; close the model in that app first,
+                    // or wait until the lease goes stale (30 days with no
+                    // open).
+                    leaseBlockedDelete?.let { (file, packages) ->
+                        AlertDialog(
+                            onDismissRequest = { leaseBlockedDelete = null },
+                            title = { Text("Can't delete this model yet") },
+                            text = {
+                                Text(
+                                    "$file is in use by ${packages.joinToString(", ")} — that app opened it " +
+                                        "in the last 30 days, so deleting it would break its next load. " +
+                                        "Close the model in that app first, or wait until the lease goes stale.",
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(onClick = { leaseBlockedDelete = null }) { Text("OK") }
+                            },
+                        )
+                    }
+                    // D13: the only copy of a model needs explicit
+                    // confirmation naming the file — even with no live
+                    // lease. Deleting it removes it for every Sovereign
+                    // app.
+                    onlyCopyToConfirm?.let { file ->
+                        AlertDialog(
+                            onDismissRequest = { onlyCopyToConfirm = null },
+                            title = { Text("Delete the only copy?") },
+                            text = {
+                                Text(
+                                    "$file is the only copy of this model in the shared folder. " +
+                                        "Deleting it removes it for every Sovereign app — " +
+                                        "you would have to download it again.",
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    onlyCopyToConfirm = null
+                                    deleteSharedModelNow(file)
+                                }) { Text("Delete") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { onlyCopyToConfirm = null }) { Text("Cancel") }
                             },
                         )
                     }
