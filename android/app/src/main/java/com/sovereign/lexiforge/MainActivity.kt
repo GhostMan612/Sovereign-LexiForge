@@ -11,6 +11,7 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -49,6 +50,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -316,14 +320,38 @@ fun LexiForgeRoot(
         }
     }
 
-    LaunchedEffect(Unit) {
-        voiceVm.navigationEvents.collect { event ->
-            dossierVm.selectWord(event.word, allowAutoRead = false)
-            val toRoots = event.target == NavigationTarget.ROOT_MAP
-            if (toRoots) etymologyVm.load(event.word)
-            activeTab = if (toRoots) LexiTab.ETYMOLOGY else LexiTab.DOSSIER
-            voiceOpen = false
+    // R7 (L-m1): one-shot navigation events are collected only while the
+    // Activity is STARTED (Pack 5 §5.4: inside LaunchedEffect(lifecycleOwner)
+    // with repeatOnLifecycle(STARTED)). The old plain `.collect` in
+    // LaunchedEffect(Unit) kept running while backgrounded, so an event fired
+    // while stopped triggered a dossier load + tab switch the user never saw,
+    // and an event emitted across a rotation was delivered late after
+    // re-composition.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            voiceVm.navigationEvents.collect { event ->
+                dossierVm.selectWord(event.word, allowAutoRead = false)
+                val toRoots = event.target == NavigationTarget.ROOT_MAP
+                if (toRoots) etymologyVm.load(event.word)
+                activeTab = if (toRoots) LexiTab.ETYMOLOGY else LexiTab.DOSSIER
+                voiceOpen = false
+            }
         }
+    }
+
+    // R7 (L-m3): Back dismisses the orb / settings first, while either is
+    // open; Back on a bare tab still exits (unchanged). Sequenced after P4:
+    // voiceOpen/settingsOpen are rememberSaveable, so the state Back closes
+    // is the same state rotation restores. The orb path goes through
+    // closeVoiceOrb() — stops the mic + any in-flight turn — the same path
+    // as the orb's own dismiss button, not a bare flag clear. Splash is
+    // deliberately excluded: Back during the splash gate must not dismiss
+    // the gate that guards first paint. (Predictive-back animation needs the
+    // manifest enableOnBackInvokedCallback flag, not added here; BackHandler
+    // still works without it.)
+    BackHandler(enabled = voiceOpen || settingsOpen) {
+        if (voiceOpen) closeVoiceOrb() else settingsOpen = false
     }
 
     Scaffold(

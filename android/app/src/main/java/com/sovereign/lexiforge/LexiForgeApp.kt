@@ -153,8 +153,16 @@ class LexiForgeApp : Application() {
     private lateinit var fastPath: FastPathRouter
     private lateinit var tools: LexiconToolRegistry
 
-    private val _navigationEvents = MutableSharedFlow<NavigationEvent>(extraBufferCapacity = 8)
-    val navigationEvents: SharedFlow<NavigationEvent> = _navigationEvents.asSharedFlow()
+    /**
+     * R7 (L-m2): one-shot navigation events via [NavigationEventBus] — a
+     * `SharedFlow(replay = 0, extraBufferCapacity = 1)` whose [emit] result
+     * is checked at the call site. See the bus class doc for why the flow
+     * stays a SharedFlow instead of converting to `Channel(BUFFERED)`.
+     */
+    val navigationBus = NavigationEventBus()
+
+    /** Kept for existing readers ([AiVoiceViewModel]); delegates to [navigationBus]. */
+    val navigationEvents: SharedFlow<NavigationEvent> = navigationBus.events
 
     /** One-shot voice errors (e.g. audio-focus denial) for the orb to display. */
     private val _voiceErrorEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
@@ -277,7 +285,10 @@ class LexiForgeApp : Application() {
         // M9: one navigation callback shared by the LLM `open_word` tool and
         // the fast-path open intent, so there is a single navigation path.
         val onOpenWord: (String, NavigationTarget) -> Unit = { word, target ->
-            _navigationEvents.tryEmit(NavigationEvent(word, target))
+            // R7 (L-m2): a dropped navigation event is logged, never silent.
+            if (!navigationBus.emit(word, target)) {
+                Log.w("LexiForgeNav", "dropped navigation event (buffer full): $word -> $target")
+            }
         }
         tools = LexiconToolRegistry(
             lexicon = lexiconRepo,
