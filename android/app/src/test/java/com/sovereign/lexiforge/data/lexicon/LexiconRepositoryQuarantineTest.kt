@@ -284,6 +284,47 @@ class LexiconRepositoryQuarantineTest {
         }
     }
 
+    @Test fun `delete affordance removes the quarantined copy and clears the notice`() {
+        val filesDir = temporary.newFolder()
+        val dbFile = File(filesDir, "lexicon.db")
+        buildValidDb(dbFile)
+        val seedFile = File(filesDir, "seed.db").also { buildValidDb(it) }
+        val attempts = mutableListOf<Int>()
+        val repository = repository(
+            contextWithSeed(filesDir, seedFile),
+            countingOpener(failOpens = 2, openAttempts = attempts),
+        )
+        try {
+            assertTrue(repository.isReady())
+            assertTrue(File(filesDir, "lexicon.db.bad").exists())
+            assertNotNull(repository.peekQuarantineNotice())
+            assertTrue(repository.deleteQuarantinedLexicon())
+            assertFalse(File(filesDir, "lexicon.db.bad").exists())
+            assertNull(repository.peekQuarantineNotice())
+            // Second delete is a no-op: nothing left to delete.
+            assertFalse(repository.deleteQuarantinedLexicon())
+        } finally {
+            repository.invalidate()
+        }
+    }
+
+    @Test fun `delete affordance is a no-op without a quarantined copy`() {
+        val filesDir = temporary.newFolder()
+        val dbFile = File(filesDir, "lexicon.db")
+        buildValidDb(dbFile)
+        val repository = repository(
+            contextWithSeed(filesDir, File(filesDir, "seed.db").also { buildValidDb(it) }),
+            jdbcSqliteOpener(),
+        )
+        try {
+            assertTrue(repository.isReady())
+            assertNull(repository.peekQuarantineNotice())
+            assertFalse(repository.deleteQuarantinedLexicon())
+        } finally {
+            repository.invalidate()
+        }
+    }
+
     @Test fun `quarantine message omits the size when it is unknown`() {
         val message = LexiconRepository.QuarantineEvent(
             quarantinedBytes = 0L,
