@@ -3,6 +3,7 @@
 
 package com.sovereign.lexiforge.ui.mindmap
 
+import app.cash.turbine.test
 import com.sovereign.lexiforge.LexiForgeApp
 import com.sovereign.lexiforge.ai.AiSettings
 import com.sovereign.lexiforge.data.lexicon.*
@@ -516,5 +517,25 @@ class StudioViewModelTest {
         vm.syncActiveWord("melancholy")
         advanceUntilIdle()
         coVerify(exactly = 1) { dao.pinWord(1, "melancholy", "rhyme") }
+    }
+
+    // S2: the init UiState sequence as an ordered stream: initial
+    // (isLoading, no nodes) -> loaded map with the observed nodes. The
+    // loop tolerates the ensureMap BPM update landing as its own emission
+    // (it does not here — BPM is already 92 — but the sequence must not
+    // depend on that): what is pinned is loading-then-loaded-with-nodes.
+    @Test fun `init emits loading then loaded map via Turbine`() = runTest(dispatcher) {
+        val vm = vm()
+        vm.uiState.test {
+            val initial = awaitItem()
+            assertTrue(initial.isLoading)
+            assertTrue(initial.nodes.isEmpty())
+            testScheduler.advanceUntilIdle()
+            var state = awaitItem()
+            while (state.isLoading) state = awaitItem()
+            assertEquals(listOf(seed, branch), state.nodes)
+            assertFalse(state.isLoading)
+            cancelAndIgnoreRemainingEvents()
+        }
     }
 }

@@ -30,6 +30,9 @@ mockk = "1.13.12"
 json = "20240303"
 sqlite-jdbc = "3.46.1.3"
 robolectric = "4.14.1"
+# S2: Cash App Turbine for Flow-transition tests (ViewModel uiState
+# sequences). 1.2.1 is the latest 1.x release; CI resolution is the check.
+turbine = "1.2.1"
 # NDK / CMake pins, Gradle side. The same pins are duplicated in
 # .github/workflows/ci.yml (platform android-35, build-tools 35.0.0, NDK,
 # CMake) — that file is workflow-scope (Glenn-applies); when it is next
@@ -75,6 +78,7 @@ mockk = { group = "io.mockk", name = "mockk", version.ref = "mockk" }
 json = { group = "org.json", name = "json", version.ref = "json" }
 sqlite-jdbc = { group = "org.xerial", name = "sqlite-jdbc", version.ref = "sqlite-jdbc" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
+turbine = { group = "app.cash.turbine", name = "turbine", version.ref = "turbine" }
 benchmark-junit4 = { group = "androidx.benchmark", name = "benchmark-junit4", version.ref = "benchmark" }
 test-ext-junit = { group = "androidx.test.ext", name = "junit", version.ref = "test-ext-junit" }
 

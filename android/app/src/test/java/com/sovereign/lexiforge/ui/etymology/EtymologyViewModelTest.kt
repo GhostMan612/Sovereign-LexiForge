@@ -3,6 +3,7 @@
 
 package com.sovereign.lexiforge.ui.etymology
 
+import app.cash.turbine.test
 import android.app.Application
 import androidx.lifecycle.SavedStateHandle
 import com.sovereign.lexiforge.data.lexicon.EtymologyNode
@@ -197,5 +198,45 @@ class EtymologyViewModelTest {
         assertEquals("cordial", restored.uiState.value.seedWord)
         assertEquals(ancestor, restored.uiState.value.selectedNode)
         assertTrue(restored.uiState.value.bloomedCousins.containsKey(10L))
+    }
+
+    // S2: the load() UiState sequence as an ordered stream: initial
+    // (empty, not loading) -> loading (seed set, nodes cleared) -> loaded
+    // with the ancestor chain.
+    @Test fun `load emits initial then loading then nodes via Turbine`() = runTest(dispatcher) {
+        val vm = vm()
+        vm.uiState.test {
+            val initial = awaitItem()
+            assertEquals("", initial.seedWord)
+            assertFalse(initial.isLoading)
+            vm.load("cordial")
+            val loading = awaitItem()
+            assertEquals("cordial", loading.seedWord)
+            assertTrue(loading.isLoading)
+            assertTrue(loading.nodes.isEmpty())
+            testScheduler.advanceUntilIdle()
+            val loaded = awaitItem()
+            assertFalse(loaded.isLoading)
+            assertEquals(listOf(ancestor), loaded.nodes)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    // S2: syncActiveWord dedups on the displayed word (M8) — re-syncing
+    // the same lemma must emit nothing at all.
+    @Test fun `syncActiveWord with the same lemma emits nothing via Turbine`() = runTest(dispatcher) {
+        val vm = vm()
+        vm.uiState.test {
+            awaitItem() // initial
+            vm.load("cordial")
+            awaitItem() // loading
+            testScheduler.advanceUntilIdle()
+            val loaded = awaitItem()
+            assertEquals("cordial", loaded.seedWord)
+            vm.syncActiveWord("cordial")
+            testScheduler.advanceUntilIdle()
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
     }
 }
