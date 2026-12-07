@@ -19,27 +19,27 @@ private class FakeStudioDao : StudioDao {
     private var nextEdgeId = 1L
     private var nextLyricId = 1L
 
-    override suspend fun updateBpm(mapId: Long, bpm: Int) = Unit
-    override suspend fun getMap(mapId: Long): MindMapEntity? = maps.firstOrNull { it.id == mapId }
+    override suspend fun updateBpm(mapId: MapId, bpm: Int) = Unit
+    override suspend fun getMap(mapId: MapId): MindMapEntity? = maps.firstOrNull { it.id == mapId }
     override suspend fun upsertMap(map: MindMapEntity) {
         maps.removeAll { it.id == map.id }
         maps += map
     }
-    override suspend fun getSeedNode(mapId: Long): MapNodeEntity? =
-        nodes.filter { it.mapId == mapId && it.nodeType == "seed" }.minByOrNull { it.id }
-    override suspend fun getNodeByLabel(mapId: Long, label: String): MapNodeEntity? =
-        nodes.filter { it.mapId == mapId && it.label == label }.minByOrNull { it.id }
-    override suspend fun getEdge(mapId: Long, srcNodeId: Long, dstNodeId: Long): MapEdgeEntity? =
+    override suspend fun getSeedNode(mapId: MapId): MapNodeEntity? =
+        nodes.filter { it.mapId == mapId && it.nodeType == "seed" }.minByOrNull { it.id.value }
+    override suspend fun getNodeByLabel(mapId: MapId, label: String): MapNodeEntity? =
+        nodes.filter { it.mapId == mapId && it.label == label }.minByOrNull { it.id.value }
+    override suspend fun getEdge(mapId: MapId, srcNodeId: MapNodeId, dstNodeId: MapNodeId): MapEdgeEntity? =
         edges.firstOrNull { it.mapId == mapId && it.srcNodeId == srcNodeId && it.dstNodeId == dstNodeId }
-    override fun observeNodes(mapId: Long): Flow<List<MapNodeEntity>> =
+    override fun observeNodes(mapId: MapId): Flow<List<MapNodeEntity>> =
         MutableStateFlow(nodes.filter { it.mapId == mapId })
     override suspend fun upsertNode(node: MapNodeEntity): Long {
-        val id = if (node.id == 0L) nextNodeId++ else node.id
+        val id = if (node.id == MapNodeId(0)) MapNodeId(nextNodeId++) else node.id
         nodes.removeAll { it.id == id }
         nodes += node.copy(id = id)
-        return id
+        return id.value
     }
-    override fun observeEdges(mapId: Long): Flow<List<MapEdgeEntity>> =
+    override fun observeEdges(mapId: MapId): Flow<List<MapEdgeEntity>> =
         MutableStateFlow(edges.filter { it.mapId == mapId })
     override suspend fun upsertEdge(edge: MapEdgeEntity): Long {
         val id = if (edge.id == 0L) nextEdgeId++ else edge.id
@@ -47,7 +47,7 @@ private class FakeStudioDao : StudioDao {
         edges += edge.copy(id = id)
         return id
     }
-    override fun observeLyrics(mapId: Long): Flow<List<LyricLineEntity>> =
+    override fun observeLyrics(mapId: MapId): Flow<List<LyricLineEntity>> =
         MutableStateFlow(lyrics.filter { it.mapId == mapId })
     override suspend fun upsertLyricLine(line: LyricLineEntity): Long {
         val id = if (line.id == 0L) nextLyricId++ else line.id
@@ -55,19 +55,19 @@ private class FakeStudioDao : StudioDao {
         lyrics += line.copy(id = id)
         return id
     }
-    override suspend fun clearLyrics(mapId: Long) { lyrics.removeAll { it.mapId == mapId } }
-    override suspend fun getNodeById(nodeId: Long): MapNodeEntity? =
+    override suspend fun clearLyrics(mapId: MapId) { lyrics.removeAll { it.mapId == mapId } }
+    override suspend fun getNodeById(nodeId: MapNodeId): MapNodeEntity? =
         nodes.firstOrNull { it.id == nodeId }
-    override suspend fun getOldestNode(mapId: Long): MapNodeEntity? =
-        nodes.filter { it.mapId == mapId }.minByOrNull { it.id }
-    override suspend fun promoteToSeed(nodeId: Long) {
+    override suspend fun getOldestNode(mapId: MapId): MapNodeEntity? =
+        nodes.filter { it.mapId == mapId }.minByOrNull { it.id.value }
+    override suspend fun promoteToSeed(nodeId: MapNodeId) {
         nodes.replaceAll { if (it.id == nodeId) it.copy(nodeType = "seed") else it }
     }
-    override suspend fun updateNodePosition(nodeId: Long, x: Float, y: Float) = Unit
-    override suspend fun deleteEdgesForNode(nodeId: Long) {
+    override suspend fun updateNodePosition(nodeId: MapNodeId, x: Float, y: Float) = Unit
+    override suspend fun deleteEdgesForNode(nodeId: MapNodeId) {
         edges.removeAll { it.srcNodeId == nodeId || it.dstNodeId == nodeId }
     }
-    override suspend fun deleteNode(nodeId: Long) { nodes.removeAll { it.id == nodeId } }
+    override suspend fun deleteNode(nodeId: MapNodeId) { nodes.removeAll { it.id == nodeId } }
 }
 
 class StudioDaoPinTest {

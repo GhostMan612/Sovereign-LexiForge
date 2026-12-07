@@ -5,6 +5,7 @@ package com.sovereign.lexiforge.ui.dossier
 
 import com.sovereign.lexiforge.data.lexicon.WordDossier
 import com.sovereign.lexiforge.data.lexicon.WordSense
+import com.sovereign.lexiforge.data.lexicon.WordId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -21,7 +22,7 @@ class DossierSpeechFormatterTest {
         ),
         etymologySummary: String? = "From Proto-Indo-European *ten-\nFrom Latin contentus (“satisfied”).",
     ) = WordDossier(
-        id = 1L,
+        id = WordId(1),
         lemma = "content",
         pos = "adj",
         ipa = "/kənˈtɛnt/",

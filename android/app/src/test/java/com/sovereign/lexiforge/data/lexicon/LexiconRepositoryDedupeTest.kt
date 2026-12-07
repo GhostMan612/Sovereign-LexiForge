@@ -253,7 +253,7 @@ class LexiconRepositoryDedupeTest {
         assertEquals(4, chain.size)
         // The recursive CTE has no ORDER BY, so key on depth instead of asserting row order.
         val byDepth = chain.associateBy { it.depth }
-        assertEquals(listOf(101, 102, 103, 104).map(::EtymologyNodeId), (1..4).map { byDepth.getValue(it).id })
+        assertEquals(listOf(101L, 102L, 103L, 104L).map { EtymologyNodeId(it) }, (1..4).map { byDepth.getValue(it).id })
         assertEquals(listOf("melancolie", "melancolie", "melankholia", "*mel-"), (1..4).map { byDepth.getValue(it).lemma })
         assertEquals(listOf("enm", "fro", "grc", "ine-pro"), (1..4).map { byDepth.getValue(it).langCode })
         assertEquals("der", byDepth.getValue(1).relType)
@@ -321,7 +321,7 @@ class LexiconRepositoryDedupeTest {
         val chain = repo.traceEtymology(WordId(1))
         // The guard blocks the re-walk to 100: 101 @ depth 1, 102 @ depth 2,
         // and the (102 -> 100) edge is refused because 100 is already in path.
-        assertEquals(listOf(101, 102).map(::EtymologyNodeId), chain.sortedBy { it.depth }.map { it.id })
+        assertEquals(listOf(101L, 102L).map { EtymologyNodeId(it) }, chain.sortedBy { it.depth }.map { it.id })
         assertEquals(2, chain.map { it.id }.toSet().size)
 
         // Downward from the root of the same cycle: 102 carries word 2, 101
