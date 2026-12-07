@@ -25,6 +25,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
@@ -334,32 +336,43 @@ class DossierViewModel internal constructor(
         // Rhymes/ontology are companion data: a DB failure here must not
         // silently empty the sections (SW-j3). Keep the failures and note
         // them; the dossier itself still renders.
-        var rhymesFailure: Exception? = null
-        var ontologyFailure: Exception? = null
-        val rhymes = withContext(ioDispatcher) {
-            PerfTrace.sectionSuspend("LexiForge.dossier.rhymes") {
-                try {
-                    lexicon.findRhymes(dossier.lemma, syllables = dossier.syllableCount, limit = 24)
-                } catch (error: kotlinx.coroutines.CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    rhymesFailure = error
-                    emptyList()
+        // PF-3: rhymes and ontology are independent IO-bound companion
+        // loads — run them concurrently (async/await) instead of
+        // sequentially. Each leg keeps its own failure: a DB failure in
+        // one still renders the other plus the dossier (SW-j3), and a
+        // CancellationException still propagates out of the scope.
+        val rhymesResult: Pair<List<RhymeMatch>, Exception?>
+        val ontologyResult: Pair<List<OntologyNeighbor>, Exception?>
+        coroutineScope {
+            val rhymesDeferred = async(ioDispatcher) {
+                PerfTrace.sectionSuspend("LexiForge.dossier.rhymes") {
+                    try {
+                        Pair(lexicon.findRhymes(dossier.lemma, syllables = dossier.syllableCount, limit = 24), null)
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        Pair(emptyList<RhymeMatch>(), error)
+                    }
                 }
             }
-        }
-        val ontology = withContext(ioDispatcher) {
-            PerfTrace.sectionSuspend("LexiForge.dossier.ontology") {
-                try {
-                    lexicon.getOntology(dossier.id, relation)
-                } catch (error: kotlinx.coroutines.CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    ontologyFailure = error
-                    emptyList()
+            val ontologyDeferred = async(ioDispatcher) {
+                PerfTrace.sectionSuspend("LexiForge.dossier.ontology") {
+                    try {
+                        Pair(lexicon.getOntology(dossier.id, relation), null)
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        Pair(emptyList<OntologyNeighbor>(), error)
+                    }
                 }
             }
+            rhymesResult = rhymesDeferred.await()
+            ontologyResult = ontologyDeferred.await()
         }
+        val rhymes = rhymesResult.first
+        val rhymesFailure = rhymesResult.second
+        val ontology = ontologyResult.first
+        val ontologyFailure = ontologyResult.second
         kotlin.coroutines.coroutineContext.ensureActive()
         val seedWords = currentStarterSeedWords()
         _uiState.update {

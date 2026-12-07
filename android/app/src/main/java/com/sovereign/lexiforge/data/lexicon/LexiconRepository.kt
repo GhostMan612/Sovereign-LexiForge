@@ -94,6 +94,14 @@ class LexiconRepository internal constructor(
         const val DEFAULT_COUSIN_LIMIT = 100
 
         /**
+         * PF-3: chunk size for [lookupSyllableCounts]' `IN (...)` query.
+         * 500 bind variables sit well under SQLite's default 999-variable
+         * limit (and under the bundled driver's) while keeping a whole
+         * lyric's distinct words to a handful of round-trips at most.
+         */
+        const val MAX_BULK_LOOKUP_WORDS = 500
+
+        /**
          * PF-2 (PF-m11): a lexicon query slower than this logs one warning
          * line (debug and release — a log line, never a failure gate).
          * 100 ms sits above the desktop-measured hot-query range (19–58 ms
@@ -973,6 +981,54 @@ class LexiconRepository internal constructor(
                 doublets = doublets,
             )
         }
+        }
+    }
+
+    /**
+     * PF-3: bulk syllable-count lookup — one `IN (...)` query per chunk
+     * instead of one [lookupDossier] (a full dossier query: word row +
+     * senses + morphemes + doublets) per lyric word. The lyric path
+     * ([LyricSyllableCounter.countBulk]) only needs `syllable_count`, so
+     * this is the narrow bulk API the N+1 actually needs; callers that
+     * need full dossiers keep using [lookupDossier] per word.
+     *
+     * Ranking mirrors [lookupDossier]/[findRhymes]: same-lemma rows dedupe
+     * by the repo's rank key (lowercase lemma, then freq_rank, then id),
+     * relying on SQLite's MIN()-aggregate bare-column rule exactly as
+     * [findRhymes] already does. Input is lowercased (Locale.ROOT),
+     * blanked and deduped first; chunks of [MAX_BULK_LOOKUP_WORDS] keep
+     * the bind count well under SQLite's variable limit. Words with no
+     * row are absent from the map; words with a NULL syllable_count map
+     * to null (unknown — the caller estimates). Returns empty without
+     * touching the DB when the input is empty or the lexicon is closed.
+     */
+    fun lookupSyllableCounts(words: Collection<String>): Map<String, Int?> {
+        val wanted = words.map { it.lowercase(Locale.ROOT) }
+            .filter { it.isNotBlank() }.toSet()
+        if (wanted.isEmpty()) return emptyMap()
+        return timedRead("lookupSyllableCounts") {
+            val database = ensureOpen() ?: return emptyMap()
+            val out = mutableMapOf<String, Int?>()
+            for (chunk in wanted.chunked(MAX_BULK_LOOKUP_WORDS)) {
+                val placeholders = chunk.joinToString(",") { "?" }
+                database.rawQuery(
+                    """SELECT lemma_lower, syllable_count,
+                              MIN(
+                                  (CASE WHEN lemma = lemma_lower THEN 0 ELSE 1 END) * 100000000000000 +
+                                  (CASE WHEN freq_rank < 0 THEN 0 WHEN freq_rank > 9999999 THEN 9999999 ELSE freq_rank END) * 10000000 +
+                                  id
+                              ) AS rank_key
+                       FROM words
+                       WHERE lemma_lower IN ($placeholders)
+                       GROUP BY lemma_lower""",
+                    chunk.toTypedArray(),
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        out[c.getString(0).orEmpty()] = if (c.isNull(1)) null else c.getInt(1)
+                    }
+                }
+            }
+            out
         }
     }
 
