@@ -109,6 +109,10 @@ android {
 }
 
 dependencies {
+    // PF-7: LyricSyllableCounter moved to :benchmarkable (same Kotlin
+    // package) so :microbenchmark can measure it; :app keeps using it
+    // unchanged. See docs/benchmarks/ratchet.md.
+    implementation(project(":benchmarkable"))
     implementation(platform(libs.compose.bom))
     implementation(libs.core.ktx)
     // M22: Android 12+ SplashScreen API (installSplashScreen in MainActivity).

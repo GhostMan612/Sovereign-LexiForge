@@ -37,6 +37,12 @@ robolectric = "4.14.1"
 # read them from here.
 ndk = "27.0.12077973"
 cmake = "3.22.1"
+# PF-7: Microbenchmark library + Gradle plugin (developer.android.com
+# "Write a Microbenchmark" pins benchmark-junit4:1.2.4; the plugin tracks
+# the library version).
+benchmark = "1.2.4"
+# PF-7: androidx.test.ext runner for the @RunWith in :microbenchmark.
+test-ext-junit = "1.2.1"
 
 [libraries]
 compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "compose-bom" }
@@ -69,9 +75,20 @@ mockk = { group = "io.mockk", name = "mockk", version.ref = "mockk" }
 json = { group = "org.json", name = "json", version.ref = "json" }
 sqlite-jdbc = { group = "org.xerial", name = "sqlite-jdbc", version.ref = "sqlite-jdbc" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
+benchmark-junit4 = { group = "androidx.benchmark", name = "benchmark-junit4", version.ref = "benchmark" }
+test-ext-junit = { group = "androidx.test.ext", name = "junit", version.ref = "test-ext-junit" }
 
 [plugins]
 agp = { id = "com.android.application", version.ref = "agp" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
+# PF-7: versionless ON PURPOSE. com.android.library and
+# com.android.application are two plugin IDs in the same AGP artifact;
+# the application plugin is already on the classpath (root
+# build.gradle.kts applies it with `apply false`), so a versioned
+# request for the library plugin fails configuration with "already on
+# the classpath with an unknown version" (CI run 47732446481).
+# Versionless resolves to the version already on the classpath (8.7.2).
+agp-library = { id = "com.android.library" }
+benchmark = { id = "androidx.benchmark", version.ref = "benchmark" }
