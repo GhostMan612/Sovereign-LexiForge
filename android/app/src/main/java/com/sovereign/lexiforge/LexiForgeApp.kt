@@ -50,6 +50,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -153,8 +154,17 @@ class LexiForgeApp : Application() {
     private lateinit var fastPath: FastPathRouter
     private lateinit var tools: LexiconToolRegistry
 
-    private val _navigationEvents = MutableSharedFlow<NavigationEvent>(extraBufferCapacity = 8)
-    val navigationEvents: SharedFlow<NavigationEvent> = _navigationEvents.asSharedFlow()
+    /**
+     * R7 (L-m2): one-shot navigation events via [NavigationEventBus] — a
+     * `Channel(BUFFERED)` whose [emit] result is checked at the call site.
+     * See the bus class doc for why the flow is a Channel instead of the
+     * SharedFlow the first attempt used (CI proved SharedFlow drops
+     * no-collector emissions).
+     */
+    val navigationBus = NavigationEventBus()
+
+    /** Kept for existing readers ([AiVoiceViewModel]); delegates to [navigationBus]. */
+    val navigationEvents: Flow<NavigationEvent> = navigationBus.events
 
     /** One-shot voice errors (e.g. audio-focus denial) for the orb to display. */
     private val _voiceErrorEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
@@ -277,7 +287,10 @@ class LexiForgeApp : Application() {
         // M9: one navigation callback shared by the LLM `open_word` tool and
         // the fast-path open intent, so there is a single navigation path.
         val onOpenWord: (String, NavigationTarget) -> Unit = { word, target ->
-            _navigationEvents.tryEmit(NavigationEvent(word, target))
+            // R7 (L-m2): a dropped navigation event is logged, never silent.
+            if (!navigationBus.emit(word, target)) {
+                Log.w("LexiForgeNav", "dropped navigation event (buffer full): $word -> $target")
+            }
         }
         tools = LexiconToolRegistry(
             lexicon = lexiconRepo,
