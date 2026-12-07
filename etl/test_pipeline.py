@@ -14,7 +14,7 @@ import pytest
 
 import build_lexicon as builder
 import fetch_and_build_full as pipeline
-import test_queries
+import queries
 from build_seed_db import build
 
 
@@ -119,7 +119,7 @@ def test_fts_reverse_search_prefers_petrichor_over_earlier_distractor(tmp_path):
     assert unranked[0][1] == "onding"
 
     # Ranked reverse_search returns petrichor first despite higher word_id.
-    ranked = test_queries.reverse_search(conn, "smell of rain", limit=5)
+    ranked = queries.reverse_search(conn, "smell of rain", limit=5)
     assert ranked[0] == (4, "petrichor")
     conn.close()
 
@@ -491,7 +491,7 @@ def test_reverse_search_dedupes_mixed_case_and_multi_pos(tmp_path):
     )
     builder.finalize_db(conn)
 
-    hits = test_queries.reverse_search(conn, "prickly evergreen shrub", limit=10)
+    hits = queries.reverse_search(conn, "prickly evergreen shrub", limit=10)
     assert hits == [(2, "holly")]
     conn.close()
 
