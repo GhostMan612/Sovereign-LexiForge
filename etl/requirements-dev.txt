@@ -13,3 +13,12 @@ imageio-ffmpeg==0.8.2
 # (etl/test_benchmarks.py). Pinned per the SW-l14 method: fresh resolve
 # against Python 3.11 (what CI runs) — 5.3.1 is what that resolve yields.
 pytest-benchmark==5.3.1
+# S12: pytest-randomly shuffles the ETL suite on every CI run, so an
+# order-dependent test goes red instead of silently depending on
+# collection order. Pinned per the SW-l14 method: wheel metadata for
+# 5.1.0 (verified via `pip download --python-version 3.11`) declares
+# Requires-Python >=3.11 and pytest>=8, so it installs on CI's 3.11 /
+# pytest 9.2.0. It shuffles by default when installed; reproduce a
+# failing order with `--randomly-seed=N` (the seed is printed on every
+# run), disable for one run with `-p no:randomly`.
+pytest-randomly==5.1.0

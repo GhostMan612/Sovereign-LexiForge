@@ -9,20 +9,22 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Upsert
 import androidx.room.Transaction
+import java.time.Clock
 import java.util.Locale
 import kotlinx.coroutines.flow.Flow
+import kotlin.random.Random
 
 @Dao
 interface StudioDao {
     @Transaction
-    suspend fun ensureMap(mapId: Long): MindMapEntity {
-        return getMap(mapId) ?: MindMapEntity(id = mapId, title = "LexiForge Studio").also { upsertMap(it) }
+    suspend fun ensureMap(mapId: Long, clock: Clock = Clock.systemUTC()): MindMapEntity {
+        return getMap(mapId) ?: MindMapEntity(id = mapId, title = "LexiForge Studio", updatedAt = clock.millis()).also { upsertMap(it) }
     }
 
     @Transaction
-    suspend fun setBpm(mapId: Long, bpm: Int) {
+    suspend fun setBpm(mapId: Long, bpm: Int, clock: Clock = Clock.systemUTC()) {
         if (getMap(mapId) == null) {
-            upsertMap(MindMapEntity(id = mapId, title = "LexiForge Studio", bpm = bpm.coerceIn(60, 180)))
+            upsertMap(MindMapEntity(id = mapId, title = "LexiForge Studio", bpm = bpm.coerceIn(60, 180), updatedAt = clock.millis()))
         } else {
             updateBpm(mapId, bpm.coerceIn(60, 180))
         }
@@ -33,10 +35,16 @@ interface StudioDao {
 
     /** Room serializes transactions, so concurrent tool/UI pins cannot create two seeds. */
     @Transaction
-    suspend fun pinWord(mapId: Long, word: String, branchType: String = "rhyme") {
+    suspend fun pinWord(
+        mapId: Long,
+        word: String,
+        branchType: String = "rhyme",
+        random: Random = Random.Default,
+        clock: Clock = Clock.systemUTC(),
+    ) {
         val label = word.trim().lowercase(Locale.ROOT)
         require(label.isNotBlank()) { "Cannot pin an empty word" }
-        if (getMap(mapId) == null) upsertMap(MindMapEntity(id = mapId, title = "LexiForge Studio"))
+        if (getMap(mapId) == null) upsertMap(MindMapEntity(id = mapId, title = "LexiForge Studio", updatedAt = clock.millis()))
         val seed = getSeedNode(mapId)
         // Idempotent pin: re-pinning an existing word selects/keeps its node
         // (and ensures its seed edge) instead of piling up duplicates.
@@ -54,8 +62,8 @@ interface StudioDao {
         val id = upsertNode(
             MapNodeEntity(
                 mapId = mapId, label = label,
-                x = if (seed == null) 360f else (120..600).random().toFloat(),
-                y = if (seed == null) 440f else (180..700).random().toFloat(),
+                x = if (seed == null) 360f else random.nextInt(120, 601).toFloat(),
+                y = if (seed == null) 440f else random.nextInt(180, 701).toFloat(),
                 nodeType = if (seed == null) "seed" else branchType,
             ),
         )
@@ -65,8 +73,8 @@ interface StudioDao {
     }
 
     @Transaction
-    suspend fun replaceLyrics(mapId: Long, lines: List<LyricLineEntity>) {
-        if (getMap(mapId) == null) upsertMap(MindMapEntity(id = mapId, title = "LexiForge Studio"))
+    suspend fun replaceLyrics(mapId: Long, lines: List<LyricLineEntity>, clock: Clock = Clock.systemUTC()) {
+        if (getMap(mapId) == null) upsertMap(MindMapEntity(id = mapId, title = "LexiForge Studio", updatedAt = clock.millis()))
         clearLyrics(mapId)
         lines.forEach { upsertLyricLine(it) }
     }
