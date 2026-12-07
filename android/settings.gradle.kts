@@ -17,3 +17,8 @@ dependencyResolutionManagement {
 }
 rootProject.name = "SovereignLexiForge"
 include(":app")
+// PF-7: :benchmarkable holds the pure-Kotlin hot paths the
+// :microbenchmark module measures; :microbenchmark is the Android Studio
+// "Benchmark > Microbenchmark" wizard shape (see docs/benchmarks/ratchet.md).
+include(":benchmarkable")
+include(":microbenchmark")

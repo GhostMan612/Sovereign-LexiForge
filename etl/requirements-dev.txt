@@ -9,3 +9,7 @@ Pillow==13.0.0
 numpy==2.4.6
 soundfile==0.14.0
 imageio-ffmpeg==0.8.2
+# PF-7: pytest-benchmark for the deterministic ETL metrics
+# (etl/test_benchmarks.py). Pinned per the SW-l14 method: fresh resolve
+# against Python 3.11 (what CI runs) — 5.3.1 is what that resolve yields.
+pytest-benchmark==5.3.1
