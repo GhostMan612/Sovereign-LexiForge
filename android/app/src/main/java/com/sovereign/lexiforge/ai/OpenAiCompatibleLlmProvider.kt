@@ -17,9 +17,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
-import java.util.concurrent.TimeUnit
+import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -27,17 +28,20 @@ import kotlin.coroutines.resumeWithException
  * OpenAI-compatible chat-completions client for the optional hybrid cloud path.
  * The default engine remains fully offline; cloud is only used when explicitly
  * selected in Settings. The API key is injected at runtime — never commit one.
+ *
+ * R1: the client is derived from the shared [HttpClients.shared] pool
+ * ([HttpClients.cloud]) — it is never built standalone — and every failure
+ * is a typed [NetResult], mapped in [executeRequest] and surfaced as
+ * [LlmFailureException]. Non-2xx is `HttpError`, `IOException` is `Offline`,
+ * malformed JSON / missing `choices` is `Malformed`; a 200 with a
+ * wrong-shaped body errors instead of returning a silent empty turn.
+ * Each invocation sends a fresh client-generated `Idempotency-Key` (X-m3).
  */
 class OpenAiCompatibleLlmProvider(
     private val baseUrl: String = DEFAULT_BASE_URL,
     private val model: String = DEFAULT_MODEL,
     private val apiKey: String = "",
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .writeTimeout(120, TimeUnit.SECONDS)
-        .callTimeout(180, TimeUnit.SECONDS)
-        .build(),
+    private val client: OkHttpClient = HttpClients.cloud(),
     private val personaStore: PersonaMemoryStore? = null,
 ) : LlmProvider {
     override val providerName: String = "OpenAI-Compatible ($model)"
@@ -47,10 +51,33 @@ class OpenAiCompatibleLlmProvider(
         toolContextJson: String,
         tools: List<ToolSpec>,
     ): LlmResponse = withContext(Dispatchers.IO) {
+        when (val result = executeRequest(prompt, toolContextJson, tools)) {
+            is NetResult.Ok -> result.value
+            is NetResult.HttpError, is NetResult.Offline, is NetResult.Malformed ->
+                throw LlmFailureException(result)
+        }
+    }
+
+    /**
+     * The typed transport boundary. Cancellation is rethrown before any
+     * mapping (M4): a cancelled turn must observe [CancellationException],
+     * never `Offline`.
+     */
+    private suspend fun executeRequest(
+        prompt: String,
+        toolContextJson: String,
+        tools: List<ToolSpec>,
+    ): NetResult<LlmResponse> {
+        val body = try {
+            buildRequestBody(prompt, toolContextJson, tools)
+        } catch (e: JSONException) {
+            return NetResult.Malformed(e, "could not build request body")
+        }
         val request = Request.Builder()
             .url(chatCompletionsUrl())
             .apply { if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey") }
-            .post(buildRequestBody(prompt, toolContextJson, tools).toRequestBody(JSON_MEDIA_TYPE))
+            .header("Idempotency-Key", UUID.randomUUID().toString())
+            .post(body.toRequestBody(JSON_MEDIA_TYPE))
             .build()
         // M4: the blocking execute() ignored coroutine cancellation, so a
         // cancelled turn kept the HTTP call alive until the 180 s call timeout.
@@ -70,18 +97,22 @@ class OpenAiCompatibleLlmProvider(
                     }
                 })
             }
-            response.use { httpResponse ->
+            return response.use { httpResponse ->
                 val payload = httpResponse.body?.string().orEmpty()
-                if (!httpResponse.isSuccessful) error("LLM HTTP ${httpResponse.code}: ${payload.take(300)}")
+                if (!httpResponse.isSuccessful) {
+                    return NetResult.HttpError(httpResponse.code, payload.take(300))
+                }
                 parseResponse(payload)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
             // M4: OkHttp's onFailure can win the race against the coroutine
             // cancellation delivery, so a cancelled turn would otherwise
             // surface a bare "Canceled" IOException instead of cancellation.
             // A cancelled turn must observe CancellationException.
             if (!currentCoroutineContext().isActive) throw CancellationException("LLM request cancelled", e)
-            throw e
+            return NetResult.Offline(e)
         }
     }
 
@@ -117,10 +148,24 @@ class OpenAiCompatibleLlmProvider(
         return body.toString()
     }
 
-    private fun parseResponse(payload: String): LlmResponse {
-        val choices = JSONObject(payload).optJSONArray("choices") ?: return LlmResponse()
-        if (choices.length() == 0) return LlmResponse()
-        val message = choices.getJSONObject(0).optJSONObject("message") ?: return LlmResponse()
+    /**
+     * A 200 whose body is not a usable chat completion is [NetResult.Malformed],
+     * never a silent empty turn: non-JSON, missing/empty `choices`, or a
+     * choice with no `message` all error. A message with no content but with
+     * tool calls is a valid tool-only turn.
+     */
+    private fun parseResponse(payload: String): NetResult<LlmResponse> {
+        val choices = try {
+            JSONObject(payload).optJSONArray("choices")
+        } catch (e: JSONException) {
+            return NetResult.Malformed(e, "response body is not JSON")
+        } ?: return NetResult.Malformed(detail = "response has no choices array")
+        if (choices.length() == 0) return NetResult.Malformed(detail = "response choices array is empty")
+        val message = try {
+            choices.getJSONObject(0).optJSONObject("message")
+        } catch (e: JSONException) {
+            return NetResult.Malformed(e, "first choice is not an object")
+        } ?: return NetResult.Malformed(detail = "first choice has no message")
 
         val calls = mutableListOf<ToolCall>()
         message.optJSONArray("tool_calls")?.let { array ->
@@ -136,7 +181,7 @@ class OpenAiCompatibleLlmProvider(
                 calls += ToolCall(name, args)
             }
         }
-        return LlmResponse(content = message.optString("content"), toolCalls = calls)
+        return NetResult.Ok(LlmResponse(content = message.optString("content"), toolCalls = calls))
     }
 
     private companion object {

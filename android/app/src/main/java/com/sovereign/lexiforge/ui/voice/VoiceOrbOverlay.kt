@@ -92,7 +92,7 @@ fun VoiceOrbOverlay(
                 Text(state.error, color = DoubletCoral)
             }
             ttsError?.let { Spacer(Modifier.height(6.dp)); Text(it, color = DoubletCoral) }
-            if (state.requiresModelSetup) {
+            if (state.requiresModelSetup || state.errorOpensSettings) {
                 OutlinedButton(onClick = onOpenSettings) { Text("Open Settings") }
             }
 

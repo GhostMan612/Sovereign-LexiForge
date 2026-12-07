@@ -5,6 +5,7 @@ package com.sovereign.lexiforge.ai
 
 import android.content.Context
 import android.net.ConnectivityManager
+import com.sovereign.lexiforge.ai.HttpClients
 import com.sovereign.lexiforge.data.lexicon.DownloadIntegrity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -55,18 +56,25 @@ private class DiskFullDuringDownload(message: String) : Exception(message)
  */
 class ModelDownloadManager internal constructor(
     private val context: Context,
-    private val client: OkHttpClient = defaultClient(),
+    private val client: OkHttpClient = HttpClients.model(),
     private val freeStorageMb: (File) -> Long = DeviceSpecInspector::freeStorageMb,
     private val expectedBytesForTier: (GgufTier) -> Long = { it.expectedBytes },
     private val expectedSha256ForTier: (GgufTier) -> String? = { it.expectedSha256 },
     /** When set, [downloadShared] installs into the shared folder instead of the legacy private dir. */
     private val sharedStore: SharedGgufStore? = null,
+    /**
+     * R6: synchronous connectivity pre-flight (see [ConnectivityObserver.isOnlineNow]).
+     * Fails fast offline instead of paying the 30 s connect timeout. Defaults
+     * to ungated so existing callers/tests that inject their own client keep
+     * working; the app wires the real observer.
+     */
+    private val connectivityCheck: () -> Boolean = { true },
     /** LA-P2 (LA-m6): true when the active network is metered. Defaults to the real ConnectivityManager check. */
     private val isNetworkMetered: () -> Boolean = { defaultMeteredCheck(context) },
     /** LA-P2 (LA-m7): free space is re-checked after every interval written. */
     private val spaceCheckIntervalBytes: Long = 256L * 1024 * 1024,
 ) {
-    constructor(context: Context) : this(context, defaultClient())
+    constructor(context: Context) : this(context, HttpClients.model())
 
     private val _state = MutableStateFlow<DownloadState>(DownloadState.Idle)
     val state: StateFlow<DownloadState> = _state.asStateFlow()
@@ -103,6 +111,17 @@ class ModelDownloadManager internal constructor(
 
     @Synchronized
     fun download(tier: GgufTier, requiredFreeMb: Long = requiredFreeMbFor(tier)) {
+        // R6: fail fast offline (SW-j10 shape: only publish when no download
+        // is in flight, so a rejected second download never clobbers the
+        // first one's Downloading state).
+        if (!connectivityCheck()) {
+            if (currentCall == null) {
+                _state.value = DownloadState.Failed(
+                    "You're offline. Check your connection and try the download again.",
+                )
+            }
+            return
+        }
         val freeMb = freeStorageMb(context.filesDir)
         if (freeMb < requiredFreeMb) {
             // Only publish the failure when no download is in flight: a
@@ -303,6 +322,15 @@ class ModelDownloadManager internal constructor(
                 _state.value = DownloadState.Failed(
                     "Shared model folder is not set up. Choose a folder (Documents recommended) first — " +
                         "models are never downloaded privately.",
+                )
+            }
+            return
+        }
+        // R6: fail fast offline (same SW-j10 shape as download()).
+        if (!connectivityCheck()) {
+            if (currentCall == null) {
+                _state.value = DownloadState.Failed(
+                    "You're offline. Check your connection and try the download again.",
                 )
             }
             return

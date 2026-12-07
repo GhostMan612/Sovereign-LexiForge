@@ -119,6 +119,7 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
                 suggestedWords = emptyList(),
                 toolEvents = emptyList(),
                 error = null,
+                errorOpensSettings = false,
                 requiresModelSetup = false,
             )
         }
@@ -162,7 +163,7 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
         voiceOutput.stop()
         app.soundscape.playVoiceWake()
         _uiState.update {
-            it.copy(transcript = text, reply = "", error = null, requiresModelSetup = false, isListening = false)
+            it.copy(transcript = text, reply = "", error = null, errorOpensSettings = false, requiresModelSetup = false, isListening = false)
         }
         handleUtterance(text, activeWord)
     }
@@ -197,6 +198,19 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
                     orchestrator.handleUserUtterance(text, activeWord)
                 } catch (error: CancellationException) {
                     throw error
+                } catch (error: LlmFailureException) {
+                    // R1: typed transport failure — the orb shows the typed
+                    // message, never a raw `LLM HTTP …` dump; a 401 also
+                    // offers the "Open Settings" action (X-m1).
+                    ensureActive()
+                    _uiState.update {
+                        it.copy(
+                            reply = "",
+                            error = error.failure.userMessage,
+                            errorOpensSettings = error.failure.opensSettings,
+                        )
+                    }
+                    return@launch
                 } catch (error: Exception) {
                     ensureActive()
                     _uiState.update { it.copy(reply = "", error = error.orUnknown()) }
