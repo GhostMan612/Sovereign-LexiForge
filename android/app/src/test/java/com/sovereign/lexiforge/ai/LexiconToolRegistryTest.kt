@@ -371,7 +371,7 @@ class LexiconToolRegistryTest {
 
     @Test
     fun `reverse_search flags truncation and shows exactly the first 15`() = runTest {
-        val hits = (1..16).map { n -> n.toLong() to "hit$n" }
+        val hits = (1..16).map { n -> WordId(n.toLong()) to "hit$n" }
         every { lexicon.reverseSearch("smell of rain", 16) } returns hits
         val result = registry.execute(ToolCall("reverse_search", mapOf("keywords" to "smell of rain")))
         assertTrue(result.contains(" | truncated: more than 15 matches exist; showing the first 15"))
