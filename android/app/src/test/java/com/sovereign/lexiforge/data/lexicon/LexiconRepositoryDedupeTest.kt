@@ -188,6 +188,52 @@ class LexiconRepositoryDedupeTest {
         repo.invalidate()
     }
 
+    @Test fun `findRootCousins limit truncates in SQL after dedup, default bounds at 100`() {
+        val repo = buildRepo { st ->
+            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (200, 'ine-pro', 'Proto-Indo-European', '*ker', 'heart', NULL)")
+            val lemmas = listOf("alpha" to 1000, "bravo" to 2000, "charlie" to 3000, "delta" to 4000, "echo" to 5000)
+            lemmas.forEachIndexed { index, (lemma, rank) ->
+                val wordId = 30L + index
+                val nodeId = 201L + index
+                st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES ($wordId, '$lemma', '$lemma', 'noun', $rank)")
+                st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES ($nodeId, 'en', 'Modern English', '$lemma', NULL, $wordId)")
+                st.execute("INSERT INTO etymology_edges VALUES ($nodeId, 200, 'der')")
+            }
+        }
+
+        val all = repo.findRootCousins(200L)
+        assertEquals(listOf("alpha", "bravo", "charlie", "delta", "echo"), all.map { it.lemma })
+        // PF-2 (PF-M15): LIMIT is applied after GROUP BY / ORDER BY, so the
+        // limited call returns exactly the first N rows of the unbounded one.
+        assertEquals(all.take(2), repo.findRootCousins(200L, limit = 2))
+        assertEquals(all.take(1), repo.findRootCousins(200L, limit = 1))
+        assertEquals(emptyList<EtymologyNode>(), repo.findRootCousins(200L, limit = 0))
+
+        repo.invalidate()
+    }
+
+    @Test fun `slow-query tripwire fires for hot queries over the threshold`() {
+        val repo = buildRepo { st ->
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'melancholy', 'melancholy', 'noun', 46099)")
+        }
+        // Threshold 0 makes the seam deterministic: every timed query fires,
+        // so the test asserts the wiring, not wall-clock slowness.
+        val seen = mutableListOf<Pair<String, Long>>()
+        repo.slowQueryThresholdMs = 0L
+        repo.onSlowQuery = { label, elapsedMs -> seen += label to elapsedMs }
+        repo.wordOfTheDay()
+        assertEquals(listOf("wordOfTheDay"), seen.map { it.first })
+        assertTrue(seen.single().second >= 0L)
+
+        // Default threshold: the tiny fixture query stays silent.
+        seen.clear()
+        repo.slowQueryThresholdMs = LexiconRepository.SLOW_QUERY_THRESHOLD_MS
+        repo.wordOfTheDay()
+        assertTrue(seen.isEmpty())
+
+        repo.invalidate()
+    }
+
     @Test fun `traceEtymology returns the ancestor chain keyed by depth with glosses and no word node`() {
         val repo = buildRepo { st ->
             st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'melancholy', 'melancholy', 'noun', 46099)")

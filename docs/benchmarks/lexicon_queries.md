@@ -132,3 +132,56 @@ python etl/test_queries.py --db etl/lexicon.db --word <word>
     (24054, 'petrichor')
     (319921, 'onding')
 ```
+
+## PF-2 re-baseline on the synthetic plan-gate fixture (2026-12-06)
+
+> **Synthetic fixture, not the shipped asset.** The 30 Nov numbers above are
+> superseded and describe a build that no longer exists; the numbers below
+> describe the 3,000-word synthetic DB the PF-2 plan gate
+> (`etl/test_query_plans.py`) runs against. They pin the *shape* of the
+> harness (rhymes still slowest, FTS still the wide query), not device
+> latency. A re-run against the current shipped slim on the build host is
+> still owed — this section records the fixture baseline so that re-run has
+> something to compare against, and so the gate's fixture is not mistaken
+> for a production measurement.
+
+- Host: Linux x86_64 VM, Python 3.12.3, SQLite 3.45.1.
+- Database: synthetic fixture — 3,000 words, 3,000 phonetics rows, 3,000
+  senses, 491 ontology edges, 513 etymology nodes, 411 etymology edges,
+  99 doublet pairs, FTS5 repopulated, the 12 shipped indexes from
+  `build_lexicon.LEXICON_INDEXES`, `ANALYZE` run. File 1,536,000 bytes,
+  SHA-256 `557b015dd199530afcd8592d3ed3fb965f616fcae366b2bd29dd0f6190c7b14b`.
+- Command: `python etl/test_queries.py --db <fixture> --word melancholy`
+  (single sequential pass, same caveats as the 30 Nov capture: no warmup,
+  no statistics, uncontrolled OS/cache state).
+
+```text
+[  0.55 ms] Exact lookup 'melancholy' -> 1 rows
+    (1, 'melancholy', 'noun', '/x/', 'mel-an-chol-y', 4, '1020')
+[  8.82 ms] Perfect + Slant rhymes for 'melancholy' -> 20 rows
+    ('word0195', 2, 'PERFECT')
+    ('word0292', 2, 'PERFECT')
+    ('word0389', 2, 'PERFECT')
+    ('word0486', 2, 'PERFECT')
+    ('word0583', 2, 'PERFECT')
+[  0.43 ms] Recursive etymology lineage for 'melancholy' -> 10 rows
+    (1, 'der', 'Modern English', 'word0002', None)
+    (2, 'der', 'Modern English', 'word0003', None)
+    (3, 'der', 'Modern English', 'word0004', None)
+    (4, 'der', 'Modern English', 'word0005', None)
+    (5, 'der', 'Modern English', 'word0006', None)
+[  3.29 ms] FTS5 reverse search ('smell of rain') -> 0 rows
+```
+
+- The FTS leg returns 0 rows here because the fixture's synthetic
+  definitions contain "rain" but not "smell": the probe phrase needs both
+  tokens. That is a fixture-content fact, not a query failure — the plan
+  gate (`test_reverse_search_fts_scans_virtual_table_index`) asserts the
+  FTS plan shape independently of the row count.
+- `dbstat` on this fixture (`python etl/report_dbstat.py --db <fixture>`):
+  FTS5 shadow tables hold 95 of 375 pages (25.3%). That share is a
+  fixture number — the shipped slim's share is the one that sizes the
+  external-content decision (KG-P11); run the tool against the slim after
+  the next rebuild.
+- No live-device measurement exists for any perf claim in this repo; nothing
+  above is a Moto G number.

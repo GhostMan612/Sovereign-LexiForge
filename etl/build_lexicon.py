@@ -934,6 +934,33 @@ def check_rank_distribution(conn: sqlite3.Connection) -> None:
         )
 
 
+# PF-2 (PF-M12 / SQ-P3): the shipped-asset index inventory lives here, not in
+# `etl/schema.sql` (which has zero CREATE INDEX). The plan-gate harness
+# (`etl/test_query_plans.py`) imports this list so the gate asserts the
+# indexes the build actually ships, and SQ-P6's gate content is written
+# against it. Any index added/removed here must move the gate with it.
+LEXICON_INDEXES: list[str] = [
+    "CREATE INDEX IF NOT EXISTS idx_words_lemma ON words(lemma_lower, freq_rank)",
+    "CREATE INDEX IF NOT EXISTS idx_senses_word ON senses(word_id, sense_order)",
+    "CREATE INDEX IF NOT EXISTS idx_phon_word ON phonetics(word_id)",
+    "CREATE INDEX IF NOT EXISTS idx_phon_rhyme_pri ON phonetics(rhyme_key_primary)",
+    "CREATE INDEX IF NOT EXISTS idx_phon_rhyme_tail ON phonetics(rhyme_key_tail)",
+    "CREATE INDEX IF NOT EXISTS idx_phon_slant ON phonetics(tail_vowels)",
+    "CREATE INDEX IF NOT EXISTS idx_phon_onset ON phonetics(onset)",
+    "CREATE INDEX IF NOT EXISTS idx_onto_src ON ontology_edges(src_word_id, rel_type)",
+    # KG-P2: covering reverse edge index — inbound lookups (1-hop reverse
+    # expansion, the slim-build dst delete) full-scanned without it.
+    "CREATE INDEX IF NOT EXISTS idx_onto_rev ON ontology_edges(dst_word_id, rel_type, src_word_id, source)",
+    "CREATE INDEX IF NOT EXISTS idx_etym_child ON etymology_edges(child_id)",
+    "CREATE INDEX IF NOT EXISTS idx_etym_parent ON etymology_edges(parent_id)",
+    # KG-P2: covering parent-led index for the recursive CTE join
+    # (e.parent_id = d.node_id) and the lineage walk.
+    "CREATE INDEX IF NOT EXISTS idx_etym_parent_cov ON etymology_edges(parent_id, rel_type, child_id)",
+    "CREATE INDEX IF NOT EXISTS idx_etym_word ON etymology_nodes(word_id)",
+    "CREATE INDEX IF NOT EXISTS idx_word_morph ON word_morphemes(word_id, position)",
+]
+
+
 def finalize_db(conn: sqlite3.Connection):
     cur = conn.cursor()
     # Backfill PIE Root Atlas from glossed Proto-Indo-European ancestor nodes extracted
@@ -956,27 +983,7 @@ def finalize_db(conn: sqlite3.Connection):
         GROUP BY w.id
     """)
 
-    indexes = [
-        "CREATE INDEX IF NOT EXISTS idx_words_lemma ON words(lemma_lower, freq_rank)",
-        "CREATE INDEX IF NOT EXISTS idx_senses_word ON senses(word_id, sense_order)",
-        "CREATE INDEX IF NOT EXISTS idx_phon_word ON phonetics(word_id)",
-        "CREATE INDEX IF NOT EXISTS idx_phon_rhyme_pri ON phonetics(rhyme_key_primary)",
-        "CREATE INDEX IF NOT EXISTS idx_phon_rhyme_tail ON phonetics(rhyme_key_tail)",
-        "CREATE INDEX IF NOT EXISTS idx_phon_slant ON phonetics(tail_vowels)",
-        "CREATE INDEX IF NOT EXISTS idx_phon_onset ON phonetics(onset)",
-        "CREATE INDEX IF NOT EXISTS idx_onto_src ON ontology_edges(src_word_id, rel_type)",
-        # KG-P2: covering reverse edge index — inbound lookups (1-hop reverse
-        # expansion, the slim-build dst delete) full-scanned without it.
-        "CREATE INDEX IF NOT EXISTS idx_onto_rev ON ontology_edges(dst_word_id, rel_type, src_word_id, source)",
-        "CREATE INDEX IF NOT EXISTS idx_etym_child ON etymology_edges(child_id)",
-        "CREATE INDEX IF NOT EXISTS idx_etym_parent ON etymology_edges(parent_id)",
-        # KG-P2: covering parent-led index for the recursive CTE join
-        # (e.parent_id = d.node_id) and the lineage walk.
-        "CREATE INDEX IF NOT EXISTS idx_etym_parent_cov ON etymology_edges(parent_id, rel_type, child_id)",
-        "CREATE INDEX IF NOT EXISTS idx_etym_word ON etymology_nodes(word_id)",
-        "CREATE INDEX IF NOT EXISTS idx_word_morph ON word_morphemes(word_id, position)",
-    ]
-    for ddl in indexes:
+    for ddl in LEXICON_INDEXES:
         cur.execute(ddl)
 
     word_count = cur.execute("SELECT COUNT(*) FROM words").fetchone()[0]
@@ -1003,6 +1010,10 @@ def finalize_db(conn: sqlite3.Connection):
 
     cur.execute("PRAGMA journal_mode = DELETE")
     cur.execute("ANALYZE")
+    # PF-2 (PF-m12): lightweight stats refresh after ANALYZE. VACUUM is
+    # build-time only and stays below; never run VACUUM on-device against
+    # the shipped lexicon.
+    cur.execute("PRAGMA optimize")
     cur.execute("VACUUM")
 
     # KG-P3: build gate — a corrupt build must fail here, before gzip/push,

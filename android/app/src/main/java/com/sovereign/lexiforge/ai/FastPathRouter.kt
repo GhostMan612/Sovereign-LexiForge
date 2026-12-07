@@ -210,7 +210,9 @@ class FastPathRouter(
             else -> "I couldn't find an etymology for $word in your local lexicon."
         }
         val cousins = chain.maxByOrNull { it.depth }
-            ?.let { lexicon.findRootCousins(it.id).map { node -> node.lemma } }
+            // PF-2 (PF-M15): the SQL LIMIT does the old .take(8) truncation
+            // in the query, after GROUP BY dedup — same 8 chips, no over-fetch.
+            ?.let { lexicon.findRootCousins(it.id, limit = 8).map { node -> node.lemma } }
             ?.filter { !it.equals(word, ignoreCase = true) } ?: emptyList()
         val chips = (dossier.doublets + cousins).distinctBy { it.lowercase(Locale.ROOT) }.take(8)
         return AssistantTurn(

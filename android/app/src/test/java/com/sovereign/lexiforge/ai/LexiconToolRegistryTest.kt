@@ -110,7 +110,7 @@ class LexiconToolRegistryTest {
     fun `find_root_cousins returns words sharing the deepest ancestor, excluding the word itself`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy()
         every { lexicon.traceEtymology(1) } returns chain()
-        every { lexicon.findRootCousins(11) } returns listOf(
+        every { lexicon.findRootCousins(11, limit = 10) } returns listOf(
             EtymologyNode(20, 1, "inh", "en", "Modern English", "melancholy", null, 1),
             EtymologyNode(21, 1, "inh", "en", "Modern English", "sorrow", null, 2),
         )
@@ -226,7 +226,7 @@ class LexiconToolRegistryTest {
         every { lexicon.reverseSearch(any(), any()) } returns emptyList()
         every { lexicon.getOntology(any(), any()) } returns emptyList()
         every { lexicon.traceEtymology(any()) } returns emptyList()
-        every { lexicon.findRootCousins(any()) } returns emptyList()
+        every { lexicon.findRootCousins(any(), limit = 10) } returns emptyList()
         val calls = listOf(
             ToolCall("lookup_word", mapOf("lemma" to "zqxj")),
             ToolCall("find_rhymes", mapOf("word" to "zqxj")),
@@ -380,7 +380,7 @@ class LexiconToolRegistryTest {
     fun `find_root_cousins flags truncation with the exact cousin count`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy()
         every { lexicon.traceEtymology(1) } returns chain()
-        every { lexicon.findRootCousins(11) } returns (1..12).map { n ->
+        every { lexicon.findRootCousins(11, limit = 10) } returns (1..12).map { n ->
             EtymologyNode(20L + n, 1, "inh", "en", "Modern English", "cousin$n", null, 1)
         }
         val result = registry.execute(ToolCall("find_root_cousins", mapOf("word" to "melancholy")))
