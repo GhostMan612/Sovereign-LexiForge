@@ -698,5 +698,34 @@ class ModelDownloadManagerTest {
         assertTrue("Expected DoneShared, got $terminal", terminal is DownloadState.DoneShared)
         assertFalse(legacyTmp.exists())
     }
-}
 
+    // S6: cancel() during a held download leaves Cancelled state, installs
+    // nothing, and the late response cannot publish over it — cancel()
+    // clears currentCall, so the callback's publish() is a no-op for a
+    // retired call (and onFailure skips the publish for a cancelled call).
+    // The .part is deliberately NOT deleted here: it is the resume state
+    // for the next attempt (LA-P2).
+    @Test fun `cancel during a held download leaves Cancelled state and installs nothing`() {
+        val filesDir = temporary.newFolder("model_cancel")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val modelsDir = File(filesDir, "models").apply { mkdirs() }
+        val bytes = DownloadIntegrityTest.ggufBytes(version = 3, extraBytes = 8)
+        val gate = CountDownLatch(1)
+        val manager = ModelDownloadManager(
+            context = context,
+            client = blockingClient(bytes, contentLength = bytes.size.toLong(), gate = gate),
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { bytes.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(bytes) },
+        )
+        manager.download(GgufTier.LITE, requiredFreeMb = 1)
+        assertTrue(manager.state.value is DownloadState.Downloading)
+        manager.cancel()
+        assertTrue(manager.state.value is DownloadState.Cancelled)
+        // Let the held response arrive: it must not resurrect the download.
+        gate.countDown()
+        Thread.sleep(1000)
+        assertTrue(manager.state.value is DownloadState.Cancelled)
+        assertFalse(File(modelsDir, GgufTier.LITE.fileName).exists())
+    }
+}

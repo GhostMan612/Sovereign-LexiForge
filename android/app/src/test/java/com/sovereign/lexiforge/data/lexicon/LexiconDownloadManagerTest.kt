@@ -962,5 +962,48 @@ class LexiconDownloadManagerTest {
         }
         repo.invalidate()
     }
-}
 
+    // S6: a forged Content-Length is rejected before a single byte is
+    // written — downloadSpec requires the declared length to equal the
+    // pinned expected bytes, so a server (or proxy) claiming a larger
+    // body cannot smuggle extra bytes past the length gate, and the old
+    // installed DB is preserved.
+    @Test fun `downloadLexicon rejects a forged Content-Length before writing anything`() = runTest {
+        val filesDir = temporary.newFolder("files_forged_length")
+        createLexiconDb(File(filesDir, "lexicon.db"), tag = "seed-old")
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+
+        val slimDb = temporary.newFile("tier_slim_forged.db")
+        createLexiconDb(slimDb, tag = "mobile-slim")
+        val slimGz = gzipFileBytes(slimDb)
+        val slimSha = sha256(slimGz)
+
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse().setBody(Buffer().write(slimGz))
+                    .setHeader("Content-Length", (slimGz.size + 1000).toString()),
+            )
+            val manager = LexiconDownloadManager(
+                context = mockContext(filesDir),
+                repository = repo,
+                freeStorageMb = { 2000L },
+                tierSpecs = mapOf(
+                    LexiconTier.SLIM to LexiconSourceSpec(
+                        assetUrl = server.url("/lexicon_slim.db.gz").toString(),
+                        expectedCompressedBytes = slimGz.size.toLong(),
+                        expectedSha256 = slimSha,
+                        requiredFreeMb = LexiconTier.SLIM.requiredFreeMb,
+                    ),
+                ),
+            )
+            val result = manager.downloadLexicon(LexiconTier.SLIM)
+            assertTrue("Expected failure, got $result", result.isFailure)
+            val message = result.exceptionOrNull()?.message.orEmpty()
+            assertTrue(message, message.contains("Unexpected Content-Length"))
+            assertEquals("seed-old", repo.readMeta()["profile"])
+            assertFalse(File(filesDir, "lexicon.db.gz.download").exists())
+            assertFalse(File(filesDir, "lexicon.db.download").exists())
+        }
+        repo.invalidate()
+    }
+}

@@ -376,5 +376,60 @@ class OpenAiCompatibleLlmProviderTest {
             .build()
     }
 
-}
+    // S6: the generic non-2xx branch — 500 is neither the key error
+    // (401) nor the busy pair (429/503), so the message names the code
+    // and offers no Settings action.
+    @Test fun `500 maps to HttpError with the generic message and no Settings action`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(500).setBody("boom"))
+            server.start()
+            val provider = OpenAiCompatibleLlmProvider(baseUrl = server.url("/v1").toString())
+            val failure = failureOf { provider.complete("hi", "{}", emptyList()) }.failure
+            assertTrue(failure is NetResult.HttpError)
+            assertEquals(500, (failure as NetResult.HttpError).code)
+            assertTrue(failure.userMessage.contains("HTTP 500"))
+            assertFalse(failure.opensSettings)
+        }
+    }
 
+    // S6: MB-P2 pins a single cross-host hop; this pins a CHAIN — origin
+    // 302 -> middle 302 -> target 200 — and that Authorization is
+    // stripped at every cross-host hop, not just the first.
+    @Test fun `two-hop redirect chain is followed and Authorization is stripped at each hop`() = runBlocking {
+        MockWebServer().use { origin ->
+            MockWebServer().use { middle ->
+                MockWebServer().use { target ->
+                    target.enqueue(MockResponse().setBody(CHAT_RESPONSE))
+                    target.start()
+                    middle.dispatcher = object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse =
+                            MockResponse().setResponseCode(302)
+                                .addHeader("Location", target.url("/v1/chat/completions").toString())
+                    }
+                    middle.start()
+                    origin.dispatcher = object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse =
+                            MockResponse().setResponseCode(302)
+                                .addHeader("Location", middle.url("/v1/chat/completions").toString())
+                    }
+                    origin.start()
+                    val provider = OpenAiCompatibleLlmProvider(
+                        baseUrl = origin.url("/v1").toString(),
+                        apiKey = "test-key-123",
+                    )
+                    val response = provider.complete("Compose a hook", "{}", emptyList())
+                    assertEquals("A short grounded reply.", response.content)
+                    assertEquals(1, origin.requestCount)
+                    assertEquals(1, middle.requestCount)
+                    assertEquals(1, target.requestCount)
+                    assertEquals(
+                        "Bearer test-key-123",
+                        origin.takeRequest().getHeader("Authorization"),
+                    )
+                    assertNull(middle.takeRequest().getHeader("Authorization"))
+                    assertNull(target.takeRequest().getHeader("Authorization"))
+                }
+            }
+        }
+    }
+}

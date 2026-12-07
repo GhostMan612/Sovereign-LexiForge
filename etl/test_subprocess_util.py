@@ -32,7 +32,7 @@ def _proc_state(pid):
     try:
         with open(f"/proc/{pid}/stat", encoding="ascii") as handle:
             return handle.read().rsplit(") ", 1)[1].split(" ", 1)[0]
-    except (FileNotFoundError, IndexError):
+    except (FileNotFoundError, ProcessLookupError, IndexError):
         return None
 
 
