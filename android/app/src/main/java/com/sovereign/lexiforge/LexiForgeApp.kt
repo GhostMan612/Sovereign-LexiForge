@@ -47,6 +47,7 @@ import com.sovereign.lexiforge.voice.AndroidVoiceOutputEngine
 import com.sovereign.lexiforge.voice.SoundscapeManager
 import com.sovereign.lexiforge.voice.MetronomeEngine
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -121,7 +122,7 @@ class LexiForgeApp : Application() {
     val connectivity: ConnectivityObserver by lazy { ConnectivityObserver(this, appScope) }
     /**
      * P9: measured on Dispatchers.IO, not Main. The inspection is launched
-     * eagerly in [deviceSpecDeferred] at app start, so the /proc + sysfs
+     * eagerly in [deviceSpecDeferred] in onCreate, so the /proc + sysfs
      * reads overlap the rest of startup (LexiconRepository, StudioDatabase,
      * Soundscape, voice engines); the first access below usually finds it
      * already complete. Main only ever waits for the result — the file I/O
@@ -198,16 +199,27 @@ class LexiForgeApp : Application() {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
-     * P9: the device-spec measurement, started eagerly on Dispatchers.IO
-     * at app construction (see [deviceSpec]). Declared after [appScope]
-     * by necessity; the lazy above only touches it on first access.
+     * P9: the device-spec measurement, started in onCreate (see
+     * [deviceSpec]). A lateinit var, NOT a field initializer: the base
+     * context is null until attach, so launching inspect() at construction
+     * NPEs — under Robolectric that broke every
+     * RuntimeEnvironment.getApplication() consumer (all 29 StudioDaoJvmTest
+     * / StudioRoomJvmSpikeTest / StudioDeterminismTest failures on the
+     * first P9 run, NPE at ContextWrapper). Assigned before initApp()
+     * runs; the only deviceSpec consumers are initApp and configureAi,
+     * both post-onCreate. On a real device the same race was a latent
+     * startup crash, not just a test issue.
      */
-    private val deviceSpecDeferred = appScope.async { DeviceSpecInspector(this@LexiForgeApp).inspect() }
+    private lateinit var deviceSpecDeferred: Deferred<DeviceSpec>
 
     private val providerSwapper = ProviderSwapper(appScope)
 
     override fun onCreate() {
         super.onCreate()
+        // P9: start the device-spec measurement now, after attach (see
+        // deviceSpecDeferred), so its /proc + sysfs reads overlap the
+        // rest of startup.
+        deviceSpecDeferred = appScope.async { DeviceSpecInspector(this@LexiForgeApp).inspect() }
         // R2 (closes X-M6): debug-only StrictMode, installed before any
         // startup work so the startup path itself is policed.
         if (BuildConfig.DEBUG) installStrictMode()
