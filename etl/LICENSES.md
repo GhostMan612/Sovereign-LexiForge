@@ -18,7 +18,7 @@ verified is marked UNVERIFIED, not assigned one.
 |---|---|---|---|
 | `wn` | 1.1.1 | MIT | Copyright (c) 2020 Michael Wayne Goodman. Closes LC-m13. Accesses Open English WordNet data (CC-BY 4.0 — see THIRD_PARTY_LICENSES.md). |
 | `wordfreq` | 3.1.1 | Apache-2.0 (code) | Data (Zipf ranks) is CC BY-SA 4.0. Code Apache-2.0 per PyPI. |
-| `pyphen` | 0.19.0 | **UNELECTED** — `GPL-2.0-or-later OR LGPL-2.1-or-later OR MPL-1.1` | Tri-licensed, no election recorded (LC-M8). Build-time only, Tier-3 syllable backfill (`build_lexicon.py:421`); output is data, not code. Election is Glenn's call — LC-D2 / LC-P9. Until elected, a `pip-licenses --fail-on=...UNKNOWN` gate reads this as UNKNOWN. Do NOT treat any license here as elected. |
+| `pyphen` | 0.19.0 | **LGPL-2.1-or-later** (elected, LC-P9 / LC-D2, 2026-12-06) | Tri-license `GPL-2.0-or-later OR LGPL-2.1-or-later OR MPL-1.1` (LC-M8); LGPL-2.1-or-later elected per the LC-P9 spec recommendation (adopted under Glenn's 6 Dec auto-accept). Build-time only, Tier-3 syllable backfill (`build_lexicon.py:421`); output is data, not code. Classifies deterministically (Pack 9 "Review Required" tier, not UNKNOWN). |
 | `pytest` | 9.2.0 | MIT | Dev only. |
 | `Pillow` | 13.0.0 | MIT-CMU | Dev only (visual-asset generation). |
 | `numpy` | 2.4.6 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | Dev only. Pinned to 2.4.6, not the 2.5.x a 3.12 venv resolves — CI runs Python 3.11. |
@@ -58,7 +58,7 @@ declares none outside doc/test extras.
   wordfreq data): licensed data, not pip packages. Their licenses live in
   `THIRD_PARTY_LICENSES.md` (LC-P1); the provenance record is LC-P4.
 - **No AGPL anywhere. No CC-BY-NC anywhere.** No GPL/AGPL in the shipped
-  app — the only copyleft in the tree is build-time (`pyphen`, unelected)
+  app — the only copyleft in the tree is build-time (`pyphen`, elected LGPL-2.1-or-later, LC-P9)
   plus data-only CC BY-SA lexicon inputs.
 
 ## Gate status
@@ -67,5 +67,6 @@ The `pip-licenses --fail-on="GPL;AGPL;UNKNOWN"` CI step (LC-P7 acceptance)
 is staged, not landed: it lives in
 `docs/licensing/lc-p7-pip-licenses-gate-staging.md` for Glenn to apply,
 because `.github/workflows/*` cannot be pushed from this VM (token scope).
-Land it **after** LC-P9 (the `pyphen` election) — as staged, the gate fails
-on the unelected `pyphen` today, by design.
+LC-P9 has elected LGPL-2.1-or-later for `pyphen`, so the gate no longer
+fails on it (previously it failed on the unelected tri-license, by design).
+

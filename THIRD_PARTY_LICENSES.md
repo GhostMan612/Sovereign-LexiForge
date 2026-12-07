@@ -101,7 +101,7 @@ Summary of directs:
 |---|---|---|
 | `wn` | 1.1.1 | MIT (© 2020 Michael Wayne Goodman) |
 | `wordfreq` | 3.1.1 | Apache-2.0 (code); data CC BY-SA 4.0 — see §5 |
-| `pyphen` | 0.19.0 | **UNELECTED** — `GPL-2.0-or-later OR LGPL-2.1-or-later OR MPL-1.1`. Build-time only. Election is LC-D2 / LC-P9 (Glenn's call). |
+| `pyphen` | 0.19.0 | **LGPL-2.1-or-later** (elected LC-P9 / LC-D2, 2026-12-06) — of `GPL-2.0-or-later OR LGPL-2.1-or-later OR MPL-1.1`. Build-time only. |
 | `pytest` | 9.2.0 | MIT (dev) |
 | `Pillow` | 13.0.0 | MIT-CMU (dev) |
 | `numpy` | 2.4.6 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 (dev) |
@@ -156,3 +156,4 @@ do not reach the artifact (LC-M5 / LC-P4 / OE-M4 owns the fix).
   of its own; if one appears, its contents belong in `NOTICE`.
 - **Trademarks** — "LexiForge" brand/name/logo rights are unreserved
   in-repo (decoder row 20); no `TRADEMARKS.md` exists.
+
