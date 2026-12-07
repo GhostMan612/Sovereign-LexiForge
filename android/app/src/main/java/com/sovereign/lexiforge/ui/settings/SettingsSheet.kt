@@ -254,6 +254,13 @@ fun SettingsSheet(
     LaunchedEffect(lexDownloadState) {
         if (lexDownloadState is com.sovereign.lexiforge.data.lexicon.LexiconDownloadState.Done) {
             app.lexiconDownloadManager.consumeDone()
+            // P7: the download swapped the lexicon file (replaceDatabase
+            // already dropped the cached handle and bumped the generation,
+            // so this invalidate() is the public caller that makes the
+            // refresh explicit — and a no-op reload-wise, since the handle
+            // is already gone). The dossier/etymology VMs reload from the
+            // generation flow; refreshMeta() only re-reads the status card.
+            app.lexiconRepo.invalidate()
             refreshMeta()
         }
     }

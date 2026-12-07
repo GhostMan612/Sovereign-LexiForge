@@ -21,6 +21,7 @@ import io.mockk.mockk
 import io.mockk.Runs
 import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -295,6 +296,7 @@ class DossierViewModelTest {
 
     @Test fun `lexicon read failure is distinct from word not found`() = runTest(testDispatcher) {
         val repo = mockk<LexiconRepository>()
+        every { repo.generation } returns MutableStateFlow(0L)
         every { repo.wordOfTheDay(any()) } returns "cordial"
         every { repo.lookupDossier(any()) } throws RuntimeException("no such column: freq_rank")
         every { repo.starterSeedWordCount() } returns null
@@ -314,6 +316,7 @@ class DossierViewModelTest {
         // the dossier banner must carry the notice (not just the generic
         // starter-seed line), and dismissing it clears both state and repo.
         val repo = mockk<LexiconRepository>()
+        every { repo.generation } returns MutableStateFlow(0L)
         every { repo.wordOfTheDay(any()) } returns null
         every { repo.starterSeedWordCount() } returns 10L
         every { repo.peekQuarantineNotice() } returns LexiconRepository.QuarantineEvent(
@@ -338,6 +341,7 @@ class DossierViewModelTest {
     // SW-j2: a reverse-search DB failure is a read error, not "not found".
     @Test fun `reverse-search failure is a lexicon read error, not word not found`() = runTest(testDispatcher) {
         val repo = mockk<LexiconRepository>()
+        every { repo.generation } returns MutableStateFlow(0L)
         every { repo.wordOfTheDay(any()) } returns null
         every { repo.lookupDossier(any()) } returns null
         every { repo.reverseSearch(any(), any()) } throws RuntimeException("database disk image is malformed")
@@ -362,6 +366,7 @@ class DossierViewModelTest {
     // dossier itself still loads.
     @Test fun `rhymes and ontology failures surface as a non-fatal note while the dossier still loads`() = runTest(testDispatcher) {
         val repo = mockk<LexiconRepository>()
+        every { repo.generation } returns MutableStateFlow(0L)
         val dossier = WordDossier(
             id = WordId(1), lemma = "cordial", pos = "adj", ipa = null, syllableText = "cor·dial",
             syllableCount = 2, stressPattern = "10", firstEra = null, etymologySummary = null,
@@ -501,15 +506,16 @@ class DossierViewModelTest {
         }
     }
 
-    // S2, keyed to the P7 mechanism decision (still open — P7 row): P7's
-    // generation/version StateFlow is unbuilt, so this pins the EXPLICIT
-    // stale-contract instead: LexiconRepository.invalidate() drops the
-    // cached DB handle and the daily pick, but notifies nobody — the UI
-    // keeps showing the previously loaded dossier until an explicit load
-    // re-queries. When P7 lands, this test is the one that must change:
-    // invalidate() (or the generation flow) must then refresh the UI.
-    @Test fun `invalidate does not refresh the dossier, only an explicit load does`() = runTest(testDispatcher) {
+    // P7: the generation flow refreshes the UI — this replaces the S2
+    // stale-contract test (invalidate() notified nobody, so the UI kept
+    // showing the previously loaded dossier). A generation bump now
+    // re-queries and shows the new tier's definition without
+    // re-selection, and the initial generation emission alone does not
+    // re-query (drop(1) in the VM).
+    @Test fun `generation bump refreshes the dossier without re-selection`() = runTest(testDispatcher) {
         val repo = mockk<LexiconRepository>()
+        val generation = MutableStateFlow(0L)
+        every { repo.generation } returns generation
         val v1 = WordDossier(
             id = WordId(1), lemma = "cordial", pos = "adj", ipa = null, syllableText = "cor·dial",
             syllableCount = 2, stressPattern = "10", firstEra = null, etymologySummary = null,
@@ -523,20 +529,12 @@ class DossierViewModelTest {
         every { repo.getOntology(any(), any()) } returns emptyList()
         every { repo.starterSeedWordCount() } returns null
         every { repo.peekQuarantineNotice() } returns null
-        // Strict mock: invalidate() itself is unstubbed unless stated.
-        // (The real one drops the cached handle; the mock's no-op is the
-        // right stand-in — what this test pins is that the VM does not
-        // re-query after it, not what the repository does internally.)
-        every { repo.invalidate() } just Runs
         val app = mockk<Application>(relaxed = true)
         val vm = DossierViewModel(app, repo, testDispatcher, epochDayProvider = { 20_001L })
         advanceUntilIdle()
         assertEquals("Warm and friendly.", vm.uiState.value.dossier?.senses?.firstOrNull()?.definition)
-        repo.invalidate()
-        advanceUntilIdle()
-        assertEquals("Warm and friendly.", vm.uiState.value.dossier?.senses?.firstOrNull()?.definition)
         verify(exactly = 1) { repo.lookupDossier("cordial") }
-        vm.selectWord("cordial")
+        generation.value = 1L
         advanceUntilIdle()
         assertEquals("Changed definition.", vm.uiState.value.dossier?.senses?.firstOrNull()?.definition)
         verify(exactly = 2) { repo.lookupDossier("cordial") }

@@ -216,6 +216,20 @@ class DossierViewModel internal constructor(
         val savedWord = savedStateHandle?.get<String>(SAVED_WORD_KEY)?.trim()
             ?.takeIf { it.isNotBlank() }
         if (savedWord != null) load(savedWord, isWordOfTheDay = false, triggerAutoRead = false) else loadWordOfTheDay()
+        // P7: reload the current screen when the installed lexicon
+        // changes (tier download / swap). drop(1) skips the initial
+        // generation — the init load above already covers it. Reloads the
+        // Word of the Day when showing it, else the current word;
+        // triggerAutoRead=false so a tier change never re-speaks
+        // unprompted. load()/loadWordOfTheDay() cancel the in-flight load,
+        // so a burst of bumps still settles on one reload.
+        viewModelScope.launch {
+            lexicon.generation.drop(1).collect {
+                val current = _uiState.value
+                if (current.isWordOfTheDay) loadWordOfTheDay()
+                else load(current.word, isWordOfTheDay = false, triggerAutoRead = false)
+            }
+        }
         viewModelScope.launch {
             // P4: drop(1) skips the StateFlow's initial "" replay. Without it
             // the empty branch below would reload WOTD over a restored word
