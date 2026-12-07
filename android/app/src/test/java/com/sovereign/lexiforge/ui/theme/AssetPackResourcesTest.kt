@@ -88,7 +88,7 @@ class AssetPackResourcesTest {
             "Qwen Research License", "Qwen is licensed under the Qwen RESEARCH LICENSE AGREEMENT",
             "Apache-2.0", "llama.cpp", "MIT",
             "CC BY-SA 4.0", "CMUdict", "Open English WordNet",
-            "SIL Open Font License 1.1", "pyphen", "UNELECTED",
+            "SIL Open Font License 1.1", "pyphen", "LGPL-2.1-or-later",
         ).forEach { required -> assertTrue("Missing third-party notice: $required", notice.contains(required)) }
     }
 
@@ -113,3 +113,4 @@ class AssetPackResourcesTest {
         }
     }
 }
+
