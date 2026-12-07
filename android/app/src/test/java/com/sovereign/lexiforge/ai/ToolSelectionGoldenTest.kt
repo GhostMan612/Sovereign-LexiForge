@@ -73,7 +73,7 @@ class ToolSelectionGoldenTest {
         every { lexicon.traceEtymology(any()) } returns listOf(
             EtymologyNode(EtymologyNodeId(10), 1, "derived", "la", "Latin", "cor", "heart", null),
         )
-        every { lexicon.findRootCousins(any(), any()) } returns emptyList()
+        every { lexicon.findRootCousins(any(), any(), any()) } returns emptyList()
         every { lexicon.reverseSearch(any(), any()) } returns listOf(WordId(4) to "petrichor")
     }
 
