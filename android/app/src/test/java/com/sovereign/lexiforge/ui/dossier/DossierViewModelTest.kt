@@ -3,6 +3,7 @@
 
 package com.sovereign.lexiforge.ui.dossier
 
+import app.cash.turbine.test
 import android.app.Application
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
@@ -13,7 +14,9 @@ import com.sovereign.lexiforge.data.lexicon.WordDossier
 import com.sovereign.lexiforge.data.lexicon.WordSense
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
+import io.mockk.Runs
 import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -441,5 +444,107 @@ class DossierViewModelTest {
         } finally {
             repo.invalidate()
         }
+    }
+
+    // S2: Turbine adoption — the cold-launch UiState sequence as an ordered
+    // emission stream, not three separate `value` snapshots: initial
+    // (empty, not loading) -> loading -> Word of the Day loaded.
+    @Test fun `cold launch emits initial then loading then Word of the Day via Turbine`() = runTest(testDispatcher) {
+        val repo = buildRepository()
+        try {
+            val app = mockk<Application>(relaxed = true)
+            val vm = DossierViewModel(app, repo, testDispatcher, epochDayProvider = { 20_001L })
+            vm.uiState.test {
+                val initial = awaitItem()
+                assertEquals("", initial.query)
+                assertNull(initial.dossier)
+                assertFalse(initial.isLoading)
+                testScheduler.advanceUntilIdle()
+                val loading = awaitItem()
+                assertTrue(loading.isLoading)
+                val loaded = awaitItem()
+                assertFalse(loaded.isLoading)
+                assertEquals("cordial", loaded.dossier?.lemma)
+                assertEquals(8, loaded.starterSeedWords)
+                cancelAndIgnoreRemainingEvents()
+            }
+        } finally {
+            repo.invalidate()
+        }
+    }
+
+    // S2: the selectWord transition as an ordered stream: the synchronous
+    // query/word update (dossier still the old word, not loading) -> the
+    // loading state -> the new dossier. The 200 ms debounce collector
+    // fires during the advance but reloads nothing (word already matches,
+    // dossier loaded), so no extra emission appears.
+    @Test fun `selectWord emits query update then loading then the new dossier via Turbine`() = runTest(testDispatcher) {
+        val repo = buildRepository()
+        try {
+            val app = mockk<Application>(relaxed = true)
+            val vm = DossierViewModel(app, repo, testDispatcher, epochDayProvider = { 20_001L })
+            vm.uiState.test {
+                awaitItem() // initial
+                testScheduler.advanceUntilIdle()
+                awaitItem() // loading (Word of the Day)
+                val wotd = awaitItem()
+                assertEquals("cordial", wotd.dossier?.lemma)
+                vm.selectWord("petrichor")
+                val picked = awaitItem()
+                assertEquals("petrichor", picked.query)
+                assertEquals("cordial", picked.dossier?.lemma)
+                assertFalse(picked.isLoading)
+                testScheduler.advanceUntilIdle()
+                val loading = awaitItem()
+                assertTrue(loading.isLoading)
+                val loaded = awaitItem()
+                assertFalse(loaded.isLoading)
+                assertEquals("petrichor", loaded.dossier?.lemma)
+                cancelAndIgnoreRemainingEvents()
+            }
+        } finally {
+            repo.invalidate()
+        }
+    }
+
+    // S2, keyed to the P7 mechanism decision (still open — P7 row): P7's
+    // generation/version StateFlow is unbuilt, so this pins the EXPLICIT
+    // stale-contract instead: LexiconRepository.invalidate() drops the
+    // cached DB handle and the daily pick, but notifies nobody — the UI
+    // keeps showing the previously loaded dossier until an explicit load
+    // re-queries. When P7 lands, this test is the one that must change:
+    // invalidate() (or the generation flow) must then refresh the UI.
+    @Test fun `invalidate does not refresh the dossier, only an explicit load does`() = runTest(testDispatcher) {
+        val repo = mockk<LexiconRepository>()
+        val v1 = WordDossier(
+            id = 1, lemma = "cordial", pos = "adj", ipa = null, syllableText = "cor·dial",
+            syllableCount = 2, stressPattern = "10", firstEra = null, etymologySummary = null,
+            senses = listOf(WordSense(0, "Warm and friendly.", emptyList(), null)),
+            morphemes = emptyList(), doublets = emptyList(),
+        )
+        val v2 = v1.copy(senses = listOf(WordSense(0, "Changed definition.", emptyList(), null)))
+        every { repo.wordOfTheDay(any()) } returns "cordial"
+        every { repo.lookupDossier("cordial") } returnsMany listOf(v1, v2)
+        every { repo.findRhymes(any(), any(), any()) } returns emptyList()
+        every { repo.getOntology(any(), any()) } returns emptyList()
+        every { repo.starterSeedWordCount() } returns null
+        every { repo.peekQuarantineNotice() } returns null
+        // Strict mock: invalidate() itself is unstubbed unless stated.
+        // (The real one drops the cached handle; the mock's no-op is the
+        // right stand-in — what this test pins is that the VM does not
+        // re-query after it, not what the repository does internally.)
+        every { repo.invalidate() } just Runs
+        val app = mockk<Application>(relaxed = true)
+        val vm = DossierViewModel(app, repo, testDispatcher, epochDayProvider = { 20_001L })
+        advanceUntilIdle()
+        assertEquals("Warm and friendly.", vm.uiState.value.dossier?.senses?.firstOrNull()?.definition)
+        repo.invalidate()
+        advanceUntilIdle()
+        assertEquals("Warm and friendly.", vm.uiState.value.dossier?.senses?.firstOrNull()?.definition)
+        verify(exactly = 1) { repo.lookupDossier("cordial") }
+        vm.selectWord("cordial")
+        advanceUntilIdle()
+        assertEquals("Changed definition.", vm.uiState.value.dossier?.senses?.firstOrNull()?.definition)
+        verify(exactly = 2) { repo.lookupDossier("cordial") }
     }
 }

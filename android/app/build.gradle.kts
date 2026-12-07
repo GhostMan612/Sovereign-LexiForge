@@ -161,6 +161,7 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.mockk)
     testImplementation(libs.coroutines.test)
+    testImplementation(libs.turbine)
     testImplementation(libs.json)
     testImplementation(libs.mockwebserver)
     testImplementation(libs.sqlite.jdbc)
