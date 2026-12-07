@@ -278,4 +278,124 @@ class AndroidVoiceInputEngineTest {
         listeners[1].onRmsChanged(9f)
         assertEquals(0.9f, engine.audioLevel.value, 0.001f)
     }
+
+    // S4: partial results feed partialTranscript live without ending the
+    // session; the final onResults replaces it with the full text and
+    // delivers the final callback exactly once.
+    @Test fun `onPartialResults feeds partialTranscript and onResults delivers the final text`() {
+        val context = mockk<Context>(relaxed = true)
+        val listeners = mutableListOf<RecognitionListener>()
+        val engine = AndroidVoiceInputEngine(
+            context = context,
+            isRecognitionAvailable = { true },
+            recognizerFactory = {
+                val sr = mockk<SpeechRecognizer>(relaxed = true)
+                val listenerSlot = slot<RecognitionListener>()
+                every { sr.setRecognitionListener(capture(listenerSlot)) } answers {
+                    listeners += listenerSlot.captured
+                }
+                sr
+            },
+            intentFactory = { mockk<Intent>(relaxed = true) },
+        )
+        val finals = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+        engine.startListening(onFinalResult = { finals += it }, onError = { errors += it })
+        // The real recognizer flips isListening in onReadyForSpeech;
+        // startListening alone does not. Drive it, as the device does.
+        listeners[0].onReadyForSpeech(null)
+        assertTrue(engine.isListening.value)
+        val partial = mockk<Bundle>()
+        every { partial.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) } returns arrayListOf("cor")
+        listeners[0].onPartialResults(partial)
+        assertEquals("cor", engine.partialTranscript.value)
+        assertTrue(engine.isListening.value)
+        assertTrue(finals.isEmpty())
+        val bundle = mockk<Bundle>()
+        every { bundle.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) } returns arrayListOf("cordial")
+        listeners[0].onResults(bundle)
+        assertEquals("cordial", engine.partialTranscript.value)
+        assertEquals(listOf("cordial"), finals)
+        assertFalse(engine.isListening.value)
+        assertTrue(errors.isEmpty())
+    }
+
+    // S4: a non-retryable error (ERROR_NO_MATCH) surfaces the friendly
+    // message once, stops listening, and does NOT retry — the retry path
+    // is only for the prefer-offline codes (11, language not
+    // supported/unavailable). The single recognizer proves no retry ran.
+    @Test fun `onError with a non-retryable code surfaces the message once without retrying`() {
+        val context = mockk<Context>(relaxed = true)
+        val listeners = mutableListOf<RecognitionListener>()
+        val recognizers = mutableListOf<SpeechRecognizer>()
+        val engine = AndroidVoiceInputEngine(
+            context = context,
+            isRecognitionAvailable = { true },
+            recognizerFactory = {
+                val sr = mockk<SpeechRecognizer>(relaxed = true)
+                val listenerSlot = slot<RecognitionListener>()
+                every { sr.setRecognitionListener(capture(listenerSlot)) } answers {
+                    listeners += listenerSlot.captured
+                }
+                recognizers += sr
+                sr
+            },
+            intentFactory = { mockk<Intent>(relaxed = true) },
+        )
+        val finals = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+        engine.startListening(onFinalResult = { finals += it }, onError = { errors += it })
+        listeners[0].onError(SpeechRecognizer.ERROR_NO_MATCH)
+        assertEquals(listOf("Didn't catch that — try speaking again"), errors)
+        assertTrue(finals.isEmpty())
+        assertFalse(engine.isListening.value)
+        assertFalse(engine.isReconnecting.value)
+        assertEquals(0f, engine.audioLevel.value, 0f)
+        assertEquals(1, recognizers.size)
+    }
+
+    // S4: an empty results bundle is a heard-nothing, not a crash and not
+    // a final result — listening ends, the transcript stays empty.
+    @Test fun `onResults with an empty bundle delivers no final result`() {
+        val context = mockk<Context>(relaxed = true)
+        val listeners = mutableListOf<RecognitionListener>()
+        val engine = AndroidVoiceInputEngine(
+            context = context,
+            isRecognitionAvailable = { true },
+            recognizerFactory = {
+                val sr = mockk<SpeechRecognizer>(relaxed = true)
+                val listenerSlot = slot<RecognitionListener>()
+                every { sr.setRecognitionListener(capture(listenerSlot)) } answers {
+                    listeners += listenerSlot.captured
+                }
+                sr
+            },
+            intentFactory = { mockk<Intent>(relaxed = true) },
+        )
+        val finals = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+        engine.startListening(onFinalResult = { finals += it }, onError = { errors += it })
+        val bundle = mockk<Bundle>()
+        every { bundle.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) } returns arrayListOf()
+        listeners[0].onResults(bundle)
+        assertTrue(finals.isEmpty())
+        assertEquals("", engine.partialTranscript.value)
+        assertFalse(engine.isListening.value)
+        assertTrue(errors.isEmpty())
+    }
+
+    // S4: stopListening with no session in flight is a no-op, not a crash.
+    @Test fun `stopListening when idle is a no-op`() {
+        val engine = AndroidVoiceInputEngine(
+            context = mockk<Context>(relaxed = true),
+            isRecognitionAvailable = { true },
+            recognizerFactory = { mockk<SpeechRecognizer>(relaxed = true) },
+            intentFactory = { mockk<Intent>(relaxed = true) },
+        )
+        engine.stopListening()
+        assertFalse(engine.isListening.value)
+        assertEquals(0f, engine.audioLevel.value, 0f)
+        engine.release()
+        assertFalse(engine.isListening.value)
+    }
 }
