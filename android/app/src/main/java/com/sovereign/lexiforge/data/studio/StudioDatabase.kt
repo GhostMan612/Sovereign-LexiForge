@@ -4,10 +4,13 @@
 package com.sovereign.lexiforge.data.studio
 
 import android.content.Context
+import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.sovereign.lexiforge.BuildConfig
 
 @Database(
     entities = [MindMapEntity::class, MapNodeEntity::class, MapEdgeEntity::class, LyricLineEntity::class],
@@ -62,7 +65,22 @@ abstract class StudioDatabase : RoomDatabase() {
                     context.applicationContext,
                     StudioDatabase::class.java,
                     "studio.db",
-                ).addCallback(studioCallback()).build().also { instance = it }
+                ).addCallback(studioCallback())
+                    // PF-2 (PF-m11): debug-only Room query logging. Room's
+                    // QueryCallback carries SQL but no timing, so this is a
+                    // query-shape log (SQL only — bind args can hold user
+                    // lyric text and are never logged), not a slow-query
+                    // gate; the timed gate for the lexicon lives in
+                    // LexiconRepository.timedRead.
+                    .apply {
+                        if (BuildConfig.DEBUG) {
+                            setQueryCallback(
+                                { sql, _ -> Log.d("StudioQueries", sql) },
+                                ContextCompat.getMainExecutor(context.applicationContext),
+                            )
+                        }
+                    }
+                    .build().also { instance = it }
             }
     }
 }

@@ -81,6 +81,28 @@ class LexiconRepository internal constructor(
          */
         const val QUARANTINE_RETRY_DELAY_MS = 250L
 
+        /**
+         * PF-2 (PF-M15): default bound for [findRootCousins]. The recursive
+         * CTE has no LIMIT of its own; callers used to truncate in Kotlin
+         * after full materialization. The SQL LIMIT is applied after
+         * GROUP BY / ORDER BY so dedup happens first (KG-P1's recommended
+         * shape); 100 bounds the unbounded callers (EtymologyViewModel
+         * bloom) while the truncating callers pass their old counts
+         * (10 / 8 / 6). The cycle guard for this CTE is KG-P1's, not this
+         * plan's — PF-2 owns only the LIMIT half.
+         */
+        const val DEFAULT_COUSIN_LIMIT = 100
+
+        /**
+         * PF-2 (PF-m11): a lexicon query slower than this logs one warning
+         * line (debug and release — a log line, never a failure gate).
+         * 100 ms sits above the desktop-measured hot-query range (19–58 ms
+         * for findRhymes) so it fires on device slowness, not on normal
+         * runs. There is no live-device measurement behind this number;
+         * it is a tripwire, not a budget.
+         */
+        const val SLOW_QUERY_THRESHOLD_MS = 100L
+
         fun isStarterSeedWordCount(wordCount: Long?): Boolean =
             wordCount != null && wordCount in 1..STARTER_SEED_MAX_WORDS
 
@@ -316,8 +338,13 @@ class LexiconRepository internal constructor(
      * tests (no `isReturnDefaultValues` in this module), so logging must
      * never fail the operation it reports on — quarantine and seed-install
      * failures are exactly the paths the tests exercise.
+     *
+     * `@PublishedApi internal`: [timedRead] is inline (the hot-query
+     * lambdas contain non-local `return`s) and its `finally` logs through
+     * here, so the logger must be visible to inlined bodies.
      */
-    private fun logWarn(message: String, error: Throwable? = null) {
+    @PublishedApi
+    internal fun logWarn(message: String, error: Throwable? = null) {
         runCatching {
             if (error != null) Log.w("LexiconRepository", message, error)
             else Log.w("LexiconRepository", message)
@@ -325,6 +352,40 @@ class LexiconRepository internal constructor(
     }
 
     private var db: LexiconDatabase? = null
+    /**
+     * PF-2 (PF-m11): slow-query tripwire. [slowQueryThresholdMs] is the
+     * log threshold; [onSlowQuery] receives `(label, elapsedMs)` for every
+     * hot query over it. Null (the default) logs one warning line via
+     * [logWarn]; tests set a listener and a 0 threshold to assert the seam
+     * deterministically instead of depending on wall-clock slowness.
+     */
+    internal var slowQueryThresholdMs: Long = SLOW_QUERY_THRESHOLD_MS
+    internal var onSlowQuery: ((label: String, elapsedMs: Long) -> Unit)? = null
+
+    /**
+     * PF-2 (PF-m11): runs a hot lexicon query under the read lock and fires
+     * the slow-query tripwire when it exceeds [slowQueryThresholdMs].
+     * Timing uses `System.nanoTime()` (pure JVM, no android.os stub) so the
+     * same code runs in JVM unit tests. Inline because the query lambdas
+     * contain non-local `return`s; the `finally` still runs on those
+     * returns. The lock and the logger are `@PublishedApi internal` for
+     * exactly this reason (same shape as PF-1's `PerfTrace`).
+     */
+    internal inline fun <T> timedRead(label: String, block: () -> T): T {
+        val start = System.nanoTime()
+        try {
+            return databaseLock.read(block)
+        } finally {
+            val elapsedMs = (System.nanoTime() - start) / 1_000_000
+            if (elapsedMs >= slowQueryThresholdMs) {
+                onSlowQuery?.invoke(label, elapsedMs)
+                    ?: logWarn(
+                        "Slow lexicon query: $label took ${elapsedMs}ms " +
+                            "(threshold ${slowQueryThresholdMs}ms)",
+                    )
+            }
+        }
+    }
     /** Pending quarantine notice, if any; read via [peekQuarantineNotice], cleared by [clearQuarantineNotice]. */
     @Volatile private var pendingQuarantine: QuarantineEvent? = null
     /**
@@ -336,7 +397,12 @@ class LexiconRepository internal constructor(
      */
     internal var quarantineRetryDelayMs: Long = QUARANTINE_RETRY_DELAY_MS
     @Volatile private var cachedDailyPick: Pair<Long, String>? = null
-    private val databaseLock = ReentrantReadWriteLock()
+    /**
+     * `@PublishedApi internal`: [timedRead] is inline and takes the read
+     * lock itself, so the lock must be visible to inlined bodies.
+     */
+    @PublishedApi
+    internal val databaseLock = ReentrantReadWriteLock()
 
     /** The pending quarantine notice, if the installed lexicon was set aside; null otherwise. A plain read — does not clear. */
     fun peekQuarantineNotice(): QuarantineEvent? = pendingQuarantine
@@ -502,7 +568,7 @@ class LexiconRepository internal constructor(
      * stays fast on both 175k slim and 933k full lexicons.
      */
     fun wordOfTheDay(epochDay: Long = LocalDate.now().toEpochDay()): String? {
-        return databaseLock.read {
+        return timedRead("wordOfTheDay") {
             cachedDailyPick?.let { (cachedDay, cachedLemma) ->
                 if (cachedDay == epochDay) return cachedLemma
             }
@@ -715,7 +781,7 @@ class LexiconRepository internal constructor(
     }
 
     fun reverseSearch(query: String, limit: Int = 15): List<Pair<Long, String>> {
-        return databaseLock.read {
+        return timedRead("reverseSearch") {
         if (limit <= 0) return emptyList()
         val database = ensureOpen() ?: return emptyList()
         // Parameter binding prevents SQL injection, while quoting every token prevents FTS5 operator injection.
@@ -824,7 +890,7 @@ class LexiconRepository internal constructor(
     }.getOrDefault(emptyList())
 
     fun lookupDossier(lemma: String): WordDossier? {
-        return databaseLock.read {
+        return timedRead("lookupDossier") {
         val database = ensureOpen() ?: return null
         database.rawQuery(
             """SELECT id, lemma, pos, ipa, syllable_text, syllable_count, stress_pattern, first_era, etymology_summary
@@ -898,7 +964,7 @@ class LexiconRepository internal constructor(
     }
 
     fun findRhymes(lemma: String, syllables: Int? = null, limit: Int = 60): List<RhymeMatch> {
-        return databaseLock.read {
+        return timedRead("findRhymes") {
         val database = ensureOpen() ?: return emptyList()
         var pri = ""
         var tail = ""
@@ -974,7 +1040,7 @@ class LexiconRepository internal constructor(
     }
 
     fun traceEtymology(wordId: Long): List<EtymologyNode> {
-        return databaseLock.read {
+        return timedRead("traceEtymology") {
         val database = ensureOpen() ?: return emptyList()
         val out = mutableListOf<EtymologyNode>()
         database.rawQuery(
@@ -1023,7 +1089,7 @@ class LexiconRepository internal constructor(
     }
 
     fun getOntology(wordId: Long, relation: String): List<OntologyNeighbor> {
-        return databaseLock.read {
+        return timedRead("getOntology") {
         val database = ensureOpen() ?: return emptyList()
         val out = mutableListOf<OntologyNeighbor>()
         database.rawQuery(
@@ -1062,9 +1128,16 @@ class LexiconRepository internal constructor(
     /**
      * Walks DOWNWARD from any ancestor/PIE node to all linked modern English words.
      * etymology_edges point child -> parent, so descendants are joined on parent_id.
+     *
+     * PF-2 (PF-M15): [limit] bounds the materialization in SQL — applied
+     * after GROUP BY / ORDER BY so dedup happens first. The default 100
+     * bounds the previously unbounded callers; callers that used to
+     * truncate in Kotlin pass their old counts instead. The cycle guard
+     * for this CTE is KG-P1's, not this plan's.
      */
-    fun findRootCousins(etymNodeId: Long, maxDepth: Int = 10, limit: Int = 100): List<EtymologyNode> {
-        return databaseLock.read {
+    fun findRootCousins(etymNodeId: Long, maxDepth: Int = 10, limit: Int = DEFAULT_COUSIN_LIMIT): List<EtymologyNode> {
+        if (limit <= 0) return emptyList()
+        return timedRead("findRootCousins") {
         val database = ensureOpen() ?: return emptyList()
         val out = mutableListOf<EtymologyNode>()
         database.rawQuery(

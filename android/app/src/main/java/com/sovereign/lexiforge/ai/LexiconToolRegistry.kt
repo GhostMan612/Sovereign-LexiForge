@@ -163,7 +163,10 @@ class LexiconToolRegistry(
             val chain = lexicon.traceEtymology(dossier.id)
             val deepest = chain.maxByOrNull { it.depth }
                 ?: return ToolResult.okEmpty("no etymology found for '$w' in the lexicon")
-            val cousins = lexicon.findRootCousins(deepest.id).map { it.lemma }
+            // PF-2 (PF-M15): the SQL LIMIT bounds the fetch in the query,
+            // after GROUP BY dedup — same 10 rows, no over-fetch. The
+            // Kotlin take() below stays as the envelope/truncation accounting.
+            val cousins = lexicon.findRootCousins(deepest.id, limit = COUSIN_LIMIT).map { it.lemma }
                 .filter { !it.equals(dossier.lemma, ignoreCase = true) }
                 .distinctBy { it.lowercase(Locale.ROOT) }
             if (cousins.isEmpty()) return ToolResult.okEmpty("no words share the root of '$w' in the lexicon")
