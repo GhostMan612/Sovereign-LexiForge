@@ -3,6 +3,7 @@
 
 package com.sovereign.lexiforge.ui.settings
 
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -163,6 +164,8 @@ fun SettingsSheet(
     var pendingMigrations by remember { mutableStateOf<List<SharedGgufStore.LegacyModel>>(emptyList()) }
     /** (file, sha256) awaiting the §11 unknown-model confirmation dialog. */
     var unknownToConfirm by remember { mutableStateOf<Pair<String, String>?>(null) }
+    /** Last root-folder migration outcome, shown once under the folder row. */
+    var rootMigrationResult by remember { mutableStateOf<SharedGgufStore.RootMigrationResult?>(null) }
 
     fun refreshShared() {
         scope.launch {
@@ -204,6 +207,38 @@ fun SettingsSheet(
                 refreshShared()
             }
             .onFailure { settingsError = it.message ?: "Could not use that folder" }
+    }
+
+    // Revert safety net (Glenn, 6 Dec): move models out of a
+    // storage-root `.Sovereign_GGUFs` install into the Documents shared
+    // folder. The picked tree IS the root folder itself, never the
+    // ongoing shared parent — adoptTreeUri is deliberately NOT called
+    // with it. The grant is taken for the migration and released after.
+    val rootFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                app.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+                try {
+                    sharedStore.migrateFromRootFolder(uri)
+                } finally {
+                    runCatching {
+                        app.contentResolver.releasePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                        )
+                    }
+                }
+            }
+                .onSuccess { result ->
+                    rootMigrationResult = result
+                    refreshShared()
+                }
+                .onFailure { settingsError = it.message ?: "Could not move models from the storage-root folder" }
+        }
     }
 
     fun refreshMeta() {
@@ -472,9 +507,7 @@ fun SettingsSheet(
                     if (!hasSharedGrant) {
                         Text(
                             "Models live in one shared folder (.Sovereign_GGUFs) so every Sovereign app " +
-                                "can use them without re-downloading. Pick your internal storage root — in " +
-                                "the picker, choose Internal storage. If .Sovereign_GGUFs is already there, " +
-                                "it is adopted, never duplicated.",
+                                "can use them without re-downloading. Pick a folder — Documents is recommended.",
                             color = InkMuted,
                         )
                         OutlinedButton(
@@ -486,6 +519,29 @@ fun SettingsSheet(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(onClick = { folderPicker.launch(null) }) { Text("Change folder") }
                             TextButton(onClick = { refreshShared() }) { Text("Rescan") }
+                        }
+                        // Revert safety net (Glenn, 6 Dec): a root-folder
+                        // install from the 23-minute root call moves its
+                        // models into the Documents folder — pick the root
+                        // `.Sovereign_GGUFs` folder itself. Never automatic.
+                        TextButton(onClick = { rootFolderPicker.launch(null) }) {
+                            Text("Move models from storage-root folder")
+                        }
+                        rootMigrationResult?.let { result ->
+                            Text(
+                                when {
+                                    result.migrated.isNotEmpty() ->
+                                        "Moved from storage-root folder: ${result.migrated.joinToString(", ")}" +
+                                            (if (result.skipped.isNotEmpty()) " — already moved: ${result.skipped.joinToString(", ")}" else "") +
+                                            (if (result.failed.isNotEmpty()) " — failed: ${result.failed.joinToString(", ")}" else "")
+                                    result.failed.isNotEmpty() ->
+                                        "Could not move from storage-root folder: ${result.failed.joinToString(", ")}"
+                                    result.skipped.isNotEmpty() ->
+                                        "Already moved from storage-root folder: ${result.skipped.joinToString(", ")}"
+                                    else -> "No GGUF files in that folder."
+                                },
+                                color = InkMuted,
+                            )
                         }
                         when (val suggestion = sharedSuggestion) {
                             is Suggestion.Recommended -> Text(
