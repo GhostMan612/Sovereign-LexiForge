@@ -7,7 +7,11 @@ import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Process
+import android.os.SystemClock
+import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -54,6 +58,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.ViewModelProvider
 import com.sovereign.lexiforge.ai.AiVoiceViewModel
+import com.sovereign.lexiforge.util.StartupTiming
 import com.sovereign.lexiforge.ai.NavigationTarget
 import com.sovereign.lexiforge.ui.dossier.DossierViewModel
 import com.sovereign.lexiforge.ui.dossier.WordDossierScreen
@@ -206,6 +211,19 @@ fun LexiForgeRoot(
     var voiceOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var showSplash by remember { mutableStateOf(true) }
+    // PF-6: TTFD is defined as process start -> splash gone. ReportDrawnWhen
+    // tells the framework the first fully-drawn frame (used by `am start -W`
+    // TotalTime and by Perfetto); the LaunchedEffect below logs the same
+    // number for a logcat grep (see the runbook's TTFD section).
+    ReportDrawnWhen { StartupTiming.isFullyDrawn(showSplash) }
+    LaunchedEffect(showSplash) {
+        if (!showSplash) {
+            Log.d(
+                "LexiForgeStartup",
+                "TTFD: ${StartupTiming.elapsedMs(Process.getStartUptimeMillis(), SystemClock.uptimeMillis())}ms (splash hidden)",
+            )
+        }
+    }
     // Asset Pack 13 background theme, persisted in AiSettings; the picker in
     // SettingsSheet saves it and reports back here so the paint updates.
     var backgroundTheme by remember { mutableStateOf(app.settings.loadBackgroundTheme()) }

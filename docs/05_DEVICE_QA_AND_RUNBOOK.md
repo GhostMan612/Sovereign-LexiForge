@@ -45,6 +45,30 @@ adb -s ZT4222BMWN logcat -d | grep -E "FATAL|AndroidRuntime|UnsatisfiedLinkError
 # Capture fresh UI screenshot
 adb -s ZT4222BMWN exec-out screencap -p > docs/screenshots/verify.png
 ```
+## TTFD measurement (PF-6)
+
+TTFD (time to fully drawn) = process start -> splash overlay gone.
+`ReportDrawnWhen` in `MainActivity` reports it to the framework, and the
+app logs the same number; no extra tooling is needed beyond logcat.
+
+```sh
+adb -s ZT4222BMWN shell am start -W --activity-clear-top -n com.sovereign.lexiforge/.MainActivity
+adb -s ZT4222BMWN logcat -s LexiForgeStartup
+# LexiForgeStartup: TTFD: 812ms (splash hidden)
+# LexiForgeStartup: Splash fade: 421ms (420ms tween)
+```
+
+- `am start -W` TotalTime is the framework-side number; the `TTFD:` log
+  line is the app-side number. They should agree within a frame or two;
+  a large gap means the framework waited on something the app did not
+  (e.g. the system splash keep-condition).
+- The `Splash fade:` line separates the 420 ms tween from the readiness
+  gate: TTFD minus fade is (roughly) gate + first-frame cost.
+- There is no TTFD budget in the repo yet (X-M7's <500 ms gate is still
+  open): record the number in the S9 results ledger
+  (`docs/qa/runs/`) on the first device run so a future budget has a
+  measured floor to ratchet from, the same way PF-7's coverage ratchet
+  works.
 
 ## GGUF Cold/Warm System-Prefix Benchmark (Debug APK)
 
