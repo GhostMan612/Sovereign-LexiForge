@@ -46,13 +46,14 @@ private class DiskFullDuringDownload(message: String) : Exception(message)
  * [downloadShared]) resume from a deterministic `<fileName>.part` sibling
  * via HTTP `Range` (206 append, 200 restarts cleanly, `Content-Range`
  * validated when present), verify the streaming SHA-256 against the
- * catalog pin (SE-P1) with no second full-file pass, require
- * `max(1.5x, sizeMb + 250)` MB free before starting, re-check free space
- * every 256 MB written, and prompt before starting on a metered
- * connection. Failure contract: cancel / transport failure / disk-full
- * keeps the `.part` for resume; verification failure (length / SHA-256 /
- * GGUF header / Content-Length / Content-Range) deletes it — a prefix
- * that fails verification is untrusted as a resume base.
+ * catalog pin (SE-P1) with no second full-file pass, require 2× the
+ * model size MB free before starting (spec §7 D6 gate — temp download
+ * + copy into the shared folder), re-check free space every 256 MB
+ * written, and prompt before starting on a metered connection. Failure
+ * contract: cancel / transport failure / disk-full keeps the `.part`
+ * for resume; verification failure (length / SHA-256 / GGUF header /
+ * Content-Length / Content-Range) deletes it — a prefix that fails
+ * verification is untrusted as a resume base.
  */
 class ModelDownloadManager internal constructor(
     private val context: Context,
@@ -664,8 +665,8 @@ class ModelDownloadManager internal constructor(
     }
 
     // Companion is visible (not private): requiredFreeMbFor is pinned by
-    // ModelDownloadManagerTest (LA-M3 table: LITE 741 / BALANCED 1,676 /
-    // PRO 3,158 MB).
+    // ModelDownloadManagerTest (SPEC §7 table: LITE 982 / BALANCED 2,234 /
+    // PRO 4,210 MB).
     companion object {
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
@@ -684,13 +685,16 @@ class ModelDownloadManager internal constructor(
         }.getOrDefault(false)
 
         /**
-         * LA-P2 (LA-M3): free-space rule `max(1.5x sizeMb, sizeMb + 250)`
-         * MB. Bare 1.5x would weaken LITE (736.5 < 741); bare +250 weakens
-         * BALANCED (1,367 < 1,675.5) and PRO (2,355 < 3,157.5). Ceiling
-         * division keeps the 1.5x leg at-or-above 1.5x: LITE 741,
-         * BALANCED 1,676, PRO 3,158.
+         * SPEC §7 (D6) download free-space gate (Glenn's call, 7 Dec
+         * 2026): free space must be ≥ 2× the model size before starting
+         * — the temp download plus the copy into the shared folder.
+         * Supersedes the LA-M3 rule `max(1.5x sizeMb, sizeMb + 250)`
+         * (LITE 741 / BALANCED 1,676 / PRO 3,158 MB): the shared path
+         * holds a full temp copy AND a full shared copy at install time,
+         * so 1.5x under-provisions the peak. Spec value — Glenn can
+         * change the 2× number; do NOT change it in a PR. LITE 982,
+         * BALANCED 2,234, PRO 4,210 MB.
          */
-        fun requiredFreeMbFor(tier: GgufTier): Long =
-            ((tier.sizeMb * 3 + 1) / 2).coerceAtLeast(tier.sizeMb + 250)
+        fun requiredFreeMbFor(tier: GgufTier): Long = tier.sizeMb * 2
     }
 }
