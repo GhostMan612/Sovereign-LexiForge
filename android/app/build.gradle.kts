@@ -76,6 +76,14 @@ android {
         compose = true
         buildConfig = true
     }
+
+    testOptions {
+        unitTests {
+            // TQ-P1: Robolectric needs the merged resources + manifest on the
+            // JVM test classpath (Room in-memory DB tests run under Robolectric).
+            isIncludeAndroidResources = true
+        }
+    }
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
@@ -138,4 +146,7 @@ dependencies {
     testImplementation("org.json:json:20240303")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("org.xerial:sqlite-jdbc:3.46.1.3")
+    // TQ-P1: provides the Context Room.inMemoryDatabaseBuilder requires
+    // on the JVM (Room 2.6.1 has no Context-free JVM entry point).
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }
