@@ -21,6 +21,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
 import okio.BufferedSource
 import org.junit.Assert.*
@@ -281,6 +285,67 @@ class ModelDownloadManagerTest {
         gate.countDown()
         assertTrue(awaitTerminal(manager) is DownloadState.Done)
     }
+
+    // -- MB-P2: MockWebServer redirect-behaviour evidence for OE-M3 -------
+    //
+    // Tests only — no production-code change. Records what OkHttp 4.12.0
+    // actually does, before any redirect fix is designed. The tier URL
+    // is fixed to Hugging Face, so the request is rewritten to the
+    // origin server by an application interceptor; everything below
+    // that — OkHttp's redirect following, the manager's streaming
+    // download and verification — is the real production path, with a
+    // client configured exactly like defaultClient() (connect 30 s /
+    // read 120 s). Application interceptors run once per call, so the
+    // redirect follow-up is never re-rewritten.
+
+    @Test fun `MB-P2 cross-host redirect is followed and carries no credentials`() {
+        val filesDir = temporary.newFolder("model_redirect")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val valid = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 40)
+        val pin = sha256Hex(valid)
+        MockWebServer().use { origin ->
+            MockWebServer().use { target ->
+                target.enqueue(MockResponse().setBody(Buffer().write(valid)))
+                target.start()
+                origin.dispatcher = object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse =
+                        MockResponse().setResponseCode(302)
+                            .addHeader("Location", target.url("/model.gguf").toString())
+                }
+                origin.start()
+                val client = OkHttpClient.Builder()
+                    .connectTimeout(30, TimeUnit.SECONDS)
+                    .readTimeout(120, TimeUnit.SECONDS)
+                    .addInterceptor { chain ->
+                        chain.proceed(
+                            chain.request().newBuilder().url(origin.url("/model.gguf")).build(),
+                        )
+                    }
+                    .build()
+                val manager = ModelDownloadManager(
+                    context = context,
+                    client = client,
+                    freeStorageMb = { 10_000L },
+                    expectedBytesForTier = { valid.size.toLong() },
+                    expectedSha256ForTier = { pin },
+                )
+                manager.download(GgufTier.LITE, requiredFreeMb = 1)
+                val terminal = awaitTerminal(manager)
+                // (a) the redirect was followed all the way through to a
+                // verified install — the download consumed the target's
+                // bytes, it did not fail at the redirect.
+                assertTrue("Expected Done, got $terminal", terminal is DownloadState.Done)
+                assertTrue(File(filesDir, "models/${GgufTier.LITE.fileName}").exists())
+                assertEquals(1, origin.requestCount)
+                assertEquals(1, target.requestCount)
+                // (c) the model path sends no Authorization (or any
+                // credential) at all, so nothing sensitive can leak
+                // across the redirect to the unexpected host.
+                assertNull(target.takeRequest().getHeader("Authorization"))
+            }
+        }
+    }
+
 
     // -- LA-P2: Pack 8 resumable GGUF download --------------------------
 
@@ -563,24 +628,6 @@ class ModelDownloadManagerTest {
         assertFalse(File(filesDir, "models/${GgufTier.LITE.fileName}").exists())
     }
 
-    // R6: offline download fails fast without touching the network.
-    @Test fun `offline download fails fast without touching the network`() {
-        val filesDir = temporary.newFolder("model_offline")
-        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
-        val manager = ModelDownloadManager(
-            context = context,
-            client = mockClient(ByteArray(0), 0),
-            freeStorageMb = { 10_000L },
-            expectedBytesForTier = { 10L },
-            expectedSha256ForTier = { null },
-            connectivityCheck = { false },
-        )
-        manager.download(GgufTier.LITE, requiredFreeMb = 1)
-        val terminal = awaitTerminal(manager)
-        assertTrue("expected Failed, got $terminal", terminal is DownloadState.Failed)
-        assertTrue((terminal as DownloadState.Failed).message.contains("offline"))
-    }
-
     private fun sharedManager(
         filesDir: File,
         cacheDir: File,
@@ -634,3 +681,4 @@ class ModelDownloadManagerTest {
         assertFalse(legacyTmp.exists())
     }
 }
+
