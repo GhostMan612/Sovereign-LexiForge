@@ -61,6 +61,23 @@ data class SharedModelIndex(
      */
     val leases: List<SharedModelLease> = emptyList(),
 ) {
+    /**
+     * D12: one file found by a folder scan, with everything a rebuilt
+     * entry needs. Nested in the index class so callers write
+     * `SharedModelIndex.ScannedFile`.
+     */
+    data class ScannedFile(
+        val file: String,
+        val name: String?,
+        val sourceUrl: String?,
+        val sha256: String,
+        val paramsB: Double?,
+        val quant: String?,
+        val bytes: Long?,
+        val addedBy: String?,
+        val addedAt: String?,
+    )
+
     companion object {
         const val CURRENT_VERSION = 1
         const val INDEX_FILE_NAME = "models.json"
@@ -225,19 +242,6 @@ data class SharedModelIndex(
         }
 
         // ---- D12 rescan-rebuild (pure) ----
-
-        /** One file found by a folder scan, with everything a rebuilt entry needs. */
-        data class ScannedFile(
-            val file: String,
-            val name: String?,
-            val sourceUrl: String?,
-            val sha256: String,
-            val paramsB: Double?,
-            val quant: String?,
-            val bytes: Long?,
-            val addedBy: String?,
-            val addedAt: String?,
-        )
 
         /**
          * D12 rescan-rebuild (pure): rebuild the index from a folder scan.

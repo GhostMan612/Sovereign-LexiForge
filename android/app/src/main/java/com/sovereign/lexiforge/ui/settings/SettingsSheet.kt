@@ -171,45 +171,6 @@ fun SettingsSheet(
     /** D13: a delete awaiting the only-copy confirmation — the file name. */
     var onlyCopyToConfirm by remember { mutableStateOf<String?>(null) }
 
-    /**
-     * D13: guard-checked delete for a shared model. A live lease blocks
-     * the delete with a prompt naming the file and the leasing app; the
-     * only copy of a model needs explicit confirmation naming the file;
-     * otherwise the model is deleted now. Runs the guard read on IO.
-     */
-    fun requestDeleteSharedModel(file: String) {
-        scope.launch(Dispatchers.IO) {
-            val guard = runCatching { sharedStore.deleteGuardFor(file) }.getOrNull()
-            when {
-                guard == null -> deleteSharedModelNow(file)
-                guard.liveLeases.isNotEmpty() -> {
-                    leaseBlockedDelete = file to guard.liveLeases.map { it.packageName }.distinct().sorted()
-                }
-                guard.onlyCopy -> onlyCopyToConfirm = file
-                else -> deleteSharedModelNow(file)
-            }
-        }
-    }
-
-    /**
-     * D13: the actual delete after the guard has cleared (or the user
-     * confirmed the only-copy prompt). Deletes, refreshes the scan, and
-     * clears the selection when the deleted model was selected. The
-     * store still refuses a live-lease delete, so a stale guard read
-     * cannot delete a model another app has just opened.
-     */
-    fun deleteSharedModelNow(file: String) {
-        scope.launch(Dispatchers.IO) {
-            app.modelDownloadManager.delete(file)
-            refreshShared()
-        }
-        if (file == config.selectedGgufFile) {
-            app.settings.saveSelectedGgufFile(null)
-            config = config.copy(selectedGgufFile = null)
-            app.configureAi(app.settings.load())
-        }
-    }
-
     fun refreshShared() {
         scope.launch {
             if (!sharedStore.hasGrant()) {
@@ -243,6 +204,47 @@ fun SettingsSheet(
             } else {
                 sharedScan = null
                 sharedSuggestion = null
+            }
+        }
+    }
+
+    /**
+     * D13: the actual delete after the guard has cleared (or the user
+     * confirmed the only-copy prompt). Deletes, refreshes the scan, and
+     * clears the selection when the deleted model was selected. The
+     * store still refuses a live-lease delete, so a stale guard read
+     * cannot delete a model another app has just opened. Declared before
+     * [requestDeleteSharedModel]: local functions must be declared
+     * before their call sites.
+     */
+    fun deleteSharedModelNow(file: String) {
+        scope.launch(Dispatchers.IO) {
+            app.modelDownloadManager.delete(file)
+            refreshShared()
+        }
+        if (file == config.selectedGgufFile) {
+            app.settings.saveSelectedGgufFile(null)
+            config = config.copy(selectedGgufFile = null)
+            app.configureAi(app.settings.load())
+        }
+    }
+
+    /**
+     * D13: guard-checked delete for a shared model. A live lease blocks
+     * the delete with a prompt naming the file and the leasing app; the
+     * only copy of a model needs explicit confirmation naming the file;
+     * otherwise the model is deleted now. Runs the guard read on IO.
+     */
+    fun requestDeleteSharedModel(file: String) {
+        scope.launch(Dispatchers.IO) {
+            val guard = runCatching { sharedStore.deleteGuardFor(file) }.getOrNull()
+            when {
+                guard == null -> deleteSharedModelNow(file)
+                guard.liveLeases.isNotEmpty() -> {
+                    leaseBlockedDelete = file to guard.liveLeases.map { it.packageName }.distinct().sorted()
+                }
+                guard.onlyCopy -> onlyCopyToConfirm = file
+                else -> deleteSharedModelNow(file)
             }
         }
     }
