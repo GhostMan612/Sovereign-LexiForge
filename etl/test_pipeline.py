@@ -58,7 +58,9 @@ def prepare_report(tmp_path, monkeypatch, code):
     db = build(pipeline.HERE / "schema.sql", tmp_path / "lexicon.db")
     monkeypatch.setattr(pipeline, "DB", db)
     monkeypatch.setattr(pipeline, "GZ", tmp_path / "missing.gz")
-    monkeypatch.setattr(pipeline.subprocess, "run", lambda *a, **kw: SimpleNamespace(
+    # MB-P3: the probe runs through run_checked, not subprocess.run —
+    # patch the module's seam, same stub shape as before.
+    monkeypatch.setattr(pipeline, "run_checked", lambda *a, **kw: SimpleNamespace(
         returncode=code, stdout="probe output", stderr="probe failure" if code else "",
     ))
 
@@ -748,7 +750,7 @@ def test_fetch_and_build_full_verifies_before_gzipping(monkeypatch):
     calls = []
     monkeypatch.setattr(pipeline, "report", lambda: calls.append("report"))
     monkeypatch.setattr(pipeline, "gzip_db", lambda: calls.append("gzip"))
-    monkeypatch.setattr(pipeline.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(pipeline, "run_checked", lambda *a, **k: SimpleNamespace(returncode=0))
     monkeypatch.setattr(sys, "argv", ["fetch_and_build_full.py", "--skip-download", "--skip-oewn"])
     pipeline.main()
     assert calls == ["report", "gzip"]
@@ -761,7 +763,7 @@ def test_fetch_and_build_full_failed_verification_writes_no_gz(monkeypatch):
     gzip_called = []
     monkeypatch.setattr(pipeline, "report", failing_report)
     monkeypatch.setattr(pipeline, "gzip_db", lambda: gzip_called.append(True))
-    monkeypatch.setattr(pipeline.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(pipeline, "run_checked", lambda *a, **k: SimpleNamespace(returncode=0))
     monkeypatch.setattr(sys, "argv", ["fetch_and_build_full.py", "--skip-download", "--skip-oewn"])
     with pytest.raises(SystemExit):
         pipeline.main()
@@ -785,3 +787,4 @@ def test_slim_from_full_leaves_previous_slim_untouched_on_failure(tmp_path, monk
         slim_from_full.main()
     assert out.read_bytes() == b"previous good slim"
     assert not (tmp_path / "slim.db.tmp").exists()
+

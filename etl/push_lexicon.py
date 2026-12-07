@@ -32,6 +32,13 @@ import sys
 from pathlib import Path
 
 from slim_from_full import require_delete_journal_mode
+from subprocess_util import main_with_timeout_exit, run_checked
+
+# MB-P3 wall-clock bound (seconds) per adb operation. A push of the
+# multi-hundred-MB asset over USB is the long pole; 10 minutes covers
+# it with margin, and a hung adb is reaped with its process group
+# instead of hanging the operator's terminal.
+ADB_TIMEOUT_S = 600
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_DB = HERE / "lexicon.db"
@@ -167,7 +174,10 @@ def main() -> None:
     staged = "/data/local/tmp/lexicon.db"
 
     def run(*command: str, check: bool = True) -> subprocess.CompletedProcess:
-        return subprocess.run([*adb, *command], check=check, text=True, capture_output=True)
+        # MB-P3: every adb invocation is bounded and process-group
+        # reaped; the adb child runs with the minimal environment.
+        return run_checked([*adb, *command], timeout_s=ADB_TIMEOUT_S,
+                           check=check, text=True, capture_output=True)
 
     print(f"stopping {package} ...")
     run("shell", "am", "force-stop", package)
@@ -189,4 +199,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main_with_timeout_exit(main))

@@ -27,6 +27,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+from subprocess_util import main_with_timeout_exit, run_checked
+
+# MB-P3 wall-clock bound (seconds) per adb operation. A push of a
+# multi-GB GGUF over USB is the long pole; 10 minutes covers it with
+# margin, and a hung adb is reaped with its process group instead of
+# hanging the operator's terminal.
+ADB_TIMEOUT_S = 600
+
 GGUF_MAGIC = b"GGUF"
 
 
@@ -158,7 +166,10 @@ def main() -> None:
     remote = f"files/models/{name}"
 
     def run(*command: str, check: bool = True) -> subprocess.CompletedProcess:
-        return subprocess.run([*adb, *command], check=check, text=True, capture_output=True)
+        # MB-P3: every adb invocation is bounded and process-group
+        # reaped; the adb child runs with the minimal environment.
+        return run_checked([*adb, *command], timeout_s=ADB_TIMEOUT_S,
+                           check=check, text=True, capture_output=True)
 
     print(f"stopping {package} ...")
     run("shell", "am", "force-stop", package)
@@ -179,4 +190,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main_with_timeout_exit(main))
