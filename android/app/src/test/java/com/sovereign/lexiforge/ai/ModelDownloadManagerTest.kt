@@ -6,6 +6,7 @@ package com.sovereign.lexiforge.ai
 import android.content.Context
 import com.sovereign.lexiforge.data.lexicon.DownloadIntegrity
 import com.sovereign.lexiforge.data.lexicon.DownloadIntegrityTest
+import app.cash.turbine.test
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -733,9 +734,18 @@ class ModelDownloadManagerTest {
             expectedSha256ForTier = { sha256Hex(bytes) },
         )
         manager.download(GgufTier.LITE, requiredFreeMb = 1)
-        assertTrue(manager.state.value is DownloadState.Downloading)
-        manager.cancel()
-        assertTrue(manager.state.value is DownloadState.Cancelled)
+        // P12: the Downloading -> Cancelled transition as an ordered
+        // stream. The post-sleep stability re-check below stays a .value
+        // read — Turbine cannot assert "nothing changed" without a
+        // timeout-based expectNoEvents, and the no-change is the point.
+        runBlocking {
+            manager.state.test {
+                assertTrue(awaitItem() is DownloadState.Downloading)
+                manager.cancel()
+                assertTrue(awaitItem() is DownloadState.Cancelled)
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
         // Let the held response arrive: it must not resurrect the download.
         gate.countDown()
         Thread.sleep(1000)

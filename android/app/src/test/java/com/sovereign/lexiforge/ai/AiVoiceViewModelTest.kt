@@ -3,6 +3,7 @@
 
 package com.sovereign.lexiforge.ai
 
+import app.cash.turbine.test
 import com.sovereign.lexiforge.LexiForgeApp
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.lexicon.WordDossier
@@ -124,12 +125,24 @@ class AiVoiceViewModelTest {
         val (app, _, _) = buildApp(orchestrator)
         val vm = AiVoiceViewModel(app).apply { ioDispatcher = testDispatcher }
 
-        vm.submitText("pending")
-        testDispatcher.scheduler.runCurrent()
-        assertTrue(vm.uiState.value.isGenerating)
-        gate.complete(AssistantTurn("Done"))
-        advanceUntilIdle()
-        assertFalse(vm.uiState.value.isGenerating)
+        // P12: the generating flag as an ordered stream (false -> true ->
+        // false), not two sampled .value reads. The loops tolerate
+        // intermediate emissions (reply/phase updates) landing between
+        // the flag transitions.
+        vm.uiState.test {
+            assertFalse(awaitItem().isGenerating)
+            vm.submitText("pending")
+            testDispatcher.scheduler.runCurrent()
+            var state = awaitItem()
+            while (!state.isGenerating) state = awaitItem()
+            assertTrue(state.isGenerating)
+            gate.complete(AssistantTurn("Done"))
+            advanceUntilIdle()
+            state = awaitItem()
+            while (state.isGenerating) state = awaitItem()
+            assertFalse(state.isGenerating)
+            cancelAndIgnoreRemainingEvents()
+        }
     }
 
     @Test fun `superseded turn does not clear isGenerating for the newer turn`() = runTest(testDispatcher) {
