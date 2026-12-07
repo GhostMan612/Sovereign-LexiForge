@@ -53,8 +53,8 @@ ETL (Python, build-time only — full audit: etl/LICENSES.md)
 ------------------------------------------------------------
 wn 1.1.1 — MIT
 wordfreq 3.1.1 — Apache-2.0 (code); data CC BY-SA 4.0
-pyphen 0.19.0 — UNELECTED tri-license (GPL-2.0-or-later OR LGPL-2.1-or-later
-  OR MPL-1.1). No election is recorded; the election is Glenn's call (LC-D2).
+pyphen 0.19.0 — LGPL-2.1-or-later (elected LC-P9 / LC-D2, 2026-12-06;
+  tri-license GPL-2.0-or-later OR LGPL-2.1-or-later OR MPL-1.1).
 pytest 9.2.0 — MIT; Pillow 13.0.0 — MIT-CMU; numpy 2.4.6 — BSD-3-Clause (and
   0BSD, MIT, Zlib, CC0-1.0); soundfile 0.14.0 — BSD-3-Clause;
   imageio-ffmpeg 0.8.2 — BSD-2-Clause (package) + LGPL FFmpeg binary,
@@ -82,3 +82,4 @@ Supplied bitmaps (splash / loading / backgrounds / emblem / launcher /
 Play Store graphics) and the six SFX cues: provenance and license are
 not recorded in-repo (LC-m3 — open). Era crests are Android vectors
 authored for this app.
+

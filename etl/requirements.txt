@@ -13,4 +13,5 @@
 # To re-pin: repeat the fresh-venv install + freeze, and run the ETL suite.
 wn==1.1.1
 wordfreq==3.1.1
-pyphen==0.19.0
+pyphen==0.19.0  # LC-P9 (LC-D2): license election — LGPL-2.1-or-later (of GPL-2.0-or-later OR LGPL-2.1-or-later OR MPL-1.1). Build-time only.
+
