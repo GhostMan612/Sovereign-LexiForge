@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.async
@@ -125,7 +126,12 @@ class DossierViewModel internal constructor(
             ?.takeIf { it.isNotBlank() }
         if (savedWord != null) load(savedWord, isWordOfTheDay = false, triggerAutoRead = false) else loadWordOfTheDay()
         viewModelScope.launch {
-            _query.debounce(200L)
+            // P4: drop(1) skips the StateFlow's initial "" replay. Without it
+            // the empty branch below would reload WOTD over a restored word
+            // (restored state has isWordOfTheDay=false, so the
+            // "!current.isWordOfTheDay" guard fires). A real user-clear still
+            // reaches the branch as a later "" emission and restores WOTD.
+            _query.drop(1).debounce(200L)
                 .map { it.trim() }
                 .collect { trimmed ->
                     val current = _uiState.value
