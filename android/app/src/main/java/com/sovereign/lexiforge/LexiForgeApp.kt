@@ -47,8 +47,10 @@ import com.sovereign.lexiforge.voice.AndroidVoiceOutputEngine
 import com.sovereign.lexiforge.voice.SoundscapeManager
 import com.sovereign.lexiforge.voice.MetronomeEngine
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -58,6 +60,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 
 /**
  * Swaps the active [LlmProvider] without ever closing the retired one on the
@@ -117,7 +120,17 @@ class LexiForgeApp : Application() {
     val settings: AiSettings by lazy { AiSettings(this) }
     /** R6: connectivity observation (NET_CAPABILITY_VALIDATED); see [ConnectivityObserver]. */
     val connectivity: ConnectivityObserver by lazy { ConnectivityObserver(this, appScope) }
-    val deviceSpec: DeviceSpec by lazy { DeviceSpecInspector(this).inspect() }
+    /**
+     * P9: measured on Dispatchers.IO, not Main. The inspection is launched
+     * eagerly in [deviceSpecDeferred] in onCreate, so the /proc + sysfs
+     * reads overlap the rest of startup (LexiconRepository, StudioDatabase,
+     * Soundscape, voice engines); the first access below usually finds it
+     * already complete. Main only ever waits for the result — the file I/O
+     * itself never runs on Main, so the debug StrictMode policy is clean
+     * here. The lazy keeps every consumer unchanged (initApp's registry +
+     * provider build, SettingsSheet Apply via configureAi).
+     */
+    val deviceSpec: DeviceSpec by lazy { runBlocking { deviceSpecDeferred.await() } }
     /** The shared GGUF store (spec §2): one `.Sovereign_GGUFs` folder picked once by the user, shared by every Sovereign app. */
     val sharedGgufStore: SharedGgufStore by lazy { SharedGgufStore(this) }
     val modelDownloadManager: ModelDownloadManager by lazy {
@@ -185,10 +198,28 @@ class LexiForgeApp : Application() {
     /** Application lifetime scope for fire-and-forget fast-path side effects (M9 pin). */
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /**
+     * P9: the device-spec measurement, started in onCreate (see
+     * [deviceSpec]). A lateinit var, NOT a field initializer: the base
+     * context is null until attach, so launching inspect() at construction
+     * NPEs — under Robolectric that broke every
+     * RuntimeEnvironment.getApplication() consumer (all 29 StudioDaoJvmTest
+     * / StudioRoomJvmSpikeTest / StudioDeterminismTest failures on the
+     * first P9 run, NPE at ContextWrapper). Assigned before initApp()
+     * runs; the only deviceSpec consumers are initApp and configureAi,
+     * both post-onCreate. On a real device the same race was a latent
+     * startup crash, not just a test issue.
+     */
+    private lateinit var deviceSpecDeferred: Deferred<DeviceSpec>
+
     private val providerSwapper = ProviderSwapper(appScope)
 
     override fun onCreate() {
         super.onCreate()
+        // P9: start the device-spec measurement now, after attach (see
+        // deviceSpecDeferred), so its /proc + sysfs reads overlap the
+        // rest of startup.
+        deviceSpecDeferred = appScope.async { DeviceSpecInspector(this@LexiForgeApp).inspect() }
         // R2 (closes X-M6): debug-only StrictMode, installed before any
         // startup work so the startup path itself is policed.
         if (BuildConfig.DEBUG) installStrictMode()
@@ -197,14 +228,16 @@ class LexiForgeApp : Application() {
         // Perfetto shows where cold start actually goes.
         PerfTrace.section("LexiForge.startup.onCreate") {
             if (BuildConfig.DEBUG) {
-                // R2: the known startup I/O (DeviceSpecInspector /proc read,
-                // PersonaMemoryStore init, AiSettings load/commit on Main —
-                // X-m16/k20, whose real fix is P9/R9's move off Main) is
-                // allowlisted wholesale for the onCreate slice only. The
-                // policy still guards everything after onCreate; shipping a
-                // policy that logs on every launch would train everyone to
-                // ignore it. allowThreadDiskReads returns the pre-allow
-                // policy; restoring it once restores both flags.
+                // R2: the known startup I/O (PersonaMemoryStore init,
+                // AiSettings load on Main — X-m16/k20, whose real fix is
+                // P9/R9's move off Main) is allowlisted wholesale for the
+                // onCreate slice only. P9 moved the DeviceSpecInspector
+                // /proc + sysfs reads to Dispatchers.IO, so they are no
+                // longer in this list. The policy still guards everything
+                // after onCreate; shipping a policy that logs on every
+                // launch would train everyone to ignore it.
+                // allowThreadDiskReads returns the pre-allow policy;
+                // restoring it once restores both flags.
                 val savedPolicy = StrictMode.allowThreadDiskReads()
                 StrictMode.allowThreadDiskWrites()
                 try {

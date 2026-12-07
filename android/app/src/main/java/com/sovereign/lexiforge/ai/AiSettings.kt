@@ -39,7 +39,12 @@ class AiSettings(context: Context, private val apiKeys: ApiKeyStore = KeystoreAp
                 if (apiKeys.hasStoredKey()) {
                     // Never let a stale legacy plaintext overwrite an existing encrypted key.
                     val existing = apiKeys.read()
-                    check(prefs.edit().remove(KEY_API_KEY).commit()) { "Could not remove stale legacy API key" }
+                    // P9: apply(), not commit() — the removal is fire-and-
+                    // forget (the value is already migrated to the keystore;
+                    // a crash before flush just re-runs the idempotent
+                    // migration on the next load). Same for the two removals
+                    // below.
+                    prefs.edit().remove(KEY_API_KEY).apply()
                     return@runCatching existing
                 }
                 if (legacy.isNotBlank()) {
@@ -47,10 +52,10 @@ class AiSettings(context: Context, private val apiKeys: ApiKeyStore = KeystoreAp
                     // Verify decryption/read succeeds before deleting the legacy plaintext fallback.
                     val verified = apiKeys.read()
                     check(verified.isNotBlank()) { "Migrated API key could not be verified" }
-                    check(prefs.edit().remove(KEY_API_KEY).commit()) { "Could not remove legacy API key" }
+                    prefs.edit().remove(KEY_API_KEY).apply()
                     return@runCatching verified
                 }
-                check(prefs.edit().remove(KEY_API_KEY).commit()) { "Could not remove blank legacy API key" }
+                prefs.edit().remove(KEY_API_KEY).apply()
             }
             apiKeys.read()
         }.getOrElse {
@@ -113,7 +118,15 @@ class AiSettings(context: Context, private val apiKeys: ApiKeyStore = KeystoreAp
         if (config.selectedGgufFile == null) edit.remove(KEY_SELECTED_GGUF)
         else edit.putString(KEY_SELECTED_GGUF, config.selectedGgufFile)
         if (!preserveUnavailableKey) edit.remove(KEY_API_KEY)
-        check(edit.commit()) { "Could not save settings" }
+        // P9: apply(), not commit() — a full save() used to do synchronous
+        // disk I/O on Main on every Apply (SettingsSheet onClick). apply()
+        // updates the in-memory map synchronously, so a load() right after
+        // save() still sees the new values; only the disk flush is async.
+        // A failed flush is logged by the framework instead of throwing
+        // here (the sheet's runCatching still covers keystore/configureAi
+        // failures). Same trade-off as the single-field setters, which
+        // already used apply().
+        edit.apply()
         if (!preserveUnavailableKey) apiKeyError = null
     }
 
