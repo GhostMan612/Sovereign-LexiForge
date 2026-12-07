@@ -102,7 +102,12 @@ class PersonaMemoryStoreTest {
         val first = store()
         first.saveFile(PersonaFile.SOUL, "🙂".repeat(400))
         first.saveFile(PersonaFile.INTENT, "goal ".repeat(500))
-        (1..4).forEach { first.appendMemory("Greek preference $it " + "x".repeat(300)) }
+        // MC-9: the filler must not be one unbroken 300-char run — the
+        // denylist correctly refuses that as token-shaped. Spaced filler
+        // keeps the entries long (slice caps still exercised) without
+        // tripping the denylist; the test's intent is the caps, not the
+        // filler shape.
+        (1..4).forEach { first.appendMemory("Greek preference $it " + "x ".repeat(150)) }
         for (cap in listOf(-1, 0, 1, 7, 40, 320, 480)) {
             val soul = first.soulPromptSlice(cap)
             val context = first.contextSlice("Greek", "night", 92, "2-1-4-2", cap)
