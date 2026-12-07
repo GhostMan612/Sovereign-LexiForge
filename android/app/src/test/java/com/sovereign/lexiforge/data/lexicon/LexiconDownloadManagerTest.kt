@@ -476,7 +476,7 @@ class LexiconDownloadManagerTest {
         val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
         val hits = repo.reverseSearch("smell of rain", limit = 5)
         assertTrue("Expected hits for 'smell of rain'", hits.isNotEmpty())
-        assertEquals(4L to "petrichor", hits.first())
+        assertEquals(WordId(4) to "petrichor", hits.first())
         repo.invalidate()
     }
 
@@ -521,7 +521,7 @@ class LexiconDownloadManagerTest {
         )
         try {
             assertTrue(repo.hasFts5Support())
-            assertEquals(4L to "petrichor", repo.reverseSearch("smell rain").first())
+            assertEquals(WordId(4) to "petrichor", repo.reverseSearch("smell rain").first())
             assertTrue(queries.any { it.contains("bm25(lexicon_fts)") && it.contains("LIMIT ?") })
             assertFalse(queries.any { it.contains("LOWER(s.definition) LIKE") })
         } finally {
@@ -538,7 +538,7 @@ class LexiconDownloadManagerTest {
         )
         try {
             assertFalse(repo.hasFts5Support())
-            assertEquals(4L to "petrichor", repo.reverseSearch("smell rain", limit = 5).first())
+            assertEquals(WordId(4) to "petrichor", repo.reverseSearch("smell rain", limit = 5).first())
             val fallback = queries.single { it.first.contains("LOWER(s.definition) LIKE") }
             assertTrue(fallback.first.contains("freq_rank"))
             assertTrue(fallback.second.containsAll(listOf("%smell%", "%scent%", "%rain%", "5")))
