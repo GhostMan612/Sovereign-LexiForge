@@ -162,3 +162,66 @@ the built release APK actually carries it:
 # From the android/ directory, against the release APK:
 aapt2 dump xmltree app/build/outputs/apk/release/app-release.apk AndroidManifest.xml | grep -i profileable
 ```
+
+## Process-Death Leg — `am kill` + Rotation (R4, closes X-M9; folds into S9)
+
+Runnable by Glenn in under 2 minutes. No code change was needed to write this
+leg down. Record the **actual** behaviour in
+[`benchmarks/process_death.md`](benchmarks/process_death.md) — do not assert
+the fixed behaviour until P4 lands. P4 is not done until this leg passes on
+device; re-run after P4 to prove the fix.
+
+### `am kill` leg
+
+```bash
+# 1. Open a word via deep link (any word; melancholy is the worked example)
+adb -s ZT4222BMWN shell am start -n com.sovereign.lexiforge/.MainActivity --es word melancholy
+
+# 2. Open the orb, then background the app with Home
+adb -s ZT4222BMWN shell input keyevent KEYCODE_HOME
+
+# 3. Kill the process (do NOT force-stop: am kill preserves the saved state path)
+adb -s ZT4222BMWN shell am kill com.sovereign.lexiforge
+
+# 4. Reopen from Recents (do NOT relaunch from the launcher icon — Recents
+#    restores the task; a cold launcher start is a different leg)
+adb -s ZT4222BMWN shell input keyevent KEYCODE_APP_SWITCH
+# ... tap the LexiForge card ...
+```
+
+Expected (pre-P4): the app returns to the Word of the Day, **not** the word
+that was open — the saved word is not restored, and "this word" pronoun
+resolution recovers only to the Word of the Day (pronoun drift, silent, no
+UI signal). Expected (post-P4): same word, same tab, orb state as left.
+
+Record per item in `benchmarks/process_death.md`: same word? same tab? orb
+open? pronoun ("this word") resolves to the user's word or to WOTD?
+
+### Rotation leg (QA-M16, same section)
+
+```bash
+# 1. Open a word, open the orb, open Settings — then rotate the device
+adb -s ZT4222BMWN shell settings put system accelerometer_rotation 0
+adb -s ZT4222BMWN shell settings put system user_rotation 1
+# ... check tab / orb / settings / splash state, then rotate back ...
+adb -s ZT4222BMWN shell settings put system user_rotation 0
+adb -s ZT4222BMWN shell settings put system accelerometer_rotation 1
+```
+
+Expected (pre-P4): rotation resets to the Dossier tab and re-shows the
+splash (`MainActivity` chrome is plain `remember`, not `rememberSaveable`).
+Expected (post-P4): same tab, orb open, same word, no splash re-show.
+
+### Notes
+
+- P4 binding constraints this leg proves (audit #6 §R4): (1)
+  **restore-before-WOTD** — the saved word must be restored before
+  `DossierViewModel.init`'s unconditional `loadWordOfTheDay()` fires, or the
+  init load clobbers it; (2) **payload rule** — SavedStateHandle entries are
+  a word `String`, a tab enum, a node id `Long` — never a dossier, rhyme
+  list, or ontology; (3) **stretch keys** — persona drafts (X-m9) and Root
+  Map selected-node/bloomed ids (X-m10) belong in P4 if cheap; viewports
+  (scale/pan) stay `remember` unless Glenn asks.
+- The S9 smoke script (`tools/smoke.sh`) does not exist yet; when it lands,
+  this leg moves into it (R4's scope is the runbook + record, not a second
+  script).
