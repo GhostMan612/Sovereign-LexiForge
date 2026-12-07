@@ -12,7 +12,9 @@ import com.sovereign.lexiforge.LexiForgeApp
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.studio.LyricLineEntity
 import com.sovereign.lexiforge.data.studio.MapEdgeEntity
+import com.sovereign.lexiforge.data.studio.MapId
 import com.sovereign.lexiforge.data.studio.MapNodeEntity
+import com.sovereign.lexiforge.data.studio.MapNodeId
 import com.sovereign.lexiforge.studio.FlowBarAnalysis
 import com.sovereign.lexiforge.studio.FlowGridEngine
 import com.sovereign.lexiforge.studio.FlowPattern
@@ -48,7 +50,7 @@ class StudioViewModel internal constructor(
     private val app = application as LexiForgeApp
     private val dao = app.studioDb.studioDao()
     private val lexicon: LexiconRepository = app.lexiconRepo
-    private val mapId = 1L
+    private val mapId = MapId(1)
 
     @Immutable
     sealed interface UiState {
@@ -71,7 +73,7 @@ class StudioViewModel internal constructor(
         val lyrics: String
         val syllableCount: Int
         val estimatedWords: Int
-        val expandedNodeId: Long?
+        val expandedNodeId: MapNodeId?
         val isLoading: Boolean
         val error: String?
         val bpm: Int
@@ -103,7 +105,7 @@ class StudioViewModel internal constructor(
             override val lyrics: String = "",
             override val syllableCount: Int = 0,
             override val estimatedWords: Int = 0,
-            override val expandedNodeId: Long? = null,
+            override val expandedNodeId: MapNodeId? = null,
             override val bpm: Int = 92,
             override val flowPattern: FlowPattern = FlowPattern.CHOPPER_SURGE,
             override val flowLine: String = "",
@@ -284,7 +286,7 @@ class StudioViewModel internal constructor(
         dao.pinWord(mapId, word, nodeType)
     }
 
-    fun moveNode(nodeId: Long, x: Float, y: Float) {
+    fun moveNode(nodeId: MapNodeId, x: Float, y: Float) {
         // SW-l12: snapshot the pre-drag position so a failed DB write can
         // roll the UI back instead of leaving UI and DB diverged.
         val previous = _uiState.value.nodes.firstOrNull { it.id == nodeId }?.let { it.x to it.y }
@@ -303,7 +305,7 @@ class StudioViewModel internal constructor(
         }
     }
 
-    fun deleteNode(nodeId: Long) {
+    fun deleteNode(nodeId: MapNodeId) {
         _uiState.update { if (it.expandedNodeId == nodeId) it.withContent { copy(expandedNodeId = null) } else it }
         viewModelScope.launch(ioDispatcher) {
             runCatching {
@@ -315,7 +317,7 @@ class StudioViewModel internal constructor(
         }
     }
 
-    fun toggleNode(nodeId: Long) = _uiState.update {
+    fun toggleNode(nodeId: MapNodeId) = _uiState.update {
         if (it.nodes.none { node -> node.id == nodeId }) it
         else it.withContent { copy(expandedNodeId = if (expandedNodeId == nodeId) null else nodeId) }
     }
@@ -323,7 +325,7 @@ class StudioViewModel internal constructor(
     fun collapseNode() = _uiState.update { it.withContent { copy(expandedNodeId = null) } }
 
     /** Direct node action; no selected modal target or fallback seed is required. */
-    fun quickSpawn(nodeId: Long, action: QuickSpawnAction) {
+    fun quickSpawn(nodeId: MapNodeId, action: QuickSpawnAction) {
         val target = _uiState.value.nodes.firstOrNull { it.id == nodeId } ?: return
         val source = target.label.lowercase(Locale.ROOT)
         viewModelScope.launch(ioDispatcher) {

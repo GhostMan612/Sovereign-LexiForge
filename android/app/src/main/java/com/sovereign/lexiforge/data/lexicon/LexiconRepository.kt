@@ -818,7 +818,7 @@ class LexiconRepository internal constructor(
         }.getOrDefault(false)
     }
 
-    fun reverseSearch(query: String, limit: Int = 15): List<Pair<Long, String>> {
+    fun reverseSearch(query: String, limit: Int = 15): List<Pair<WordId, String>> {
         return timedRead("reverseSearch") {
         if (limit <= 0) return emptyList()
         val database = ensureOpen() ?: return emptyList()
@@ -857,7 +857,7 @@ class LexiconRepository internal constructor(
             if (quoted.size == 1) quoted[0] else "(${quoted.joinToString(" OR ")})"
         }
         val candidateLimit = maxOf(limit * 8, 200)
-        val results = mutableListOf<Pair<Long, String>>()
+        val results = mutableListOf<Pair<WordId, String>>()
         runCatching {
             // Materialize the inner FTS5 bm25(lexicon_fts) scan with LIMIT so SQLite does not
             // flatten bm25() into the outer GROUP BY aggregate, then dedupe by lemma_lower
@@ -883,7 +883,7 @@ class LexiconRepository internal constructor(
                    LIMIT ?""",
                 arrayOf(ftsQuery, candidateLimit.toString(), limit.toString()),
             ).use { c ->
-                while (c.moveToNext()) results += c.getLong(0) to c.getString(1).orEmpty()
+                while (c.moveToNext()) results += WordId(c.getLong(0)) to c.getString(1).orEmpty()
             }
         }.onFailure {
             // If a connection's reported capability is stale, ordinary sense lookup
@@ -898,7 +898,7 @@ class LexiconRepository internal constructor(
         database: LexiconDatabase,
         groups: List<List<String>>,
         limit: Int,
-    ): List<Pair<Long, String>> = runCatching {
+    ): List<Pair<WordId, String>> = runCatching {
         val where = groups.joinToString(" AND ") { group ->
             group.joinToString(" OR ", prefix = "(", postfix = ")") {
                 "LOWER(s.definition) LIKE ? ESCAPE '\\'"
@@ -907,7 +907,7 @@ class LexiconRepository internal constructor(
         val arguments = groups.flatten().map { term ->
             "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         } + limit.toString()
-        val results = mutableListOf<Pair<Long, String>>()
+        val results = mutableListOf<Pair<WordId, String>>()
         database.rawQuery(
             """SELECT w.id, w.lemma,
                       MIN(
@@ -922,7 +922,7 @@ class LexiconRepository internal constructor(
                LIMIT ?""",
             arguments.toTypedArray(),
         ).use { cursor ->
-            while (cursor.moveToNext()) results += cursor.getLong(0) to cursor.getString(1).orEmpty()
+            while (cursor.moveToNext()) results += WordId(cursor.getLong(0)) to cursor.getString(1).orEmpty()
         }
         results
     }.getOrDefault(emptyList())
@@ -984,7 +984,7 @@ class LexiconRepository internal constructor(
             }
 
             return WordDossier(
-                id = wid,
+                id = WordId(wid),
                 lemma = c.getString(1).orEmpty(),
                 pos = c.getString(2).orEmpty(),
                 ipa = c.getString(3),
@@ -1113,7 +1113,7 @@ class LexiconRepository internal constructor(
                     else -> RhymeTier.SLANT
                 }
                 out += RhymeMatch(
-                    wordId = c.getLong(0),
+                    wordId = WordId(c.getLong(0)),
                     lemma = c.getString(1).orEmpty(),
                     syllableCount = if (c.isNull(2)) null else c.getInt(2),
                     stressPattern = c.getString(3),
@@ -1125,7 +1125,7 @@ class LexiconRepository internal constructor(
         }
     }
 
-    fun traceEtymology(wordId: Long): List<EtymologyNode> {
+    fun traceEtymology(wordId: WordId): List<EtymologyNode> {
         return timedRead("traceEtymology") {
         val database = ensureOpen() ?: return emptyList()
         val out = mutableListOf<EtymologyNode>()
@@ -1151,18 +1151,18 @@ class LexiconRepository internal constructor(
                SELECT p.id, l.depth, l.rel_type, p.lang_code, p.era_label, p.lemma, p.gloss, p.word_id
                FROM lineage l JOIN etymology_nodes p ON p.id = l.parent_id
                LIMIT 100""",
-            arrayOf(wordId.toString()),
+            arrayOf(wordId.value.toString()),
         ).use { c ->
             while (c.moveToNext()) {
                 out += EtymologyNode(
-                    id = c.getLong(0),
+                    id = EtymologyNodeId(c.getLong(0)),
                     depth = c.getInt(1),
                     relType = c.getString(2).orEmpty(),
                     langCode = c.getString(3).orEmpty(),
                     eraLabel = c.getString(4).orEmpty(),
                     lemma = c.getString(5).orEmpty(),
                     gloss = c.getString(6),
-                    wordId = if (c.isNull(7)) null else c.getLong(7),
+                    wordId = if (c.isNull(7)) null else WordId(c.getLong(7)),
                 )
             }
         }
@@ -1170,11 +1170,11 @@ class LexiconRepository internal constructor(
         // shallowest occurrence so UI lists keyed by node id never see duplicates.
         return out.groupBy { it.id }.values
             .map { nodes -> nodes.minByOrNull { it.depth }!! }
-            .sortedWith(compareBy<EtymologyNode>({ it.depth }, { it.id }))
+            .sortedWith(compareBy<EtymologyNode>({ it.depth }, { it.id.value }))
         }
     }
 
-    fun getOntology(wordId: Long, relation: String): List<OntologyNeighbor> {
+    fun getOntology(wordId: WordId, relation: String): List<OntologyNeighbor> {
         return timedRead("getOntology") {
         val database = ensureOpen() ?: return emptyList()
         val out = mutableListOf<OntologyNeighbor>()
@@ -1201,10 +1201,10 @@ class LexiconRepository internal constructor(
                GROUP BY lemma_lower
                ORDER BY rank_key ASC
                LIMIT 40""",
-            arrayOf(wordId.toString(), relation),
+            arrayOf(wordId.value.toString(), relation),
         ).use { c ->
             while (c.moveToNext()) {
-                out += OntologyNeighbor(c.getLong(0), c.getString(1).orEmpty(), c.getString(2).orEmpty())
+                out += OntologyNeighbor(WordId(c.getLong(0)), c.getString(1).orEmpty(), c.getString(2).orEmpty())
             }
         }
         return out
@@ -1221,7 +1221,7 @@ class LexiconRepository internal constructor(
      * truncate in Kotlin pass their old counts instead. The cycle guard
      * for this CTE is KG-P1's, not this plan's.
      */
-    fun findRootCousins(etymNodeId: Long, maxDepth: Int = 10, limit: Int = DEFAULT_COUSIN_LIMIT): List<EtymologyNode> {
+    fun findRootCousins(etymNodeId: EtymologyNodeId, maxDepth: Int = 10, limit: Int = DEFAULT_COUSIN_LIMIT): List<EtymologyNode> {
         if (limit <= 0) return emptyList()
         return timedRead("findRootCousins") {
         val database = ensureOpen() ?: return emptyList()
@@ -1265,18 +1265,18 @@ class LexiconRepository internal constructor(
                GROUP BY lemma_lower
                ORDER BY rank_key ASC, lemma_lower ASC
                LIMIT ?""",
-            arrayOf(etymNodeId.toString(), etymNodeId.toString(), maxDepth.toString(), limit.toString()),
+            arrayOf(etymNodeId.value.toString(), etymNodeId.value.toString(), maxDepth.toString(), limit.toString()),
         ).use { c ->
             while (c.moveToNext()) {
                 out += EtymologyNode(
-                    id = c.getLong(0),
+                    id = EtymologyNodeId(c.getLong(0)),
                     depth = c.getInt(1),
                     relType = c.getString(2).orEmpty(),
                     langCode = c.getString(3).orEmpty(),
                     eraLabel = c.getString(4).orEmpty(),
                     lemma = c.getString(5).orEmpty(),
                     gloss = c.getString(6),
-                    wordId = if (c.isNull(7)) null else c.getLong(7),
+                    wordId = if (c.isNull(7)) null else WordId(c.getLong(7)),
                 )
             }
         }

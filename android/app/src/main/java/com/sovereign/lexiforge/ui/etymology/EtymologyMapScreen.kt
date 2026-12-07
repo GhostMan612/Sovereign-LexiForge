@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sovereign.lexiforge.R
 import com.sovereign.lexiforge.data.lexicon.EtymologyNode
+import com.sovereign.lexiforge.data.lexicon.EtymologyNodeId
 import com.sovereign.lexiforge.ui.mindmap.StudioViewModel
 import com.sovereign.lexiforge.ui.theme.HairlineBorder
 import com.sovereign.lexiforge.ui.theme.InkMuted
@@ -78,7 +79,7 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private const val SEED_NODE_ID = -1L
+private val SEED_NODE_ID = EtymologyNodeId(-1)
 
 // GX-m6 (Q3): era-ring radii hoisted out of the per-frame Canvas draw —
 // the old code allocated listOf(50f, 100f, 150f, 200f) on every frame.
@@ -88,7 +89,7 @@ private data class CanvasNode(
     val node: EtymologyNode,
     val position: Offset,
     val isAncestor: Boolean,
-    val parentId: Long? = null,
+    val parentId: EtymologyNodeId? = null,
 )
 
 // Room around the outermost nodes so labels and era crests stay on-canvas too.
@@ -107,7 +108,7 @@ private fun contentBounds(
     height: Float,
     seedWord: String,
     ancestors: List<EtymologyNode>,
-    blooms: Map<Long, List<EtymologyNode>>,
+    blooms: Map<EtymologyNodeId, List<EtymologyNode>>,
 ): ContentBounds {
     val points = layoutNodes(width, height, 1f, Offset.Zero, seedWord, ancestors, blooms)
     var minX = Float.MAX_VALUE
@@ -240,7 +241,7 @@ fun EtymologyMapScreen(
     val labelDyAncestorPx = with(density) { 18.dp.toPx() }
     val labelDyCousinPx = with(density) { 12.dp.toPx() }
     val labelLayouts = remember(content.seedWord, ancestors, content.bloomedCousins) {
-        val layouts = mutableMapOf<Long, TextLayoutResult>()
+        val layouts = mutableMapOf<EtymologyNodeId, TextLayoutResult>()
         fun measure(node: EtymologyNode, isAncestor: Boolean) {
             layouts[node.id] = textMeasurer.measure(
                 text = AnnotatedString(node.lemma),
@@ -496,7 +497,7 @@ private fun layoutNodes(
     pan: Offset,
     seedWord: String,
     ancestors: List<EtymologyNode>,
-    blooms: Map<Long, List<EtymologyNode>>,
+    blooms: Map<EtymologyNodeId, List<EtymologyNode>>,
 ): List<CanvasNode> {
     val cx = width / 2f + pan.x
     val cy = height / 2f + pan.y

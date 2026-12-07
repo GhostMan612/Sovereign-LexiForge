@@ -58,7 +58,7 @@ class StudioRoomJvmSpikeTest {
 
     @Test
     fun `in-memory Room DB round-trips a DAO write and read on the JVM`() = runBlocking {
-        val mapId = 1L
+        val mapId = MapId(1)
         dao.upsertMap(MindMapEntity(id = mapId, title = "Spike"))
         val loaded = dao.getMap(mapId)
         assertNotNull(loaded)
@@ -68,8 +68,8 @@ class StudioRoomJvmSpikeTest {
 
     @Test
     fun `pinWord runs its real-SQL transaction path on the JVM`() = runBlocking {
-        dao.pinWord(1, "vigilant")
-        val seed = dao.getSeedNode(1)
+        dao.pinWord(MapId(1), "vigilant")
+        val seed = dao.getSeedNode(MapId(1))
         assertNotNull(seed)
         assertEquals("vigilant", seed!!.label)
         assertEquals("seed", seed.nodeType)

@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sovereign.lexiforge.data.studio.MapNodeEntity
+import com.sovereign.lexiforge.data.studio.MapNodeId
 import com.sovereign.lexiforge.studio.BeatStatus
 import com.sovereign.lexiforge.studio.FlowPattern
 import com.sovereign.lexiforge.ui.theme.DoubletCoral
@@ -115,7 +116,7 @@ fun MindMapStudioScreen(
     val haptic = LocalHapticFeedback.current
     var scale by remember { mutableFloatStateOf(0.55f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
-    var draggingId by remember { mutableStateOf<Long?>(null) }
+    var draggingId by remember { mutableStateOf<MapNodeId?>(null) }
     var dragDelta by remember { mutableStateOf(Offset.Zero) }
     var dragOrigin by remember { mutableStateOf(Offset.Zero) }
     val density = LocalDensity.current

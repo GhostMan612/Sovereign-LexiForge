@@ -7,10 +7,11 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.sovereign.lexiforge.data.lexicon.WordId
 
 @Entity(tableName = "mind_maps")
 data class MindMapEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @PrimaryKey(autoGenerate = true) val id: MapId = MapId(0),
     val title: String,
     val mode: String = "song", // "poem", "song", "study"
     val bpm: Int? = null,
@@ -23,9 +24,9 @@ data class MindMapEntity(
     indices = [Index("mapId")],
 )
 data class MapNodeEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val mapId: Long,
-    val wordId: Long? = null,
+    @PrimaryKey(autoGenerate = true) val id: MapNodeId = MapNodeId(0),
+    val mapId: MapId,
+    val wordId: WordId? = null,
     val label: String,
     val x: Float,
     val y: Float,
@@ -41,9 +42,9 @@ data class MapNodeEntity(
 )
 data class MapEdgeEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val mapId: Long,
-    val srcNodeId: Long,
-    val dstNodeId: Long,
+    val mapId: MapId,
+    val srcNodeId: MapNodeId,
+    val dstNodeId: MapNodeId,
     val edgeType: String = "rhyme",
     val label: String? = null,
 )
@@ -55,7 +56,7 @@ data class MapEdgeEntity(
 )
 data class LyricLineEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val mapId: Long,
+    val mapId: MapId,
     val lineOrder: Int,
     val text: String,
     val syllableCount: Int = 0,

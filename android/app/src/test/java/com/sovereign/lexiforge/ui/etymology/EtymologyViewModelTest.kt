@@ -9,6 +9,8 @@ import androidx.lifecycle.SavedStateHandle
 import com.sovereign.lexiforge.data.lexicon.EtymologyNode
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.lexicon.WordDossier
+import com.sovereign.lexiforge.data.lexicon.EtymologyNodeId
+import com.sovereign.lexiforge.data.lexicon.WordId
 import com.sovereign.lexiforge.test.MainDispatcherRule
 import com.sovereign.lexiforge.ui.dossier.DossierViewModel
 import io.mockk.every
@@ -38,10 +40,10 @@ class EtymologyViewModelTest {
     private val dispatcher get() = mainDispatcherRule.testDispatcher
     private val app = mockk<Application>(relaxed = true)
     private val lexicon = mockk<LexiconRepository>(relaxed = true)
-    private val ancestor = EtymologyNode(10, 1, "derived", "la", "Latin", "cor", "heart", null)
+    private val ancestor = EtymologyNode(EtymologyNodeId(10), 1, "derived", "la", "Latin", "cor", "heart", null)
 
     private fun dossier(word: String) = WordDossier(
-        id = if (word == "cordial") 1 else 2, lemma = word, pos = "adj",
+        id = WordId(if (word == "cordial") 1 else 2), lemma = word, pos = "adj",
         ipa = null, syllableText = null, syllableCount = null, stressPattern = null,
         firstEra = null, etymologySummary = null, senses = emptyList(),
         morphemes = emptyList(), doublets = emptyList(),
@@ -125,7 +127,7 @@ class EtymologyViewModelTest {
     }
 
     @Test fun `new word clears old selection and blooms and latest request wins`() = runTest(dispatcher) {
-        every { lexicon.findRootCousins(10, any()) } returns listOf(ancestor.copy(id = 11, lemma = "courage"))
+        every { lexicon.findRootCousins(EtymologyNodeId(10), any()) } returns listOf(ancestor.copy(id = EtymologyNodeId(11), lemma = "courage"))
         val vm = vm()
         vm.syncActiveWord("cordial")
         advanceUntilIdle()
@@ -187,7 +189,7 @@ class EtymologyViewModelTest {
     // P4: selection + blooms persist in the handle, and a new VM built over
     // the same handle (process-death simulation) restores them with the seed.
     @Test fun `selection and blooms persist and restore with the seed`() = runTest(dispatcher) {
-        every { lexicon.findRootCousins(10, any()) } returns listOf(ancestor.copy(id = 11, lemma = "courage"))
+        every { lexicon.findRootCousins(EtymologyNodeId(10), any()) } returns listOf(ancestor.copy(id = EtymologyNodeId(11), lemma = "courage"))
         val handle = SavedStateHandle()
         val vm = EtymologyViewModel(app, lexicon, dispatcher, savedStateHandle = handle)
         vm.load("cordial")
@@ -205,7 +207,7 @@ class EtymologyViewModelTest {
         advanceUntilIdle()
         assertEquals("cordial", restored.uiState.value.seedWord)
         assertEquals(ancestor, restored.uiState.value.selectedNode)
-        assertTrue(restored.uiState.value.bloomedCousins.containsKey(10L))
+        assertTrue(restored.uiState.value.bloomedCousins.containsKey(EtymologyNodeId(10)))
     }
 
     // S2: the load() UiState sequence as an ordered stream: initial

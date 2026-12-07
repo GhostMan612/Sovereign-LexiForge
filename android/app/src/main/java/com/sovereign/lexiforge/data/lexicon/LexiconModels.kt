@@ -19,7 +19,7 @@ data class MorphemePart(
 
 @Immutable
 data class WordDossier(
-    val id: Long,
+    val id: WordId,
     val lemma: String,
     val pos: String,
     val ipa: String?,
@@ -37,7 +37,7 @@ enum class RhymeTier { PERFECT, TAIL, SLANT }
 
 @Immutable
 data class RhymeMatch(
-    val wordId: Long,
+    val wordId: WordId,
     val lemma: String,
     val syllableCount: Int?,
     val stressPattern: String?,
@@ -46,19 +46,19 @@ data class RhymeMatch(
 
 @Immutable
 data class OntologyNeighbor(
-    val wordId: Long,
+    val wordId: WordId,
     val lemma: String,
     val relation: String, // SYN, ANT, HYPER, HYPO, MERO
 )
 
 @Immutable
 data class EtymologyNode(
-    val id: Long,
+    val id: EtymologyNodeId,
     val depth: Int,
     val relType: String,
     val langCode: String,
     val eraLabel: String,
     val lemma: String,
     val gloss: String?,
-    val wordId: Long?,
+    val wordId: WordId?,
 )

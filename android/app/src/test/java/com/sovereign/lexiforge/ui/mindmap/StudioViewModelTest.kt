@@ -43,8 +43,8 @@ class StudioViewModelTest {
     private val lexicon = mockk<LexiconRepository>(relaxed = true)
     private val dao = mockk<StudioDao>(relaxed = true)
     private val app = mockk<LexiForgeApp>(relaxed = true)
-    private val seed = MapNodeEntity(id = 1, mapId = 1, label = "cordial", x = 360f, y = 440f)
-    private val branch = seed.copy(id = 2, label = "fragile", nodeType = "synonym")
+    private val seed = MapNodeEntity(id = MapNodeId(1), mapId = MapId(1), label = "cordial", x = 360f, y = 440f)
+    private val branch = seed.copy(id = MapNodeId(2), label = "fragile", nodeType = "synonym")
     private val nodes = MutableStateFlow(listOf(seed, branch))
 
     // Fake metronome: a mockk mock of the concrete engine whose state lives in
@@ -80,12 +80,12 @@ class StudioViewModelTest {
         every { output.isSpeaking } returns MutableStateFlow(false)
         every { app.soundscape } returns soundscape
         every { soundscape.sfxEnabled } returns MutableStateFlow(true)
-        coEvery { dao.ensureMap(1) } returns MindMapEntity(id = 1, title = "Test")
-        every { dao.observeNodes(1) } returns nodes
-        every { dao.observeEdges(1) } returns MutableStateFlow(emptyList())
-        every { dao.observeLyrics(1) } returns MutableStateFlow(emptyList())
+        coEvery { dao.ensureMap(MapId(1)) } returns MindMapEntity(id = MapId(1), title = "Test")
+        every { dao.observeNodes(MapId(1)) } returns nodes
+        every { dao.observeEdges(MapId(1)) } returns MutableStateFlow(emptyList())
+        every { dao.observeLyrics(MapId(1)) } returns MutableStateFlow(emptyList())
         every { lexicon.lookupDossier("cordial") } returns WordDossier(
-            1, "cordial", "adj", null, null, null, null, null, null,
+            WordId(1), "cordial", "adj", null, null, null, null, null, null,
             emptyList(), emptyList(), emptyList(),
         )
     }
@@ -96,60 +96,60 @@ class StudioViewModelTest {
         val vm = vm()
         advanceUntilIdle()
         assertNull(vm.uiState.value.expandedNodeId)
-        vm.toggleNode(1)
-        assertEquals(1L, vm.uiState.value.expandedNodeId)
-        vm.toggleNode(2)
-        assertEquals(2L, vm.uiState.value.expandedNodeId)
-        vm.toggleNode(2)
+        vm.toggleNode(MapNodeId(1))
+        assertEquals(MapNodeId(1), vm.uiState.value.expandedNodeId)
+        vm.toggleNode(MapNodeId(2))
+        assertEquals(MapNodeId(2), vm.uiState.value.expandedNodeId)
+        vm.toggleNode(MapNodeId(2))
         assertNull(vm.uiState.value.expandedNodeId)
-        vm.toggleNode(1)
+        vm.toggleNode(MapNodeId(1))
         vm.collapseNode()
         assertNull(vm.uiState.value.expandedNodeId)
-        vm.toggleNode(999)
+        vm.toggleNode(MapNodeId(999))
         assertNull(vm.uiState.value.expandedNodeId)
     }
 
     @Test fun `rhymes dispatches directly for a closed node without modal state`() = runTest(dispatcher) {
         every { lexicon.findRhymes("cordial", null, 6) } returns listOf(
-            RhymeMatch(3, "primordial", null, null, RhymeTier.PERFECT),
-            RhymeMatch(3, "primordial", null, null, RhymeTier.PERFECT),
-            RhymeMatch(1, "cordial", null, null, RhymeTier.PERFECT),
+            RhymeMatch(WordId(3), "primordial", null, null, RhymeTier.PERFECT),
+            RhymeMatch(WordId(3), "primordial", null, null, RhymeTier.PERFECT),
+            RhymeMatch(WordId(1), "cordial", null, null, RhymeTier.PERFECT),
         )
         val vm = vm()
         advanceUntilIdle()
-        vm.quickSpawn(1, QuickSpawnAction.RHYMES)
+        vm.quickSpawn(MapNodeId(1), QuickSpawnAction.RHYMES)
         advanceUntilIdle()
-        coVerify(exactly = 1) { dao.pinWord(1, "primordial", "rhymes") }
+        coVerify(exactly = 1) { dao.pinWord(MapId(1), "primordial", "rhymes") }
         coVerify(exactly = 1) { dao.pinWord(any(), any(), any()) }
         assertNull(vm.uiState.value.expandedNodeId)
     }
 
     @Test fun `synonym action uses the requested node and leaves its card open`() = runTest(dispatcher) {
-        every { lexicon.getOntology(1, "SYN") } returns listOf(OntologyNeighbor(3, "warm", "SYN"))
+        every { lexicon.getOntology(WordId(1), "SYN") } returns listOf(OntologyNeighbor(WordId(3), "warm", "SYN"))
         val vm = vm()
         advanceUntilIdle()
-        vm.toggleNode(1)
-        vm.quickSpawn(1, QuickSpawnAction.SYNONYMS)
+        vm.toggleNode(MapNodeId(1))
+        vm.quickSpawn(MapNodeId(1), QuickSpawnAction.SYNONYMS)
         advanceUntilIdle()
-        coVerify { dao.pinWord(1, "warm", "synonyms") }
-        assertEquals(1L, vm.uiState.value.expandedNodeId)
+        coVerify { dao.pinWord(MapId(1), "warm", "synonyms") }
+        assertEquals(MapNodeId(1), vm.uiState.value.expandedNodeId)
     }
 
     @Test fun `cousin action traces ancestors and dispatches grounded descendants`() = runTest(dispatcher) {
-        val root = EtymologyNode(10, 1, "derived", "la", "Latin", "cor", "heart", null)
-        every { lexicon.traceEtymology(1) } returns listOf(root)
-        every { lexicon.findRootCousins(10, any()) } returns listOf(root.copy(id = 11, lemma = "courage"))
+        val root = EtymologyNode(EtymologyNodeId(10), 1, "derived", "la", "Latin", "cor", "heart", null)
+        every { lexicon.traceEtymology(WordId(1)) } returns listOf(root)
+        every { lexicon.findRootCousins(EtymologyNodeId(10), any()) } returns listOf(root.copy(id = EtymologyNodeId(11), lemma = "courage"))
         val vm = vm()
         advanceUntilIdle()
-        vm.quickSpawn(1, QuickSpawnAction.ROOT_COUSINS)
+        vm.quickSpawn(MapNodeId(1), QuickSpawnAction.ROOT_COUSINS)
         advanceUntilIdle()
-        coVerify { dao.pinWord(1, "courage", "root cousins") }
+        coVerify { dao.pinWord(MapId(1), "courage", "root cousins") }
     }
 
     @Test fun `invalid action target cannot silently spawn from another node`() = runTest(dispatcher) {
         val vm = vm()
         advanceUntilIdle()
-        vm.quickSpawn(999, QuickSpawnAction.RHYMES)
+        vm.quickSpawn(MapNodeId(999), QuickSpawnAction.RHYMES)
         advanceUntilIdle()
         verify(exactly = 0) { lexicon.findRhymes(any(), any(), any()) }
         coVerify(exactly = 0) { dao.pinWord(any(), any(), any()) }
@@ -158,22 +158,22 @@ class StudioViewModelTest {
     @Test fun `drag release updates coordinates and persists open or closed nodes`() = runTest(dispatcher) {
         val vm = vm()
         advanceUntilIdle()
-        vm.moveNode(1, 123f, 456f)
-        vm.toggleNode(2)
-        vm.moveNode(2, 789f, 321f)
+        vm.moveNode(MapNodeId(1), 123f, 456f)
+        vm.toggleNode(MapNodeId(2))
+        vm.moveNode(MapNodeId(2), 789f, 321f)
         assertEquals(123f, vm.uiState.value.nodes.first().x)
         assertEquals(321f, vm.uiState.value.nodes.last().y)
         advanceUntilIdle()
-        coVerify { dao.updateNodePosition(1, 123f, 456f) }
-        coVerify { dao.updateNodePosition(2, 789f, 321f) }
-        assertEquals(2L, vm.uiState.value.expandedNodeId)
+        coVerify { dao.updateNodePosition(MapNodeId(1), 123f, 456f) }
+        coVerify { dao.updateNodePosition(MapNodeId(2), 789f, 321f) }
+        assertEquals(MapNodeId(2), vm.uiState.value.expandedNodeId)
     }
 
     @Test fun `failed drag rolls the node back to its saved position and surfaces the error`() = runTest(dispatcher) {
         coEvery { dao.updateNodePosition(any(), any(), any()) } throws RuntimeException("disk full")
         val vm = vm()
         advanceUntilIdle()
-        vm.moveNode(1, 999f, 888f)
+        vm.moveNode(MapNodeId(1), 999f, 888f)
         // Optimistic move is visible immediately…
         assertEquals(999f, vm.uiState.value.nodes.first().x)
         advanceUntilIdle()
@@ -188,17 +188,17 @@ class StudioViewModelTest {
     @Test fun `delete clears expanded state immediately and removes edges through dao`() = runTest(dispatcher) {
         val vm = vm()
         advanceUntilIdle()
-        vm.toggleNode(1)
-        vm.deleteNode(1)
+        vm.toggleNode(MapNodeId(1))
+        vm.deleteNode(MapNodeId(1))
         assertNull(vm.uiState.value.expandedNodeId)
         advanceUntilIdle()
-        coVerify { dao.deleteNodeWithEdges(1) }
+        coVerify { dao.deleteNodeWithEdges(MapNodeId(1)) }
     }
 
     @Test fun `external node deletion also clears expanded state`() = runTest(dispatcher) {
         val vm = vm()
         advanceUntilIdle()
-        vm.toggleNode(1)
+        vm.toggleNode(MapNodeId(1))
         nodes.value = listOf(branch)
         advanceUntilIdle()
         assertNull(vm.uiState.value.expandedNodeId)
@@ -212,7 +212,7 @@ class StudioViewModelTest {
         vm.setBpm(120)
         assertEquals(120, vm.uiState.value.bpm)
         advanceUntilIdle()
-        coVerify { dao.setBpm(1, 120) }
+        coVerify { dao.setBpm(MapId(1), 120) }
     }
 
     @Test fun `set bpm clamps to the metronome range before persisting`() = runTest(dispatcher) {
@@ -221,15 +221,15 @@ class StudioViewModelTest {
         vm.setBpm(30)
         assertEquals(60, vm.uiState.value.bpm)
         advanceUntilIdle() // drain the save: the persister reads the live bpm when it runs,
-        coVerify { dao.setBpm(1, 60) } // so a second setBpm before this would collapse it to 180
+        coVerify { dao.setBpm(MapId(1), 60) } // so a second setBpm before this would collapse it to 180
         vm.setBpm(250)
         assertEquals(180, vm.uiState.value.bpm)
         advanceUntilIdle()
-        coVerify { dao.setBpm(1, 180) }
+        coVerify { dao.setBpm(MapId(1), 180) }
     }
 
     @Test fun `stored map tempo seeds the view model on open`() = runTest(dispatcher) {
-        coEvery { dao.ensureMap(1) } returns MindMapEntity(id = 1, title = "Test", bpm = 120)
+        coEvery { dao.ensureMap(MapId(1)) } returns MindMapEntity(id = MapId(1), title = "Test", bpm = 120)
         val vm = vm()
         advanceUntilIdle()
         assertEquals(120, vm.uiState.value.bpm)
@@ -249,7 +249,7 @@ class StudioViewModelTest {
         vm.tapTempo()
         assertEquals(120, vm.uiState.value.bpm) // 500 ms interval -> 120 BPM
         advanceUntilIdle()
-        coVerify { dao.setBpm(1, 120) }
+        coVerify { dao.setBpm(MapId(1), 120) }
     }
 
     @Test fun `toggling the metronome starts then stops the tick`() = runTest(dispatcher) {
@@ -324,11 +324,10 @@ class StudioViewModelTest {
         assertEquals(4, vm.uiState.value.syllableCount)
         assertEquals(4, vm.uiState.value.estimatedWords)
         coVerify {
-            dao.replaceLyrics(
-                1,
+            dao.replaceLyrics(MapId(1),
                 listOf(
-                    LyricLineEntity(mapId = 1, lineOrder = 0, text = "one two", syllableCount = 2),
-                    LyricLineEntity(mapId = 1, lineOrder = 1, text = "three four", syllableCount = 2),
+                    LyricLineEntity(mapId = MapId(1), lineOrder = 0, text = "one two", syllableCount = 2),
+                    LyricLineEntity(mapId = MapId(1), lineOrder = 1, text = "three four", syllableCount = 2),
                 ),
             )
         }
@@ -345,9 +344,8 @@ class StudioViewModelTest {
         advanceTimeBy(100)
         advanceUntilIdle()
         coVerify(exactly = 1) {
-            dao.replaceLyrics(
-                1,
-                listOf(LyricLineEntity(mapId = 1, lineOrder = 0, text = "bbb", syllableCount = 1)),
+            dao.replaceLyrics(MapId(1),
+                listOf(LyricLineEntity(mapId = MapId(1), lineOrder = 0, text = "bbb", syllableCount = 1)),
             )
         }
     }
@@ -416,7 +414,7 @@ class StudioViewModelTest {
         advanceUntilIdle()
         vm.syncActiveWord("melancholy")
         advanceUntilIdle()
-        coVerify(exactly = 1) { dao.pinWord(1, "melancholy", "rhyme") }
+        coVerify(exactly = 1) { dao.pinWord(MapId(1), "melancholy", "rhyme") }
     }
 
     @Test fun `non-empty map never reseeds from the dossier`() = runTest(dispatcher) {
@@ -433,7 +431,7 @@ class StudioViewModelTest {
         vm.syncActiveWord("melancholy")
         vm.syncActiveWord("melancholy")
         advanceUntilIdle()
-        coVerify(exactly = 1) { dao.pinWord(1, "melancholy", "rhyme") }
+        coVerify(exactly = 1) { dao.pinWord(MapId(1), "melancholy", "rhyme") }
     }
 
     @Test fun `lyric save preserves blank verse-break lines`() = runTest(dispatcher) {
@@ -443,7 +441,7 @@ class StudioViewModelTest {
         advanceTimeBy(300L)
         advanceUntilIdle()
         val captured = slot<List<LyricLineEntity>>()
-        coVerify(exactly = 1) { dao.replaceLyrics(1, capture(captured)) }
+        coVerify(exactly = 1) { dao.replaceLyrics(MapId(1), capture(captured)) }
         assertEquals(listOf("one", "", "three"), captured.captured.map { it.text })
         assertEquals(listOf(0, 1, 2), captured.captured.map { it.lineOrder })
     }
@@ -457,7 +455,7 @@ class StudioViewModelTest {
         advanceTimeBy(300L)
         advanceUntilIdle()
         val captured = slot<List<LyricLineEntity>>()
-        coVerify(exactly = 1) { dao.replaceLyrics(1, capture(captured)) }
+        coVerify(exactly = 1) { dao.replaceLyrics(MapId(1), capture(captured)) }
         assertEquals(listOf("one", "", "three"), captured.captured.map { it.text })
         assertEquals(listOf(0, 1, 2), captured.captured.map { it.lineOrder })
     }
@@ -470,7 +468,7 @@ class StudioViewModelTest {
         advanceTimeBy(300L)
         advanceUntilIdle()
         val captured = slot<List<LyricLineEntity>>()
-        coVerify(exactly = 1) { dao.replaceLyrics(1, capture(captured)) }
+        coVerify(exactly = 1) { dao.replaceLyrics(MapId(1), capture(captured)) }
         assertTrue(captured.captured.isEmpty())
     }
 
@@ -486,7 +484,7 @@ class StudioViewModelTest {
         advanceUntilIdle()
         vm.pinWord("melancholy")
         advanceUntilIdle() // pin job is now parked inside the gated DAO call
-        coVerify(exactly = 1) { dao.pinWord(1, "melancholy", "rhyme") }
+        coVerify(exactly = 1) { dao.pinWord(MapId(1), "melancholy", "rhyme") }
         vm.viewModelScope.cancel() // cancels viewModelScope mid-pin
         advanceUntilIdle()
         assertNull(vm.uiState.value.error)
@@ -499,9 +497,9 @@ class StudioViewModelTest {
         coEvery { dao.deleteNodeWithEdges(any()) } coAnswers { release.await() }
         val vm = vm()
         advanceUntilIdle()
-        vm.deleteNode(1)
+        vm.deleteNode(MapNodeId(1))
         advanceUntilIdle() // delete job is now parked inside the gated DAO call
-        coVerify(exactly = 1) { dao.deleteNodeWithEdges(1) }
+        coVerify(exactly = 1) { dao.deleteNodeWithEdges(MapNodeId(1)) }
         vm.viewModelScope.cancel() // cancels viewModelScope mid-delete
         advanceUntilIdle()
         assertNull(vm.uiState.value.error)
@@ -514,7 +512,7 @@ class StudioViewModelTest {
         advanceUntilIdle()
         vm.syncActiveWord("melancholy")
         advanceUntilIdle()
-        coVerify(exactly = 1) { dao.pinWord(1, "melancholy", "rhyme") }
+        coVerify(exactly = 1) { dao.pinWord(MapId(1), "melancholy", "rhyme") }
     }
 
     // S2: the init UiState sequence as an ordered stream: initial

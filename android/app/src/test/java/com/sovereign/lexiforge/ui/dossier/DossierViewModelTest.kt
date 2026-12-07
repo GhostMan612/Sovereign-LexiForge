@@ -12,6 +12,7 @@ import com.sovereign.lexiforge.data.lexicon.LexiconDatabase
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.lexicon.WordDossier
 import com.sovereign.lexiforge.data.lexicon.WordSense
+import com.sovereign.lexiforge.data.lexicon.WordId
 import com.sovereign.lexiforge.test.MainDispatcherRule
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
 import io.mockk.every
@@ -362,7 +363,7 @@ class DossierViewModelTest {
     @Test fun `rhymes and ontology failures surface as a non-fatal note while the dossier still loads`() = runTest(testDispatcher) {
         val repo = mockk<LexiconRepository>()
         val dossier = WordDossier(
-            id = 1, lemma = "cordial", pos = "adj", ipa = null, syllableText = "cor·dial",
+            id = WordId(1), lemma = "cordial", pos = "adj", ipa = null, syllableText = "cor·dial",
             syllableCount = 2, stressPattern = "10", firstEra = null, etymologySummary = null,
             senses = listOf(WordSense(0, "Warm and friendly.", emptyList(), null)),
             morphemes = emptyList(), doublets = emptyList(),
@@ -510,7 +511,7 @@ class DossierViewModelTest {
     @Test fun `invalidate does not refresh the dossier, only an explicit load does`() = runTest(testDispatcher) {
         val repo = mockk<LexiconRepository>()
         val v1 = WordDossier(
-            id = 1, lemma = "cordial", pos = "adj", ipa = null, syllableText = "cor·dial",
+            id = WordId(1), lemma = "cordial", pos = "adj", ipa = null, syllableText = "cor·dial",
             syllableCount = 2, stressPattern = "10", firstEra = null, etymologySummary = null,
             senses = listOf(WordSense(0, "Warm and friendly.", emptyList(), null)),
             morphemes = emptyList(), doublets = emptyList(),

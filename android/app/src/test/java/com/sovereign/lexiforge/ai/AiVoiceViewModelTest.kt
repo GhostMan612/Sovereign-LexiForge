@@ -7,6 +7,7 @@ import com.sovereign.lexiforge.LexiForgeApp
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.lexicon.WordDossier
 import com.sovereign.lexiforge.data.lexicon.WordSense
+import com.sovereign.lexiforge.data.lexicon.WordId
 import com.sovereign.lexiforge.voice.AndroidVoiceInputEngine
 import com.sovereign.lexiforge.voice.AndroidVoiceOutputEngine
 import com.sovereign.lexiforge.voice.SoundscapeManager
@@ -64,7 +65,7 @@ class AiVoiceViewModelTest {
     @Test fun `fast path define speaks exactly once`() = runTest(testDispatcher) {
         val lexicon = mockk<LexiconRepository>()
         every { lexicon.lookupDossier("vigilant") } returns WordDossier(
-            id = 1,
+            id = WordId(1),
             lemma = "vigilant",
             pos = "adj",
             ipa = "/ˈvɪdʒ.ɪ.lənt/",

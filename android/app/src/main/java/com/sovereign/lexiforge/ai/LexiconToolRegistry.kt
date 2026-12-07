@@ -5,6 +5,7 @@ package com.sovereign.lexiforge.ai
 
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.lexicon.WordDossier
+import com.sovereign.lexiforge.data.studio.MapId
 import com.sovereign.lexiforge.data.studio.StudioDao
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
 import java.util.Locale
@@ -69,7 +70,7 @@ class LexiconToolRegistry(
      * result sets are `ok: empty — …` answers. Callers that parse payloads
      * must use [ToolResult.payloadOf] / [ToolResult.listItems].
      */
-    suspend fun execute(call: ToolCall, activeMapId: Long = 1L): String {
+    suspend fun execute(call: ToolCall, activeMapId: MapId = MapId(1)): String {
         return when (call.name) {
         "remember_preference" -> {
             val fact = call.args["fact"].orEmpty()
