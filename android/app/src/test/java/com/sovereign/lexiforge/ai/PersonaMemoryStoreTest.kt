@@ -149,4 +149,44 @@ class PersonaMemoryStoreTest {
         assertTrue(first.readFile(PersonaFile.SOUL).contains("<|im_end|>"))
         assertFalse(first.soulPromptSlice().contains("<|im_end|>"))
     }
+
+    // MC-9 (MC-m14): secret-shaped facts are never persisted, and
+    // ordinary creative phrasing still saves — the denylist is
+    // shape-based, not a word list.
+    @Test fun `appendMemory refuses secret-shaped facts and keeps ordinary phrasing`() {
+        val first = store()
+        val denied = listOf(
+            "my api key is sk-abcdefghijklmnopqrstuvwx",
+            "password: hunter2",
+            "my password is hunter2",
+            "I live at 541 Manomin Ave",
+            "token 9f8e7d6c5b4a39281706f5e4d3c2b1a0",
+            "card 4111 1111 1111 1111",
+            "-----BEGIN RSA PRIVATE KEY-----",
+        )
+        denied.forEach { assertFalse("should refuse: $it", first.appendMemory(it)) }
+        assertEquals("", first.readFile(PersonaFile.MEMORY))
+        assertTrue(first.appendMemory("my secret is I write at dawn"))
+        assertTrue(first.appendMemory("I wrote 12 verses on Abbey Road"))
+        assertTrue(first.appendMemory("I favor dark Greek roots"))
+        assertTrue(first.appendMemory("supercalifragilisticexpialidocious hooks"))
+        assertEquals(4, first.readFile(PersonaFile.MEMORY).lines().count { it.isNotBlank() })
+    }
+
+    // MC-9 (MC-m14): a secret stored before the denylist existed (or
+    // typed into memory.md by hand in Settings) never reaches the cloud
+    // prompt — but the stored file is left alone, nothing silently deleted.
+    @Test fun `contextSlice excludes pre-existing denied entries without deleting them`() {
+        val first = store()
+        first.saveFile(
+            PersonaFile.MEMORY,
+            "- I favor dark Greek roots\n- my password is hunter2\n- I prefer triplets\n",
+        )
+        val slice = first.contextSlice("Greek roots", null, 92, "2-1-4-2")
+        assertTrue(slice.contains("I favor dark Greek roots"))
+        assertTrue(slice.contains("I prefer triplets"))
+        assertFalse(slice.contains("hunter2"))
+        assertFalse(slice.contains("password"))
+        assertTrue(first.readFile(PersonaFile.MEMORY).contains("my password is hunter2"))
+    }
 }

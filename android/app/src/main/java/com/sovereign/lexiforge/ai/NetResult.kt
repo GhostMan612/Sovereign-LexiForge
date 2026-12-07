@@ -23,7 +23,11 @@ package com.sovereign.lexiforge.ai
  */
 sealed interface NetResult<out T> {
     data class Ok<T>(val value: T) : NetResult<T>
-    data class HttpError(val code: Int, val message: String) : NetResult<Nothing>
+    // MC-9 (MC-m17): code only — no server body is retained. An earlier
+    // `HttpError(code, payload.take(300))` carried 300 chars of server
+    // body in the exception; the UI never showed it (userMessage is
+    // typed), but nothing should retain it at all.
+    data class HttpError(val code: Int) : NetResult<Nothing>
     data class Offline(val cause: Throwable? = null) : NetResult<Nothing>
     data class Malformed(val cause: Throwable? = null, val detail: String = "") : NetResult<Nothing>
 }

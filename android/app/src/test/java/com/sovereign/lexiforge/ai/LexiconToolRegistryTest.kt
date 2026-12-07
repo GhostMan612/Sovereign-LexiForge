@@ -143,6 +143,24 @@ class LexiconToolRegistryTest {
         assertEquals("- I favor dark Greek roots\n", store.readFile(PersonaFile.MEMORY))
     }
 
+    // MC-9 (MC-m14): a secret-shaped fact is a loud denied_secret error,
+    // never a silent "already saved" — and nothing is persisted.
+    @Test fun `remember preference refuses secret-shaped facts with denied_secret`() = runTest {
+        val store = PersonaMemoryStore(File(temporary.root, "persona"))
+        val tools = LexiconToolRegistry(lexicon, studioDao, voice, personaStore = store)
+        val denied = "error: remember_preference:denied_secret — that looks like a secret (API key, password, token, or address) and cannot be saved as a preference. " +
+            "Fix: save only creative style preferences; keep keys, passwords, and addresses out of memory."
+        assertEquals(
+            denied,
+            tools.execute(ToolCall("remember_preference", mapOf("fact" to "my api key is sk-abcdefghijklmnopqrstuvwx"))),
+        )
+        assertEquals(
+            denied,
+            tools.execute(ToolCall("remember_preference", mapOf("fact" to "I live at 541 Manomin Ave"))),
+        )
+        assertEquals("", store.readFile(PersonaFile.MEMORY))
+    }
+
     @Test
     fun `get_ontology accepts DERIVED, the real relation the schema used to omit`() = runTest {
         every { lexicon.lookupDossier("melancholy") } returns melancholy()

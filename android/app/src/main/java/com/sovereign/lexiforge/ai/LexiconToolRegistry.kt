@@ -91,6 +91,16 @@ class LexiconToolRegistry(
                 "no preference was given to save",
                 "state the preference outright, e.g. 'remember that I favor dark Greek roots'",
             )
+            // MC-9 (MC-m14): code-level denylist — "never secrets" was
+            // prompt text only. A denied fact is a loud error, never a
+            // silent "already saved"; the message names the shape, never
+            // the fact itself. Checked before the store, so a denied fact
+            // is refused even when memory is unavailable.
+            if (PersonaMemoryStore.containsDeniedSecret(fact)) return ToolResult.error(
+                "remember_preference", "denied_secret",
+                "that looks like a secret (API key, password, token, or address) and cannot be saved as a preference",
+                "save only creative style preferences; keep keys, passwords, and addresses out of memory",
+            )
             val store = personaStore ?: return ToolResult.error(
                 "remember_preference", "unavailable",
                 "creative memory is unavailable on this device",

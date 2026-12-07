@@ -229,7 +229,7 @@ class AiVoiceViewModelTest {
         runTest(testDispatcher) {
             val orchestrator = mockk<AiOrchestrator>()
             coEvery { orchestrator.handleUserUtterance(any(), any()) } throws
-                LlmFailureException(NetResult.HttpError(401, "invalid key"))
+                LlmFailureException(NetResult.HttpError(401))
             val (app, _, _) = buildApp(orchestrator)
             val vm = AiVoiceViewModel(app).apply { ioDispatcher = testDispatcher }
 
