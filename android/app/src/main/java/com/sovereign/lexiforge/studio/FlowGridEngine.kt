@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.studio
+import androidx.compose.runtime.Immutable
 
 import java.util.Locale
 import kotlin.math.sqrt
@@ -36,6 +37,7 @@ data class FlowPattern(val name: String, val beats: List<Int>) {
 
 enum class BeatStatus { REST, UNDER, LOCKED, OVER }
 
+@Immutable
 data class BeatSlot(
     val index: Int,
     val targetSyllables: Int,
@@ -44,6 +46,7 @@ data class BeatSlot(
     val status: BeatStatus,
 )
 
+@Immutable
 data class FlowBarAnalysis(val slots: List<BeatSlot>) {
     val totalSyllables: Int get() = slots.sumOf { it.actualSyllables }
 }

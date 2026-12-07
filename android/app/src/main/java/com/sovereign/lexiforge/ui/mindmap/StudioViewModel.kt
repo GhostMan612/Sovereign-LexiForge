@@ -5,6 +5,7 @@ package com.sovereign.lexiforge.ui.mindmap
 
 import android.app.Application
 import androidx.annotation.Keep
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sovereign.lexiforge.LexiForgeApp
@@ -49,6 +50,7 @@ class StudioViewModel internal constructor(
     private val lexicon: LexiconRepository = app.lexiconRepo
     private val mapId = 1L
 
+    @Immutable
     data class UiState(
         val draftWord: String = "",
         val nodes: List<MapNodeEntity> = emptyList(),

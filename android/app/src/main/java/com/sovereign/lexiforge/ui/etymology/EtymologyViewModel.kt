@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ui.etymology
+import androidx.compose.runtime.Immutable
 
 import android.app.Application
 import androidx.annotation.Keep
@@ -34,6 +35,7 @@ class EtymologyViewModel internal constructor(
         application, (application as LexiForgeApp).lexiconRepo, Dispatchers.IO,
     )
 
+@Immutable
     data class UiState(
         val seedWord: String = "",
         val nodes: List<EtymologyNode> = emptyList(),

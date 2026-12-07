@@ -6,11 +6,14 @@ package com.sovereign.lexiforge
 import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.os.Build
+import android.os.PowerManager
 import android.os.StrictMode
 import android.os.SystemClock
 import android.util.Log
 import com.sovereign.lexiforge.util.MemoryPressureLog
 import com.sovereign.lexiforge.util.PerfTrace
+import com.sovereign.lexiforge.util.ThermalStatusLog
 import com.sovereign.lexiforge.ai.AiConfig
 import com.sovereign.lexiforge.ai.AiEngineMode
 import com.sovereign.lexiforge.ai.AiOrchestrator
@@ -184,6 +187,30 @@ class LexiForgeApp : Application() {
         // debug-only log makes an overrun visible in logcat with no profiler.
         if (BuildConfig.DEBUG && elapsedMs > STARTUP_ON_CREATE_BUDGET_MS) {
             Log.w("LexiForgeStartup", "onCreate took ${elapsedMs}ms (budget ${STARTUP_ON_CREATE_BUDGET_MS}ms)")
+        }
+        installThermalListener()
+    }
+
+    /**
+     * PF-9: thermal listener (instrumentation only). Logs every thermal
+     * status change so a tok/s dip can be paired with a thermal cause;
+     * no shedding here — that ladder is BG-P1's, behind the LA-P8
+     * threshold run. API 29+ only (addThermalStatusListener); older
+     * devices simply get no listener. Never crashes startup: any
+     * registration failure is swallowed, like the rest of the
+     * best-effort telemetry in this class.
+     */
+    private fun installThermalListener() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        runCatching {
+            val powerManager = getSystemService(PowerManager::class.java) ?: return
+            // addThermalStatusListener(Executor, OnThermalStatusChangedListener)
+            powerManager.addThermalStatusListener(
+                mainExecutor,
+                PowerManager.OnThermalStatusChangedListener { status ->
+                    Log.d("LexiForgeThermal", "thermal status: ${ThermalStatusLog.describe(status)}")
+                },
+            )
         }
     }
 
