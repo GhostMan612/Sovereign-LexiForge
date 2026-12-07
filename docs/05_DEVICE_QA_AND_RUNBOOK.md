@@ -225,3 +225,72 @@ Expected (post-P4): same tab, orb open, same word, no splash re-show.
 - The S9 smoke script (`tools/smoke.sh`) does not exist yet; when it lands,
   this leg moves into it (R4's scope is the runbook + record, not a second
   script).
+
+## BG-P5 — Background / thermal ADB drills (Pack 9, subjects only)
+
+Device: Moto G, `adb -s ZT4222BMWN`. No drill in this section is a gate
+until its subject exists — BG-P1/BG-P2 are the subjects, and a drill whose
+subject has not landed is recorded as "no subject", not as a pass.
+
+### Doze negative check (runnable now — no BG-P1/BG-P2 subject needed)
+
+Background the app mid-download (lexicon or GGUF) and force idle:
+
+```bash
+adb -s ZT4222BMWN shell dumpsys deviceidle force-idle
+# …wait for the download to settle, then:
+adb -s ZT4222BMWN shell dumpsys deviceidle unforce
+```
+
+Assert: clean stop, no crash, no corrupt partial (the next launch resumes
+or restarts the download from its `.part` / `.download` anchor; the
+installed lexicon still passes `PRAGMA quick_check`). Record the outcome
+in `docs/benchmarks/` with the tier and the download state at force-idle.
+
+### Thermal drill (GATED on BG-P1 — do not run before it lands)
+
+Once BG-P1's ThermalGuard instrumentation exists, mid-generation:
+
+```bash
+adb -s ZT4222BMWN shell cmd thermalservice override-status 3
+# …read logcat -s LexiForgeThermal:I for the SEVERE band line…
+adb -s ZT4222BMWN shell cmd thermalservice reset
+```
+
+Assert: the SEVERE step fires in the log (band change NONE/LIGHT →
+SEVERE at the override) and resets cleanly. The shedding ladder itself
+is BG-P1's follow-up behind the LA-P8 threshold run — this drill only
+proves the instrumentation sees the override.
+
+### JobScheduler check (GATED on BG-P2 — do not run before it lands)
+
+Once BG-P2 wraps a download in WorkManager or UDT:
+
+```bash
+adb -s ZT4222BMWN shell dumpsys jobscheduler | grep -A 10 com.sovereign.lexiforge
+```
+
+Assert: the job is listed with the expected constraints (metered network
+per LA-D7) and survives a process kill (`am kill`) with its checkpoint
+intact.
+
+### Batterystats profile (alongside LA-P8)
+
+```bash
+adb -s ZT4222BMWN shell dumpsys batterystats --reset
+# …run the LA-P8 bench (llama-bench -t 2 vs -t 4 + peak RSS)…
+adb -s ZT4222BMWN shell dumpsys batterystats com.sovereign.lexiforge
+```
+
+Record alongside the LA-P8 numbers in `docs/benchmarks/`, not as a
+standalone gate.
+
+### Merged-manifest FGS audit (one-line check)
+
+```bash
+aapt2 dump xmltree app/build/outputs/apk/debug/app-debug.apk AndroidManifest.xml | grep -i "foregroundServiceType\|FOREGROUND_SERVICE"
+```
+
+Expected today: no FGS in the manifest (foreground-only scope, AU-P1/P15)
+— trivially clean. If a service ever appears, it must name its
+`foregroundServiceType` here and in the AU-P1 decision record.
