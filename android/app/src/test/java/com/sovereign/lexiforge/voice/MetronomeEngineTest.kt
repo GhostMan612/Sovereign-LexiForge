@@ -68,7 +68,7 @@ class MetronomeEngineTest {
         advanceTimeBy(2_500)
         runCurrent()
         val ticks = logs.filter { it.startsWith("metronome tick ") }
-        assertEquals(listOf(0L, 1_000L, 2_000L), ticks.map { it.substringAfter("t=").substringBefore(" ").toLong() })
+        assertEquals(listOf(0L, 1_000L, 2_000L), ticks.map { it.substringAfter(" t=").substringBefore(" ").toLong() })
         assertEquals(listOf(0L, 1L, 2L), ticks.map { it.substringAfter("pulse=").substringBefore(" ").toLong() })
         assertEquals(listOf(0, 1, 2), ticks.map { it.substringAfter("beat=").substringBefore(" ").toInt() })
         assertTrue(ticks.all { it.endsWith("periodMs=1000") })
