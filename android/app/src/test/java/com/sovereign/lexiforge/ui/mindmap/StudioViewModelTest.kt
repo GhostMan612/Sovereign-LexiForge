@@ -44,7 +44,7 @@ class StudioViewModelTest {
     private val dao = mockk<StudioDao>(relaxed = true)
     private val app = mockk<LexiForgeApp>(relaxed = true)
     private val seed = MapNodeEntity(id = MapNodeId(1), mapId = MapId(1), label = "cordial", x = 360f, y = 440f)
-    private val branch = seed.copy(id = 2, label = "fragile", nodeType = "synonym")
+    private val branch = seed.copy(id = MapNodeId(2), label = "fragile", nodeType = "synonym")
     private val nodes = MutableStateFlow(listOf(seed, branch))
 
     // Fake metronome: a mockk mock of the concrete engine whose state lives in
@@ -324,8 +324,7 @@ class StudioViewModelTest {
         assertEquals(4, vm.uiState.value.syllableCount)
         assertEquals(4, vm.uiState.value.estimatedWords)
         coVerify {
-            dao.replaceLyrics(
-                1,
+            dao.replaceLyrics(MapId(1),
                 listOf(
                     LyricLineEntity(mapId = MapId(1), lineOrder = 0, text = "one two", syllableCount = 2),
                     LyricLineEntity(mapId = MapId(1), lineOrder = 1, text = "three four", syllableCount = 2),
@@ -345,8 +344,7 @@ class StudioViewModelTest {
         advanceTimeBy(100)
         advanceUntilIdle()
         coVerify(exactly = 1) {
-            dao.replaceLyrics(
-                1,
+            dao.replaceLyrics(MapId(1),
                 listOf(LyricLineEntity(mapId = MapId(1), lineOrder = 0, text = "bbb", syllableCount = 1)),
             )
         }

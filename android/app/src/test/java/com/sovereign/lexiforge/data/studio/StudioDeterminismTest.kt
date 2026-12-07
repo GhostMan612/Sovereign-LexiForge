@@ -71,9 +71,9 @@ class StudioDeterminismTest {
 
         val (db2, dao2) = freshDao()
         try {
-            dao2.pinWord(1, "alpha", random = Random(42))
-            dao2.pinWord(1, "beta", random = Random(42))
-            val second = dao2.getNodeByLabel(1, "beta")!!
+            dao2.pinWord(MapId(1), "alpha", random = Random(42))
+            dao2.pinWord(MapId(1), "beta", random = Random(42))
+            val second = dao2.getNodeByLabel(MapId(1), "beta")!!
             assertEquals(first.x, second.x, 0f)
             assertEquals(first.y, second.y, 0f)
         } finally {
