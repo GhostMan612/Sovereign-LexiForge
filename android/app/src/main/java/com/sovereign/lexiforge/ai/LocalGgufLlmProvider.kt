@@ -39,6 +39,8 @@ class LocalGgufLlmProvider(
     private val sharedStore: SharedGgufStore? = null,
     /** BG-P1: thermal-headroom instrumentation (polling + logging only, no shedding); null disables it. */
     private val thermalGuard: ThermalGuard? = null,
+    /** BG-P3: ADPF hint session for the native generate call; null disables it. */
+    private val hintSession: InferenceHintSession? = null,
 ) : LlmProvider {
     override val providerName: String = "On-Board GGUF (llama.cpp)"
 
@@ -297,16 +299,27 @@ class LocalGgufLlmProvider(
                 // BG-P1: sample headroom for the duration of the native
                 // generate call; the outer finally stops the guard.
                 thermalGuard?.start()
-                val raw = PerfTrace.section("LexiForge.gguf.generate") {
-                    nativeGenerateWithPrefix(
-                        modelPath,
-                        prepared.systemPrefix,
-                        prepared.turnSuffix,
-                        nCtx,
-                        nThreads,
-                        DEFAULT_MAX_TOKENS,
-                        generationKey,
-                    )
+                // BG-P3: ADPF hint session for the generate call; closed
+                // (with the actual duration reported) when it returns.
+                val generateStartedNanos = System.nanoTime()
+                val raw = try {
+                    hintSession?.begin()
+                    PerfTrace.section("LexiForge.gguf.generate") {
+                        nativeGenerateWithPrefix(
+                            modelPath,
+                            prepared.systemPrefix,
+                            prepared.turnSuffix,
+                            nCtx,
+                            nThreads,
+                            DEFAULT_MAX_TOKENS,
+                            generationKey,
+                        )
+                    }
+                } finally {
+                    hintSession?.let {
+                        it.reportActualWorkDuration(System.nanoTime() - generateStartedNanos)
+                        it.close()
+                    }
                 }
                 ensureActive()
                 onDebugLog?.invoke("model=${resolved.displayName} raw=${raw.take(500)}")
