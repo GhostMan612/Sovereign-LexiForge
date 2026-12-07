@@ -139,6 +139,9 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+    // R2 (closes X-m18): LeakCanary in debug builds only — heap-dump leak
+    // detection on the Moto G; never ships in release.
+    debugImplementation("com.squareup.leakcanary:leakcanary-android:2.14")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("io.mockk:mockk:1.13.12")
@@ -150,3 +153,4 @@ dependencies {
     // on the JVM (Room 2.6.1 has no Context-free JVM entry point).
     testImplementation("org.robolectric:robolectric:4.14.1")
 }
+

@@ -4,6 +4,8 @@
 package com.sovereign.lexiforge
 
 import android.app.Application
+import android.content.ComponentCallbacks2
+import android.os.StrictMode
 import android.os.SystemClock
 import android.util.Log
 import com.sovereign.lexiforge.util.PerfTrace
@@ -148,10 +150,33 @@ class LexiForgeApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // R2 (closes X-M6): debug-only StrictMode, installed before any
+        // startup work so the startup path itself is policed.
+        if (BuildConfig.DEBUG) installStrictMode()
         val startedAt = SystemClock.elapsedRealtime()
         // PF-1 (PF-M1): the whole startup sequence as one trace slice, so
         // Perfetto shows where cold start actually goes.
-        PerfTrace.section("LexiForge.startup.onCreate") { initApp() }
+        PerfTrace.section("LexiForge.startup.onCreate") {
+            if (BuildConfig.DEBUG) {
+                // R2: the known startup I/O (DeviceSpecInspector /proc read,
+                // PersonaMemoryStore init, AiSettings load/commit on Main —
+                // X-m16/k20, whose real fix is P9/R9's move off Main) is
+                // allowlisted wholesale for the onCreate slice only. The
+                // policy still guards everything after onCreate; shipping a
+                // policy that logs on every launch would train everyone to
+                // ignore it. allowThreadDiskReads returns the pre-allow
+                // policy; restoring it once restores both flags.
+                val savedPolicy = StrictMode.allowThreadDiskReads()
+                StrictMode.allowThreadDiskWrites()
+                try {
+                    initApp()
+                } finally {
+                    StrictMode.setThreadPolicy(savedPolicy)
+                }
+            } else {
+                initApp()
+            }
+        }
         val elapsedMs = SystemClock.elapsedRealtime() - startedAt
         // P1-m8, folded into PF-M1: the slice above is the measurement; this
         // debug-only log makes an overrun visible in logcat with no profiler.
@@ -293,6 +318,55 @@ class LexiForgeApp : Application() {
         )
     }
 
+    /** R2 (closes X-M6): debug-only StrictMode — thread policy catches Main-thread disk/network I/O, VM policy catches leaked closables and activity leaks. penaltyLog only: no penaltyDeath, so a violation is visible in logcat without crashing a debug session. */
+    private fun installStrictMode() {
+        StrictMode.setThreadPolicy(
+            StrictMode.ThreadPolicy.Builder()
+                .detectDiskReads()
+                .detectDiskWrites()
+                .detectNetwork()
+                .penaltyLog()
+                .build(),
+        )
+        StrictMode.setVmPolicy(
+            StrictMode.VmPolicy.Builder()
+                .detectLeakedClosableObjects()
+                .detectActivityLeaks()
+                .penaltyLog()
+                .build(),
+        )
+    }
+
+    /**
+     * R2 (closes X-M2): release caches under memory pressure.
+     *
+     * - `TRIM_MEMORY_UI_HIDDEN` and above (the app is backgrounded): drop the
+     *   cached lexicon handle + `cachedDailyPick` via [LexiconRepository.invalidate].
+     *   The next query re-opens lazily. Off Main — invalidate() takes the
+     *   repository write lock and must never block the main thread on a reader.
+     * - Severe pressure only (`TRIM_MEMORY_BACKGROUND`+ or
+     *   `TRIM_MEMORY_RUNNING_CRITICAL`): free the native GGUF engine via the
+     *   swapper's async close. The next turn reloads it lazily
+     *   (`jni.cpp` `ensure_engine` reloads when the model is null), so there
+     *   is no user-visible regression beyond a slower next turn.
+     *
+     * Deliberately NOT on every `onStop`: releasing on every backgrounding
+     * costs a full model reload on the next turn, and that tradeoff is
+     * Glenn's call — see `docs/decisions/r2-gguf-release-on-background-spec-2026-12-06.md`.
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (!::lexiconRepo.isInitialized) return
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            appScope.launch { runCatching { lexiconRepo.invalidate() } }
+        }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        ) {
+            providerSwapper.closeActive()
+        }
+    }
+
     override fun onTerminate() {
         // Synchronous close first: appScope.cancel() below would drop the
         // async closeActive() launch before it ever ran (SW-j8).
@@ -305,3 +379,4 @@ class LexiForgeApp : Application() {
         super.onTerminate()
     }
 }
+
