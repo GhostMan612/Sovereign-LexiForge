@@ -82,32 +82,52 @@ fun WordDossierScreen(
     onOpenSettings: () -> Unit = {},
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
+    // P5: the sealed UiState is resolved exhaustively here — Loading shows
+    // the previous dossier under a "Loading…" line (and the transition art
+    // only when there is no dossier yet), Ready shows its content, Error
+    // shows its content plus the message banner. No `else`: a new variant
+    // breaks the build here. The rest of the body reads the resolved
+    // content, never the variants.
+    val content: DossierViewModel.UiState.Ready
+    val showLoading: Boolean
+    val errorMessage: String?
+    when (state) {
+        is DossierViewModel.UiState.Loading -> {
+            content = state.content; showLoading = true; errorMessage = null
+        }
+        is DossierViewModel.UiState.Ready -> {
+            content = state; showLoading = false; errorMessage = null
+        }
+        is DossierViewModel.UiState.Error -> {
+            content = state.content; showLoading = false; errorMessage = state.message
+        }
+    }
     val isSpeaking by voiceOutput.isSpeaking.collectAsStateWithLifecycle()
-    var activeReadSection by remember(state.dossier?.lemma) { mutableStateOf<String?>(null) }
+    var activeReadSection by remember(content.dossier?.lemma) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(isSpeaking) {
         if (!isSpeaking) activeReadSection = null
     }
 
-    LaunchedEffect(state.dossier?.lemma) {
-        if (state.dossier != null) soundscape.playWordOpen()
+    LaunchedEffect(content.dossier?.lemma) {
+        if (content.dossier != null) soundscape.playWordOpen()
     }
     // Syllable pills come from hyphenation in lexicon.db. When a word has no
     // syllable data, fall back to the whole word so Sound It Out still speaks
     // it once instead of silently doing nothing.
-    val syllables = state.dossier?.let { dossier ->
+    val syllables = content.dossier?.let { dossier ->
         dossier.syllableText?.split("·")?.filter { it.isNotBlank() }
             ?.ifEmpty { listOf(dossier.lemma) }
             ?: listOf(dossier.lemma)
     } ?: emptyList()
-    val syllablesAreFallback = state.dossier?.syllableText.isNullOrBlank()
+    val syllablesAreFallback = content.dossier?.syllableText.isNullOrBlank()
 
     // The initial load (Word of the Day on a cold launch, no dossier yet)
     // paints the Asset Pack 13 loading/transition art behind the content.
     // Later searches keep the previous dossier on screen, so they do not
     // flash this state.
     Box(Modifier.fillMaxSize()) {
-        if (state.isLoading && state.dossier == null) {
+        if (showLoading && content.dossier == null) {
             Image(
                 painter = painterResource(R.drawable.bg_loading_transition),
                 contentDescription = null,
@@ -122,11 +142,11 @@ fun WordDossierScreen(
                 .padding(PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 88.dp)),
         ) {
         OutlinedTextField(
-            value = state.query,
+            value = content.query,
             onValueChange = vm::onQueryChange,
             label = { Text("Search LexiForge (or reverse-describe)") },
             singleLine = true,
-            trailingIcon = if (state.query.isNotEmpty()) {
+            trailingIcon = if (content.query.isNotEmpty()) {
                 {
                     IconButton(onClick = vm::clearQuery) {
                         Icon(
@@ -143,11 +163,11 @@ fun WordDossierScreen(
         )
 
         Spacer(Modifier.height(12.dp))
-        if (state.isLoading) Text("Loading…", color = InkMuted, fontSize = 13.sp)
-        state.error?.let { Text(it, color = DoubletCoral, fontSize = 13.sp) }
-        state.companionNote?.let { Text(it, color = LivingGold, fontSize = 13.sp) }
-        state.ttsError?.let { Text(it, color = DoubletCoral, fontSize = 13.sp) }
-        state.starterSeedWords?.let { words ->
+        if (showLoading) Text("Loading…", color = InkMuted, fontSize = 13.sp)
+        errorMessage?.let { Text(it, color = DoubletCoral, fontSize = 13.sp) }
+        content.companionNote?.let { Text(it, color = LivingGold, fontSize = 13.sp) }
+        content.ttsError?.let { Text(it, color = DoubletCoral, fontSize = 13.sp) }
+        content.starterSeedWords?.let { words ->
             Card(
                 colors = CardDefaults.cardColors(containerColor = SlateSurface),
                 border = BorderStroke(1.dp, HairlineBorder),
@@ -158,7 +178,7 @@ fun WordDossierScreen(
                     // SW-J1/SW-k1: a quarantined download is not just "starter
                     // lexicon" — say what was lost. "Open Settings" below is
                     // the re-download path (Slim/Full buttons live there).
-                    state.quarantineNotice?.let { notice ->
+                    content.quarantineNotice?.let { notice ->
                         Text(
                             notice,
                             color = DoubletCoral,
@@ -175,7 +195,7 @@ fun WordDossierScreen(
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = onOpenSettings) { Text("Open Settings") }
-                        if (state.quarantineNotice != null) {
+                        if (content.quarantineNotice != null) {
                             OutlinedButton(onClick = vm::dismissQuarantineNotice) { Text("Dismiss") }
                         }
                     }
@@ -184,19 +204,19 @@ fun WordDossierScreen(
             Spacer(Modifier.height(12.dp))
         }
 
-        if (state.dossier == null) {
+        if (content.dossier == null) {
             Spacer(Modifier.height(8.dp))
-            if (state.reverseMatches.isNotEmpty()) {
+            if (content.reverseMatches.isNotEmpty()) {
                 Text("No exact match — closest words:", color = LivingGold, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 Spacer(Modifier.height(6.dp))
-                WordChips(state.reverseMatches, RhymeCyan, vm::selectWord)
+                WordChips(content.reverseMatches, RhymeCyan, vm::selectWord)
                 Spacer(Modifier.height(12.dp))
             }
             ExploreSection(excludeWord = null, onSelect = vm::selectWord)
             Spacer(Modifier.height(12.dp))
         }
 
-        state.dossier?.let { dossier ->
+        content.dossier?.let { dossier ->
             Card(
                 colors = CardDefaults.cardColors(containerColor = SlateSurface),
                 border = BorderStroke(1.dp, HairlineBorder),
@@ -204,7 +224,7 @@ fun WordDossierScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.padding(18.dp)) {
-                    if (state.query.isBlank() && state.isWordOfTheDay) {
+                    if (content.query.isBlank() && content.isWordOfTheDay) {
                         Text(
                             text = "WORD OF THE DAY",
                             color = RhymeCyan,
@@ -262,7 +282,7 @@ fun WordDossierScreen(
                 }
             }
 
-            if (state.query.isBlank()) {
+            if (content.query.isBlank()) {
                 Spacer(Modifier.height(14.dp))
                 ExploreSection(excludeWord = dossier.lemma, onSelect = vm::selectWord)
             }
@@ -359,7 +379,7 @@ fun WordDossierScreen(
 
             Spacer(Modifier.height(16.dp))
             Section("Rhymes") {
-                WordChips(state.rhymes.map { it.lemma }, RhymeCyan, vm::selectWord)
+                WordChips(content.rhymes.map { it.lemma }, RhymeCyan, vm::selectWord)
             }
 
             Spacer(Modifier.height(16.dp))
@@ -371,14 +391,14 @@ fun WordDossierScreen(
                 ) {
                     RELATIONS.forEach { relation ->
                         FilterChip(
-                            selected = state.relation == relation,
+                            selected = content.relation == relation,
                             onClick = { vm.setRelation(relation) },
                             label = { Text(relation, maxLines = 1, softWrap = false) },
                         )
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                WordChips(state.ontology.map { it.lemma }, OntologyEmerald, vm::selectWord)
+                WordChips(content.ontology.map { it.lemma }, OntologyEmerald, vm::selectWord)
             }
         }
     }

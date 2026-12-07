@@ -177,16 +177,34 @@ fun EtymologyMapScreen(
     onGestureActive: () -> Unit = {},
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
+    // P5: the sealed UiState is resolved exhaustively here — Loading shows
+    // the seed being traced, Ready shows the chain, Error shows the seed
+    // plus the message. No `else`: a new variant breaks the build here.
+    // The rest of the body reads the resolved content, never the variants.
+    val content: EtymologyViewModel.UiState.Ready
+    val showLoading: Boolean
+    val errorMessage: String?
+    when (state) {
+        is EtymologyViewModel.UiState.Loading -> {
+            content = state.content; showLoading = true; errorMessage = null
+        }
+        is EtymologyViewModel.UiState.Ready -> {
+            content = state; showLoading = false; errorMessage = null
+        }
+        is EtymologyViewModel.UiState.Error -> {
+            content = state.content; showLoading = false; errorMessage = state.message
+        }
+    }
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     var scale by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
-    val ancestors = state.nodes.sortedBy { it.depth }
+    val ancestors = content.nodes.sortedBy { it.depth }
     val pulse = remember { Animatable(1f) }
 
-    LaunchedEffect(state.bloomedCousins.size) {
-        if (state.bloomedCousins.isNotEmpty()) {
+    LaunchedEffect(content.bloomedCousins.size) {
+        if (content.bloomedCousins.isNotEmpty()) {
             pulse.animateTo(1.28f, spring(stiffness = 420f, dampingRatio = 0.45f))
             pulse.animateTo(1f, spring(stiffness = 260f, dampingRatio = 0.7f))
         }
@@ -198,8 +216,8 @@ fun EtymologyMapScreen(
     // Layout is computed once per composition and reused by hit-testing,
     // the canvas draw and the label overlay (previously it was rebuilt
     // 3-4x per composition, twice per tap). Keys cover every input.
-    val points = remember(state.seedWord, ancestors, state.bloomedCousins, scale, pan, width, height) {
-        layoutNodes(width, height, scale, pan, state.seedWord, ancestors, state.bloomedCousins)
+    val points = remember(content.seedWord, ancestors, content.bloomedCousins, scale, pan, width, height) {
+        layoutNodes(width, height, scale, pan, content.seedWord, ancestors, content.bloomedCousins)
     }
     // The tap gesture detector is keyed on a subset of the layout inputs,
     // so hit-testing reads the latest layout through updated state rather
@@ -213,8 +231,8 @@ fun EtymologyMapScreen(
     // Q3 (GX-P5, g1-2): ContentBounds is scale/pan-independent (it lays out
     // at scale 1, pan zero), so memoize it once per node set instead of
     // calling layoutNodes from the gesture handler on every event.
-    val bounds = remember(width, height, state.seedWord, ancestors, state.bloomedCousins) {
-        contentBounds(width, height, state.seedWord, ancestors, state.bloomedCousins)
+    val bounds = remember(width, height, content.seedWord, ancestors, content.bloomedCousins) {
+        contentBounds(width, height, content.seedWord, ancestors, content.bloomedCousins)
     }
 
     // Q3 (GX-P5, G1-3): lemma labels are static, non-interactive text, so
@@ -228,7 +246,7 @@ fun EtymologyMapScreen(
     val labelWidthPx = with(density) { 68.dp.toPx() }
     val labelDyAncestorPx = with(density) { 18.dp.toPx() }
     val labelDyCousinPx = with(density) { 12.dp.toPx() }
-    val labelLayouts = remember(state.seedWord, ancestors, state.bloomedCousins) {
+    val labelLayouts = remember(content.seedWord, ancestors, content.bloomedCousins) {
         val layouts = mutableMapOf<Long, TextLayoutResult>()
         fun measure(node: EtymologyNode, isAncestor: Boolean) {
             layouts[node.id] = textMeasurer.measure(
@@ -244,11 +262,11 @@ fun EtymologyMapScreen(
             )
         }
         measure(
-            EtymologyNode(SEED_NODE_ID, 0, "seed", "en", "Modern English", state.seedWord, null, null),
+            EtymologyNode(SEED_NODE_ID, 0, "seed", "en", "Modern English", content.seedWord, null, null),
             isAncestor = true,
         )
         ancestors.forEach { measure(it, isAncestor = true) }
-        state.bloomedCousins.values.flatten().forEach { measure(it, isAncestor = false) }
+        content.bloomedCousins.values.flatten().forEach { measure(it, isAncestor = false) }
         layouts
     }
 
@@ -260,7 +278,7 @@ fun EtymologyMapScreen(
 
     // M14 auto-fit: whenever a new lineage loads, scale/pan so the whole graph
     // fits the canvas instead of leaving deep chains off-screen at scale 1.
-    LaunchedEffect(state.seedWord, ancestors, canvasSize) {
+    LaunchedEffect(content.seedWord, ancestors, canvasSize) {
         if (canvasSize.width <= 0 || canvasSize.height <= 0) return@LaunchedEffect
         val (fitScale, fitPan) = fitToContent(bounds, width, height)
         scale = fitScale
@@ -269,7 +287,7 @@ fun EtymologyMapScreen(
 
     // Blooming adds cousins that may land off-canvas: shrink to fit only if
     // needed, so a manual zoom that still contains everything is left alone.
-    LaunchedEffect(state.bloomedCousins, canvasSize) {
+    LaunchedEffect(content.bloomedCousins, canvasSize) {
         if (canvasSize.width <= 0 || canvasSize.height <= 0) return@LaunchedEffect
         val (fitScale, fitPan) = fitToContent(bounds, width, height)
         if (fitScale < scale) {
@@ -307,13 +325,13 @@ fun EtymologyMapScreen(
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "Etymology Root Map: ${state.seedWord.ifBlank { "waiting for active word" }}",
+            "Etymology Root Map: ${content.seedWord.ifBlank { "waiting for active word" }}",
             color = LivingGold,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.align(Alignment.CenterHorizontally).padding(12.dp),
         )
-        if (state.isLoading) Text("Tracing lineage…", color = InkMuted, modifier = Modifier.padding(horizontal = 16.dp))
-        state.error?.let { Text(it, color = InkMuted, modifier = Modifier.padding(horizontal = 16.dp)) }
+        if (showLoading) Text("Tracing lineage…", color = InkMuted, modifier = Modifier.padding(horizontal = 16.dp))
+        errorMessage?.let { Text(it, color = InkMuted, modifier = Modifier.padding(horizontal = 16.dp)) }
 
         Card(
             colors = CardDefaults.cardColors(containerColor = SlateSurface),
@@ -332,7 +350,7 @@ fun EtymologyMapScreen(
                     Modifier
                         .fillMaxSize()
                         .onSizeChanged { canvasSize = it }
-                        .pointerInput(canvasSize, ancestors, state.bloomedCousins) {
+                        .pointerInput(canvasSize, ancestors, content.bloomedCousins) {
                             detectTransformGestures { _, drag, zoom, _ ->
                                 onGestureActive()
                                 val newScale = (scale * zoom).coerceIn(MIN_SCALE, MAX_SCALE)
@@ -350,7 +368,7 @@ fun EtymologyMapScreen(
                         // detector used to restart on every pan/zoom frame.
                         // Hit-testing reads the latest layout via
                         // latestPoints (already wired for this).
-                        .pointerInput(ancestors, state.bloomedCousins) {
+                        .pointerInput(ancestors, content.bloomedCousins) {
                             detectTapGestures(
                                 onTap = { offset -> hitTest(offset)?.let(::onNodeTap) },
                                 onLongPress = { offset -> hitTest(offset)?.let(::onNodeLongPress) },
@@ -382,7 +400,7 @@ fun EtymologyMapScreen(
                         drawCircle(color.copy(alpha = 0.10f), radius * 2.4f * pulse.value, point.position)
                         drawCircle(color.copy(alpha = 0.16f), radius * 1.6f * pulse.value, point.position)
                         drawCircle(color, radius, point.position)
-                        if (state.selectedNode?.id == point.node.id) {
+                        if (content.selectedNode?.id == point.node.id) {
                             drawCircle(LivingGold, (radius + 6f) * scale, point.position, style = selectedRingStroke)
                         }
                         // Q3 (GX-P5, G1-3): lemma label drawn in the Canvas
@@ -430,7 +448,7 @@ fun EtymologyMapScreen(
             }
         }
 
-        state.selectedNode?.let { selected ->
+        content.selectedNode?.let { selected ->
             Spacer(Modifier.height(8.dp))
             ExpandableSectionCard(
                 title = "${selected.eraLabel} · ${selected.lemma}",
@@ -442,7 +460,7 @@ fun EtymologyMapScreen(
                     modifier = Modifier.size(20.dp),
                 )
                 selected.gloss?.let { Text(it, color = InkPrimary, fontSize = 13.sp) }
-                val cousins = state.bloomedCousins[selected.id].orEmpty()
+                val cousins = content.bloomedCousins[selected.id].orEmpty()
                 if (cousins.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
                     Text("Descendants: ${cousins.joinToString(", ") { it.lemma }}", color = OntologyEmerald, fontSize = 12.sp)
@@ -466,7 +484,7 @@ fun EtymologyMapScreen(
                         Column {
                             Text("${node.eraLabel} · ${node.langCode} · ${node.relType}", color = InkMuted, fontSize = 12.sp)
                             node.gloss?.let { Text(it, color = InkPrimary, fontSize = 13.sp) }
-                            val cousins = state.bloomedCousins[node.id].orEmpty()
+                            val cousins = content.bloomedCousins[node.id].orEmpty()
                             if (cousins.isNotEmpty()) {
                                 Text("Cousins: ${cousins.joinToString(", ") { it.lemma }}", color = OntologyEmerald, fontSize = 12.sp)
                             }

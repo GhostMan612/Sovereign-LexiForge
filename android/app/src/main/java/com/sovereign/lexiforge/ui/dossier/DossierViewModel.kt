@@ -79,33 +79,124 @@ class DossierViewModel internal constructor(
     }
 
     @Immutable
-    data class UiState(
-        val query: String = "",
-        val word: String = "",
-        val isWordOfTheDay: Boolean = true,
-        val dossier: WordDossier? = null,
-        val rhymes: List<RhymeMatch> = emptyList(),
-        val ontology: List<OntologyNeighbor> = emptyList(),
+    sealed interface UiState {
+        /**
+         * P5: sealed state shape. The stored state is one of Loading / Ready /
+         * Error — a load in flight and an error can no longer coexist, and a
+         * "not found" (Ready with no dossier) is distinct from a read
+         * failure (Error). Loading carries the previous Ready content, so a
+         * reload keeps the old dossier on screen under the loading line,
+         * exactly as the old flat state did (it never cleared `dossier` on
+         * load). Error carries the context that was current when the load
+         * failed (query/word/reverse matches/seed + quarantine state).
+         *
+         * The interface also carries read-only derived views of the old flat
+         * fields ([query], [dossier], [isLoading], [error], …) so existing
+         * readers (MainActivity sync, the query-debounce collector, tests)
+         * keep compiling: they are views, not stored state. Screens must
+         * branch on the variants with an exhaustive `when`, never on these
+         * views.
+         */
+        val query: String
+        val word: String
+        val isWordOfTheDay: Boolean
+        val dossier: WordDossier?
+        val rhymes: List<RhymeMatch>
+        val ontology: List<OntologyNeighbor>
         /** Lemmas from the reverse-search fallback when the exact lookup misses. */
-        val reverseMatches: List<String> = emptyList(),
-        val relation: String = "SYN",
-        val isLoading: Boolean = false,
-        val error: String? = null,
+        val reverseMatches: List<String>
+        val relation: String
+        val isLoading: Boolean
+        val error: String?
         /** Non-fatal note when rhymes/related words failed to load while the dossier itself did. */
-        val companionNote: String? = null,
+        val companionNote: String?
         /** Non-null when the installed lexicon is the bundled starter seed. */
-        val starterSeedWords: Int? = null,
+        val starterSeedWords: Int?
         /**
          * Non-null when the installed lexicon was quarantined and the seed
          * restored (SW-J1/SW-k1). Shown in the starter-seed banner with the
          * re-download path via Settings; cleared by [DossierViewModel.dismissQuarantineNotice].
          */
-        val quarantineNotice: String? = null,
+        val quarantineNotice: String?
         /** Latest TTS failure (locale/focus), shown instead of silently swallowing taps. */
-        val ttsError: String? = null,
-    )
+        val ttsError: String?
 
-    private val _uiState = MutableStateFlow(UiState())
+        /** A load is in flight; [content] is the last settled state, still shown. */
+        data class Loading(val content: Ready) : UiState {
+            override val query get() = content.query
+            override val word get() = content.word
+            override val isWordOfTheDay get() = content.isWordOfTheDay
+            override val dossier get() = content.dossier
+            override val rhymes get() = content.rhymes
+            override val ontology get() = content.ontology
+            override val reverseMatches get() = content.reverseMatches
+            override val relation get() = content.relation
+            override val isLoading = true
+            override val error: String? = null
+            override val companionNote get() = content.companionNote
+            override val starterSeedWords get() = content.starterSeedWords
+            override val quarantineNotice get() = content.quarantineNotice
+            override val ttsError get() = content.ttsError
+        }
+
+        data class Ready(
+            override val query: String = "",
+            override val word: String = "",
+            override val isWordOfTheDay: Boolean = true,
+            override val dossier: WordDossier? = null,
+            override val rhymes: List<RhymeMatch> = emptyList(),
+            override val ontology: List<OntologyNeighbor> = emptyList(),
+            override val reverseMatches: List<String> = emptyList(),
+            override val relation: String = "SYN",
+            override val companionNote: String? = null,
+            override val starterSeedWords: Int? = null,
+            override val quarantineNotice: String? = null,
+            override val ttsError: String? = null,
+        ) : UiState {
+            override val isLoading = false
+            override val error: String? = null
+        }
+
+        /** A load failed; [content] is the context that was current. */
+        data class Error(val message: String, val content: Ready) : UiState {
+            override val query get() = content.query
+            override val word get() = content.word
+            override val isWordOfTheDay get() = content.isWordOfTheDay
+            override val dossier get() = content.dossier
+            override val rhymes get() = content.rhymes
+            override val ontology get() = content.ontology
+            override val reverseMatches get() = content.reverseMatches
+            override val relation get() = content.relation
+            override val isLoading = false
+            override val error get() = message
+            override val companionNote get() = content.companionNote
+            override val starterSeedWords get() = content.starterSeedWords
+            override val quarantineNotice get() = content.quarantineNotice
+            override val ttsError get() = content.ttsError
+        }
+    }
+
+    /** Applies [transform] to the Ready content carried by any variant. */
+    private fun UiState.withContent(
+        transform: UiState.Ready.() -> UiState.Ready,
+    ): UiState = when (this) {
+        is UiState.Loading -> copy(content = content.transform())
+        is UiState.Ready -> transform()
+        is UiState.Error -> copy(content = content.transform())
+    }
+
+    /** The Ready content carried by any variant (Loading/Error unwrap to it). */
+    private fun UiState.asReady(): UiState.Ready = when (this) {
+        is UiState.Loading -> content
+        is UiState.Ready -> this
+        is UiState.Error -> content
+    }
+
+    /** Wraps a failed load as an Error over the current content. */
+    private fun UiState.asError(message: String): UiState.Error =
+        UiState.Error(message, asReady())
+
+    private val _uiState: MutableStateFlow<UiState> = MutableStateFlow(UiState.Ready())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
     private val _query = MutableStateFlow("")
@@ -115,7 +206,7 @@ class DossierViewModel internal constructor(
         voiceOutput?.let { output ->
             viewModelScope.launch {
                 output.ttsError.collect { message ->
-                    _uiState.update { it.copy(ttsError = message) }
+                    _uiState.update { it.withContent { copy(ttsError = message) } }
                 }
             }
         }
@@ -153,14 +244,14 @@ class DossierViewModel internal constructor(
     fun onQueryChange(text: String) {
         voiceOutput?.stop()
         _query.value = text
-        _uiState.update { it.copy(query = text) }
+        _uiState.update { it.withContent { copy(query = text) } }
     }
 
     /** Clears the search box, stops playback, and returns to the Word of the Day home view. */
     fun clearQuery() {
         voiceOutput?.stop()
         _query.value = ""
-        _uiState.update { it.copy(query = "", isWordOfTheDay = true, error = null, reverseMatches = emptyList()) }
+        _uiState.update { UiState.Ready(it.asReady().copy(query = "", isWordOfTheDay = true, reverseMatches = emptyList())) }
         loadWordOfTheDay()
     }
 
@@ -175,12 +266,12 @@ class DossierViewModel internal constructor(
             voiceOutput?.stop()
         }
         _query.value = trimmed
-        _uiState.update { it.copy(query = trimmed, word = trimmed, isWordOfTheDay = false, error = null, reverseMatches = emptyList()) }
+        _uiState.update { UiState.Ready(it.asReady().copy(query = trimmed, word = trimmed, isWordOfTheDay = false, reverseMatches = emptyList())) }
         load(trimmed, isWordOfTheDay = false, triggerAutoRead = allowAutoRead)
     }
 
     fun setRelation(relation: String) {
-        _uiState.update { it.copy(relation = relation) }
+        _uiState.update { it.withContent { copy(relation = relation) } }
         val lemma = _uiState.value.dossier?.lemma ?: _uiState.value.word
         if (lemma.isNotBlank()) {
             load(lemma, isWordOfTheDay = _uiState.value.isWordOfTheDay, triggerAutoRead = false)
@@ -209,7 +300,7 @@ class DossierViewModel internal constructor(
     /** Dismisses the quarantine notice for this session (the quarantined file itself is deleted on the next successful re-download). */
     fun dismissQuarantineNotice() {
         lexicon.clearQuarantineNotice()
-        _uiState.update { it.copy(quarantineNotice = null) }
+        _uiState.update { it.withContent { copy(quarantineNotice = null) } }
     }
 
     private fun loadWordOfTheDay() {
@@ -218,7 +309,7 @@ class DossierViewModel internal constructor(
         savedStateHandle?.remove<String>(SAVED_WORD_KEY)
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, isWordOfTheDay = true, error = null, reverseMatches = emptyList()) }
+            _uiState.update { UiState.Loading(it.asReady().copy(isWordOfTheDay = true, reverseMatches = emptyList())) }
             val dailyOutcome = try {
                 withContext(ioDispatcher) { lexicon.wordOfTheDay(epochDayProvider()) }
             } catch (error: kotlinx.coroutines.CancellationException) {
@@ -227,16 +318,17 @@ class DossierViewModel internal constructor(
                 ensureActive()
                 val seedWords = currentStarterSeedWords()
                 _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        isWordOfTheDay = true,
-                        dossier = null,
-                        rhymes = emptyList(),
-                        ontology = emptyList(),
-                        reverseMatches = emptyList(),
-                        starterSeedWords = seedWords,
-                        quarantineNotice = currentQuarantineNotice(),
-                        error = "Lexicon couldn't be read (${error.message ?: "unknown error"}). Re-download it in Settings.",
+                    UiState.Error(
+                        "Lexicon couldn't be read (${error.message ?: "unknown error"}). Re-download it in Settings.",
+                        it.asReady().copy(
+                            isWordOfTheDay = true,
+                            dossier = null,
+                            rhymes = emptyList(),
+                            ontology = emptyList(),
+                            reverseMatches = emptyList(),
+                            starterSeedWords = seedWords,
+                            quarantineNotice = currentQuarantineNotice(),
+                        ),
                     )
                 }
                 return@launch
@@ -245,16 +337,16 @@ class DossierViewModel internal constructor(
             if (dailyOutcome.isNullOrBlank()) {
                 val seedWords = currentStarterSeedWords()
                 _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        isWordOfTheDay = true,
-                        dossier = null,
-                        rhymes = emptyList(),
-                        ontology = emptyList(),
-                        reverseMatches = emptyList(),
-                        starterSeedWords = seedWords,
-                        quarantineNotice = currentQuarantineNotice(),
-                        error = null,
+                    UiState.Ready(
+                        it.asReady().copy(
+                            isWordOfTheDay = true,
+                            dossier = null,
+                            rhymes = emptyList(),
+                            ontology = emptyList(),
+                            reverseMatches = emptyList(),
+                            starterSeedWords = seedWords,
+                            quarantineNotice = currentQuarantineNotice(),
+                        ),
                     )
                 }
                 return@launch
@@ -270,7 +362,7 @@ class DossierViewModel internal constructor(
         else savedStateHandle?.set(SAVED_WORD_KEY, word)
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, word = word, isWordOfTheDay = isWordOfTheDay, error = null, companionNote = null, reverseMatches = emptyList()) }
+            _uiState.update { UiState.Loading(it.asReady().copy(word = word, isWordOfTheDay = isWordOfTheDay, companionNote = null, reverseMatches = emptyList())) }
             loadDossierIntoState(word, isWordOfTheDay = isWordOfTheDay, triggerAutoRead = triggerAutoRead)
         }
     }
@@ -302,18 +394,19 @@ class DossierViewModel internal constructor(
         if (lookupFailure != null) {
             val seedWords = currentStarterSeedWords()
             _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    word = word,
-                    isWordOfTheDay = isWordOfTheDay,
-                    dossier = null,
-                    rhymes = emptyList(),
-                    ontology = emptyList(),
-                    reverseMatches = emptyList(),
-                    starterSeedWords = seedWords,
-                    quarantineNotice = currentQuarantineNotice(),
-                    error = "Lexicon couldn't be read (${lookupFailure.message ?: "unknown error"}). Re-download it in Settings.",
-                    companionNote = null,
+                UiState.Error(
+                    "Lexicon couldn't be read (${lookupFailure.message ?: "unknown error"}). Re-download it in Settings.",
+                    it.asReady().copy(
+                        word = word,
+                        isWordOfTheDay = isWordOfTheDay,
+                        dossier = null,
+                        rhymes = emptyList(),
+                        ontology = emptyList(),
+                        reverseMatches = emptyList(),
+                        starterSeedWords = seedWords,
+                        quarantineNotice = currentQuarantineNotice(),
+                        companionNote = null,
+                    ),
                 )
             }
             return
@@ -346,9 +439,17 @@ class DossierViewModel internal constructor(
             }
             kotlin.coroutines.coroutineContext.ensureActive()
             val seedWords = currentStarterSeedWords()
-            _uiState.update {
-                it.copy(
-                    isLoading = false,
+            // When reverse matches exist the chips carry the answer;
+            // only a total miss keeps the "not found" error. A
+            // reverse-search failure is a read error, not a miss.
+            val missError = when {
+                reverseFailure != null ->
+                    "Lexicon couldn't be read (${reverseFailure.message ?: "unknown error"}). Re-download it in Settings."
+                isWordOfTheDay || matches.isNotEmpty() -> null
+                else -> "$word was not found in the local lexicon."
+            }
+            _uiState.update { state ->
+                val ready = state.asReady().copy(
                     word = word,
                     isWordOfTheDay = isWordOfTheDay,
                     dossier = null,
@@ -358,16 +459,8 @@ class DossierViewModel internal constructor(
                     quarantineNotice = currentQuarantineNotice(),
                     reverseMatches = matches.map { it.second },
                     companionNote = null,
-                    // When reverse matches exist the chips carry the answer;
-                    // only a total miss keeps the "not found" error. A
-                    // reverse-search failure is a read error, not a miss.
-                    error = when {
-                        reverseFailure != null ->
-                            "Lexicon couldn't be read (${reverseFailure.message ?: "unknown error"}). Re-download it in Settings."
-                        isWordOfTheDay || matches.isNotEmpty() -> null
-                        else -> "$word was not found in the local lexicon."
-                    },
                 )
+                if (missError != null) UiState.Error(missError, ready) else ready
             }
             return
         }
@@ -415,24 +508,24 @@ class DossierViewModel internal constructor(
         kotlin.coroutines.coroutineContext.ensureActive()
         val seedWords = currentStarterSeedWords()
         _uiState.update {
-            it.copy(
-                isLoading = false,
-                word = dossier.lemma,
-                isWordOfTheDay = isWordOfTheDay,
-                dossier = dossier,
-                rhymes = rhymes,
-                ontology = ontology,
-                starterSeedWords = seedWords,
-                quarantineNotice = currentQuarantineNotice(),
-                reverseMatches = emptyList(),
-                error = null,
-                companionNote = when {
+            UiState.Ready(
+                it.asReady().copy(
+                    word = dossier.lemma,
+                    isWordOfTheDay = isWordOfTheDay,
+                    dossier = dossier,
+                    rhymes = rhymes,
+                    ontology = ontology,
+                    starterSeedWords = seedWords,
+                    quarantineNotice = currentQuarantineNotice(),
+                    reverseMatches = emptyList(),
+                    companionNote = when {
                     rhymesFailure != null && ontologyFailure != null ->
                         "Rhymes and related words couldn't be loaded."
                     rhymesFailure != null -> "Rhymes couldn't be loaded."
                     ontologyFailure != null -> "Related words couldn't be loaded."
                     else -> null
-                },
+                    },
+                ),
             )
         }
         if (!isWordOfTheDay && triggerAutoRead && isAutoReadEnabled() && voiceOutput?.isSpeaking?.value != true) {
