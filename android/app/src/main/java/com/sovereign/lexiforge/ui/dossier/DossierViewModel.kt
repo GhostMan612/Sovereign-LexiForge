@@ -123,7 +123,7 @@ class DossierViewModel internal constructor(
         // collector below from reloading WOTD over it.
         val savedWord = savedStateHandle?.get<String>(SAVED_WORD_KEY)?.trim()
             ?.takeIf { it.isNotBlank() }
-        if (savedWord != null) load(savedWord, isWordOfTheDay = false) else loadWordOfTheDay()
+        if (savedWord != null) load(savedWord, isWordOfTheDay = false, triggerAutoRead = false) else loadWordOfTheDay()
         viewModelScope.launch {
             _query.debounce(200L)
                 .map { it.trim() }
