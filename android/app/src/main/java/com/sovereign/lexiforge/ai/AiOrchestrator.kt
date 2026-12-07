@@ -126,8 +126,12 @@ class AiOrchestrator(
             response.toolCalls.take(MAX_CALLS_PER_HOP).forEach { call ->
                 // M2: prefetch may already have executed (and spoken) this exact
                 // call before hop 0. Executing it again would speak it twice.
-                if (call.name == "speak_word" && history.any { it.call == call }) {
-                    onDebugLog?.invoke("skipping duplicate speak_word ${call.args} already in history")
+                // MC-4: the same holds for the action tools — a prefetched pin
+                // or remember must not run twice (pinWord is idempotent, but
+                // a redundant write and a redundant history entry are still
+                // wrong), and a prefetched reverse/open need not run again.
+                if (call.name in DUPLICATE_SKIP_TOOLS && history.any { it.call == call }) {
+                    onDebugLog?.invoke("skipping duplicate ${call.name} ${call.args} already in history")
                     return@forEach
                 }
                 // MB-P1: the budget is spent — do not execute the call
@@ -285,6 +289,52 @@ class AiOrchestrator(
 
     /** Spoken answer built from a tool result; never invents, never refuses. */
     private fun deterministicTurn(call: ToolCall, result: String): AssistantTurn? {
+        // MC-4: the four action tools answer deterministically too, mirroring
+        // the fast-path handlers' replies so a refusal still gets the same
+        // answer the fast path would have given. An error result answers
+        // honestly instead of speaking the refusal; a missing arg means the
+        // call was never grounded, so the guard falls through to the prose.
+        when (call.name) {
+            "pin_to_mindmap" -> {
+                val word = call.args["word"] ?: return null
+                return if (ToolResult.isOk(result)) {
+                    AssistantTurn("Pinned $word to your mind map.", suggestedWords = listOf(word))
+                } else {
+                    AssistantTurn("I couldn't pin $word to your mind map.", suggestedWords = listOf(word))
+                }
+            }
+            "open_word" -> {
+                val word = call.args["word"] ?: return null
+                val where = if (call.args["target"] == "root_map") "the root map for $word" else "the dossier for $word"
+                return if (ToolResult.isOk(result)) {
+                    AssistantTurn("Opened $where.", suggestedWords = listOf(word))
+                } else {
+                    AssistantTurn("I couldn't open $word.", suggestedWords = listOf(word))
+                }
+            }
+            "reverse_search" -> {
+                val query = call.args["keywords"] ?: return null
+                val hits = ToolResult.listItems(result).distinctBy { it.lowercase(Locale.ROOT) }
+                return if (hits.isEmpty()) {
+                    AssistantTurn("No words found for \"$query\" in lexicon.")
+                } else {
+                    AssistantTurn(
+                        "Top matches for \"$query\": ${hits.take(5).joinToString(", ")}.",
+                        suggestedWords = hits.take(12),
+                    )
+                }
+            }
+            "remember_preference" -> {
+                if (call.args["fact"].isNullOrBlank()) return null
+                return when {
+                    ToolResult.payloadOf(result) == "memory_already_saved" ->
+                        AssistantTurn("That preference is already in memory.")
+                    ToolResult.isOk(result) ->
+                        AssistantTurn("Remembered your creative preference.")
+                    else -> AssistantTurn("I couldn't save that preference.")
+                }
+            }
+        }
         val word = call.args["word"] ?: call.args["lemma"] ?: return null
         // MC-2: parse through the envelope. An error or empty-ok result has
         // no payload to speak from; the list branches below already answer
@@ -445,6 +495,10 @@ class AiOrchestrator(
     }
 
     private companion object {
+        /** MC-4: tools whose prefetch execution must not repeat in a hop. */
+        val DUPLICATE_SKIP_TOOLS = setOf(
+            "speak_word", "pin_to_mindmap", "open_word", "reverse_search", "remember_preference",
+        )
         const val MAX_CALLS_PER_HOP = 4
         /** R6: turn deadline default (10 min) — a proposal, see [turnTimeoutMs]. */
         const val DEFAULT_TURN_TIMEOUT_MS = 600_000L

@@ -91,10 +91,8 @@ class FastPathRouter(
      */
     suspend fun tryHandle(utterance: String, activeWord: String? = null): AssistantTurn? {
         // Must precede rhyme/root/definition detection: those words can occur inside a preference.
-        val remember = Regex("""^\s*remember\s+(?:that\s+(.+)|((?:I|I['’]m)\b.*))\s*$""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).matchEntire(utterance)
-        if (remember != null) {
-            val fact = remember.groupValues[1].ifBlank { remember.groupValues[2] }.trim()
+        val fact = rememberFact(utterance)
+        if (fact != null) {
             val store = personaStore ?: return AssistantTurn("Creative memory is unavailable right now.")
             return runCatching {
                 val added = store.appendMemory(fact)
@@ -171,9 +169,111 @@ class FastPathRouter(
 
     /** One canonical tool call for a prefetch/guard, or null when no domain+target is visible. */
     fun detectPrefetch(utterance: String, activeWord: String?): ToolCall? {
+        // MC-4: the bypassing intents (pin/open/reverse/remember) ground hop 0
+        // and the refusal guard like the six LexiconDomain tools. Action
+        // intents are checked first: "open the root map" contains "root",
+        // which the loose domain keywords would otherwise read as
+        // get_etymology (the MC-6 golden pinned that wart; this fixes it).
+        detectActionCall(utterance, activeWord)?.let { return it }
         val word = detectTargetWord(utterance, activeWord) ?: return null
         val domain = detectDomain(utterance) ?: return null
         return domain.toToolCall(word)
+    }
+
+    /**
+     * MC-4: the [ToolCall] for the four intents the fast path answers
+     * directly but the prefetch/guard never covered (MC-M5). The strict
+     * [detectIntent] mapping comes first so the call is exact where the
+     * intent is unambiguous; the loose detectors below cover only the
+     * phrasings the strict matchers miss — "pin melancholy" (no "mind
+     * map"), "show me the root map of melancholy" (no "open"), "I need a
+     * word for the smell of rain" (no leading "what"), "please remember
+     * that…" (leading politeness). A call is returned only when a target
+     * word, query, or fact resolves; a bare "pin it" with no word and no
+     * on-screen word still returns null, and the guard then has nothing
+     * to ground — the same boundary the six domain tools have.
+     */
+    private fun detectActionCall(utterance: String, activeWord: String?): ToolCall? {
+        detectIntent(utterance, activeWord)?.let { intent ->
+            // A domain intent (rhyme/define/…) falls through to the loose
+            // detectors below — it must not return null here and cut them off.
+            when (intent) {
+                is VoiceIntent.PinToMindMap -> return ToolCall("pin_to_mindmap", mapOf("word" to intent.word))
+                is VoiceIntent.OpenWord -> return ToolCall(
+                    "open_word",
+                    mapOf("word" to intent.word, "target" to targetArg(intent.target)),
+                )
+                is VoiceIntent.ReverseSearch -> return ToolCall("reverse_search", mapOf("keywords" to intent.word))
+                else -> Unit
+            }
+        }
+        rememberFact(utterance)?.let { return ToolCall("remember_preference", mapOf("fact" to it)) }
+        val clean = normalize(utterance)
+        // Loose pin: the word right after "pin" must be a real lemma, and
+        // the utterance must carry no domain keyword — otherwise "pin down
+        // the meaning of melancholy" would pin instead of defining (the
+        // domain path answers that one). "pin down melancholy" stays
+        // ambiguous by design: the strict matcher has the same wart.
+        if (Regex("""\bpin\b""").containsMatchIn(clean) && detectDomain(utterance) == null) {
+            wordImmediatelyAfter(clean, "pin", activeWord)
+                ?.takeIf { lexicon.lookupDossier(it) != null }
+                ?.let { return ToolCall("pin_to_mindmap", mapOf("word" to it)) }
+        }
+        // Loose open: a root-map/dossier mention with the word after
+        // "of"/"for" ("show me the root map of melancholy"). A bare "open
+        // the root map" has no word and returns null here, as it should.
+        if (clean.contains("root map") || clean.contains("rootmap") || clean.contains("dossier")) {
+            val target = if (clean.contains("root map") || clean.contains("rootmap")) "root_map" else "dossier"
+            wordAfter(clean, listOf("of", "for"))
+                ?.takeIf { lexicon.lookupDossier(it) != null }
+                ?.let { return ToolCall("open_word", mapOf("word" to it, "target" to target)) }
+        }
+        looseReverseQuery(clean)?.let { return ToolCall("reverse_search", mapOf("keywords" to it)) }
+        return null
+    }
+
+    /** Canonical `open_word` target arg for a [NavigationTarget]. */
+    private fun targetArg(target: NavigationTarget): String = when (target) {
+        NavigationTarget.DOSSIER -> "dossier"
+        NavigationTarget.ROOT_MAP -> "root_map"
+    }
+
+    /**
+     * MC-4: the reverse-dictionary query for phrasings the strict
+     * [reverseIntent] misses ("I need a word for the smell of rain",
+     * "what's a word that smells like rain"). Mirrors the strict
+     * patterns' query shapes: "smell of X" for smell phrasings, the raw
+     * phrase (leading "the" stripped) for "word for" phrasings.
+     */
+    private fun looseReverseQuery(clean: String): String? {
+        Regex("""\bword for\s+(.+)""").find(clean)?.let {
+            val query = it.groupValues[1].trim().removePrefix("the ").trim()
+            if (query.isNotBlank()) return query
+        }
+        Regex("""\bsmells?\s+(?:like|of)\s+(.+)""").find(clean)?.let {
+            val query = it.groupValues[1].trim()
+            if (query.isNotBlank()) return "smell of $query"
+        }
+        return null
+    }
+
+    /**
+     * The stated preference in a "remember that…" / "remember I…" utterance,
+     * or null when the utterance is not a preference statement. Shared by
+     * [tryHandle] and the prefetch, so both agree on what counts. MC-4: one
+     * leading politeness prefix ("please", "could you", "can you", "hey")
+     * is stripped first — "please remember that…" is a request to save,
+     * while "do you remember that…?" is a question and must never save.
+     */
+    private fun rememberFact(utterance: String): String? {
+        val stripped = utterance.trim().replace(
+            Regex("""^(?:please|could you|can you|hey),?\s+""", RegexOption.IGNORE_CASE), "",
+        )
+        val remember = Regex("""^\s*remember\s+(?:that\s+(.+)|((?:I|I['’]m)\b.*))\s*$""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).matchEntire(stripped)
+            ?: return null
+        return remember.groupValues[1].ifBlank { remember.groupValues[2] }.trim()
+            .takeIf { it.isNotBlank() }
     }
 
     // -- handlers -----------------------------------------------------------

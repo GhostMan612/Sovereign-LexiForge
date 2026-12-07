@@ -667,4 +667,79 @@ class AiOrchestratorTest {
         coVerify(exactly = 2) { llm.complete(any(), any(), any()) }
     }
 
+    // MC-4: the guard + prefetch now cover the four bypassing intents
+    // (pin/open/reverse/remember, MC-M5). A refusal of one of those
+    // questions gets the same deterministic answer the fast path would
+    // have given — never the refusal spoken verbatim.
+    @Test fun `guard answers a refused pin with the deterministic pin reply`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        val call = ToolCall("pin_to_mindmap", mapOf("word" to "melancholy"))
+        every { router.detectPrefetch(any(), any()) } returns call
+        coEvery { tools.execute(call) } returns "ok: pinned:melancholy"
+        coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(
+            content = "I'm sorry, but I can't pin words to the mind map.",
+        )
+        val result = orchestrator.handleUserUtterance("pin melancholy")
+        assertEquals("Pinned melancholy to your mind map.", result.spokenReply)
+        assertEquals(listOf("melancholy"), result.suggestedWords)
+        coVerify(exactly = 1) { tools.execute(call) }
+    }
+
+    @Test fun `guard answers a refused open with the deterministic open reply`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        val call = ToolCall("open_word", mapOf("word" to "melancholy", "target" to "dossier"))
+        every { router.detectPrefetch(any(), any()) } returns call
+        coEvery { tools.execute(call) } returns "ok: opened:melancholy -> DOSSIER"
+        coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(
+            content = "I'm sorry, but I can't open words.",
+        )
+        val result = orchestrator.handleUserUtterance("open melancholy")
+        assertEquals("Opened the dossier for melancholy.", result.spokenReply)
+        assertEquals(listOf("melancholy"), result.suggestedWords)
+    }
+
+    @Test fun `guard answers a refused reverse search with the deterministic matches`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        val call = ToolCall("reverse_search", mapOf("keywords" to "smell of rain"))
+        every { router.detectPrefetch(any(), any()) } returns call
+        coEvery { tools.execute(call) } returns "ok: petrichor"
+        coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(
+            content = "I'm sorry, but I don't have the ability to search by meaning.",
+        )
+        val result = orchestrator.handleUserUtterance("I need a word for the smell of rain")
+        assertEquals("Top matches for \"smell of rain\": petrichor.", result.spokenReply)
+        assertEquals(listOf("petrichor"), result.suggestedWords)
+    }
+
+    @Test fun `guard answers a refused remember with the deterministic saved reply`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        val call = ToolCall("remember_preference", mapOf("fact" to "I like Greek roots"))
+        every { router.detectPrefetch(any(), any()) } returns call
+        coEvery { tools.execute(call) } returns "ok: memory_saved"
+        coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(
+            content = "I'm sorry, but I can't remember preferences.",
+        )
+        val result = orchestrator.handleUserUtterance("please remember that I like Greek roots")
+        assertEquals("Remembered your creative preference.", result.spokenReply)
+        coVerify(exactly = 1) { tools.execute(call) }
+    }
+
+    @Test fun `a model re-emission of a prefetched pin executes only once`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        val call = ToolCall("pin_to_mindmap", mapOf("word" to "melancholy"))
+        every { router.detectPrefetch(any(), any()) } returns call
+        coEvery { tools.execute(call) } returns "ok: pinned:melancholy"
+        coEvery { llm.complete(any(), any(), any()) } returnsMany listOf(
+            LlmResponse(toolCalls = listOf(call)),
+            LlmResponse(content = "done"),
+        )
+        val result = orchestrator.handleUserUtterance("pin melancholy")
+        // Prefetch already pinned it; the hop-0 re-emission is skipped (MC-4
+        // M2 extension), and the guard grounds the turn from the prefetch
+        // result instead of the model's bare "done".
+        assertEquals("Pinned melancholy to your mind map.", result.spokenReply)
+        coVerify(exactly = 1) { tools.execute(call) }
+        coVerify(exactly = 2) { llm.complete(any(), any(), any()) }
+    }
+
 }

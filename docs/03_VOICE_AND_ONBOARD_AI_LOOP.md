@@ -22,7 +22,7 @@ When the user taps **Sound It Out**, `AndroidVoiceOutputEngine` splits `words.sy
 
 ## 3. The 11-Tool Grounded Contract (`LexiconToolRegistry.kt`)
 
-Counting rule (see `docs/02_ONBOARD_AI_AND_VOICE.md` §2): one `ToolSpec` in `toolSpecs()` is one tool — 11 total. 5 are reachable in the default `OFFLINE_FAST_PATH` mode via fast-path intents (`lookup_word`, `find_rhymes`, `get_ontology`, `get_etymology`, `speak_word`); 5 ToolSpecs are LLM-only (`trace_etymology`, `find_root_cousins`, `reverse_search`, `pin_to_mindmap`, `open_word`); `remember_preference` is split — its ToolSpec form is LLM-only, but the same save is reachable in the fast path via a "remember that…" utterance.
+Counting rule (see `docs/02_ONBOARD_AI_AND_VOICE.md` §2): one `ToolSpec` in `toolSpecs()` is one tool — 11 total. 9 are reachable in the default `OFFLINE_FAST_PATH` mode via fast-path intents (`lookup_word`, `find_rhymes`, `get_ontology`, `get_etymology`, `speak_word`, `reverse_search`, `pin_to_mindmap`, `open_word`, `remember_preference`); 2 ToolSpecs are LLM-only (`trace_etymology`, `find_root_cousins`). The guard and RAG-lite prefetch cover the same 9 (MC-4, audit #7 MC-M5).
 
 | Tool Name | Source | Purpose |
 | :--- | :--- | :--- |
