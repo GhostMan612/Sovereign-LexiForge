@@ -10,6 +10,7 @@ import com.sovereign.lexiforge.data.lexicon.*
 import com.sovereign.lexiforge.data.studio.*
 import com.sovereign.lexiforge.studio.FlowGridEngine
 import com.sovereign.lexiforge.studio.FlowPattern
+import com.sovereign.lexiforge.test.MainDispatcherRule
 import com.sovereign.lexiforge.voice.AndroidVoiceInputEngine
 import com.sovereign.lexiforge.voice.AndroidVoiceOutputEngine
 import com.sovereign.lexiforge.voice.MetronomeEngine
@@ -22,24 +23,23 @@ import io.mockk.mockk
 import io.mockk.verify
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
-import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class StudioViewModelTest {
-    private val dispatcher = StandardTestDispatcher()
+    // R8: shared Main-dispatcher rule (StandardTestDispatcher) replaces the
+    // hand-rolled setMain/resetMain block.
+    @get:Rule val mainDispatcherRule = MainDispatcherRule()
+    private val dispatcher get() = mainDispatcherRule.testDispatcher
     private val lexicon = mockk<LexiconRepository>(relaxed = true)
     private val dao = mockk<StudioDao>(relaxed = true)
     private val app = mockk<LexiForgeApp>(relaxed = true)
@@ -59,7 +59,6 @@ class StudioViewModelTest {
     private val input = mockk<AndroidVoiceInputEngine>(relaxed = true)
 
     @Before fun setUp() {
-        Dispatchers.setMain(dispatcher)
         val db = mockk<StudioDatabase>()
         val soundscape = mockk<SoundscapeManager>()
         every { app.studioDb } returns db
@@ -91,7 +90,6 @@ class StudioViewModelTest {
         )
     }
 
-    @After fun tearDown() = Dispatchers.resetMain()
     private fun vm() = StudioViewModel(app, dispatcher)
 
     @Test fun `tap toggles only one expanded node and background collapses it`() = runTest(dispatcher) {

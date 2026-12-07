@@ -12,26 +12,21 @@ import com.sovereign.lexiforge.data.lexicon.LexiconDatabase
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.lexicon.WordDossier
 import com.sovereign.lexiforge.data.lexicon.WordSense
+import com.sovereign.lexiforge.test.MainDispatcherRule
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.Runs
 import io.mockk.verify
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -42,15 +37,10 @@ import java.sql.DriverManager
 class DossierViewModelTest {
     @get:Rule val temporary = TemporaryFolder()
 
-    private val testDispatcher = StandardTestDispatcher()
-
-    @Before fun setUp() {
-        Dispatchers.setMain(testDispatcher)
-    }
-
-    @After fun tearDown() {
-        Dispatchers.resetMain()
-    }
+    // R8: shared Main-dispatcher rule (StandardTestDispatcher) replaces the
+    // hand-rolled setMain/resetMain block.
+    @get:Rule val mainDispatcherRule = MainDispatcherRule()
+    private val testDispatcher get() = mainDispatcherRule.testDispatcher
 
     private fun jdbcSqliteOpener(): (File) -> LexiconDatabase = { file ->
         val connection = DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}")
