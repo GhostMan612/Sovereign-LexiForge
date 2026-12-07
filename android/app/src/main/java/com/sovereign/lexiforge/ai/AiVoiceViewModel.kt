@@ -225,7 +225,16 @@ class AiVoiceViewModel(application: Application) : AndroidViewModel(application)
         voiceOutput.stop()
         app.soundscape.playVoiceWake()
         // Typed text becomes the transcript; the reply and any error clear.
-        _uiState.update { VoiceUiState.Idle(VoiceUiState.Content(transcript = text)) }
+        // A turn already in flight stays Generating: the flat state never
+        // cleared `isGenerating` here, and the turnActive combine only
+        // re-fires on a change — resetting to Idle would strand the
+        // spinner off while the superseding turn runs (the superseded
+        // test proves it: the first turn's finally must not hide the
+        // newer turn, and neither may this reset).
+        _uiState.update {
+            val content = VoiceUiState.Content(transcript = text)
+            if (it is VoiceUiState.Generating) VoiceUiState.Generating(content) else VoiceUiState.Idle(content)
+        }
         handleUtterance(text, activeWord)
     }
 
