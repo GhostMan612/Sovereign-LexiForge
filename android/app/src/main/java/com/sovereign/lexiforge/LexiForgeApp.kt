@@ -8,6 +8,7 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import android.os.Build
 import android.os.PowerManager
+import android.os.PerformanceHintManager
 import android.os.StrictMode
 import android.os.SystemClock
 import android.util.Log
@@ -33,6 +34,7 @@ import com.sovereign.lexiforge.ai.NavigationTarget
 import com.sovereign.lexiforge.ai.OpenAiCompatibleLlmProvider
 import com.sovereign.lexiforge.ai.StubOfflineLlmProvider
 import com.sovereign.lexiforge.ai.ThermalGuard
+import com.sovereign.lexiforge.ai.InferenceHintSession
 import com.sovereign.lexiforge.ai.ToolCall
 import com.sovereign.lexiforge.ai.ToolContextBudget
 import com.sovereign.lexiforge.ai.PersonaMemoryStore
@@ -132,6 +134,20 @@ class LexiForgeApp : Application() {
             powerManager = getSystemService(POWER_SERVICE) as? PowerManager,
             onLog = { msg -> if (BuildConfig.DEBUG) Log.d("LexiForgeThermal", msg) },
         )
+    }
+
+    /** BG-P3: ADPF hint session for GGUF inference (API 31+; null below that). */
+    val inferenceHintSession: InferenceHintSession? by lazy {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            getSystemService(PerformanceHintManager::class.java)?.let { manager ->
+                InferenceHintSession(
+                    manager = manager,
+                    onLog = { msg -> if (BuildConfig.DEBUG) Log.d("LexiForgeAdpf", msg) },
+                )
+            }
+        } else {
+            null
+        }
     }
 
     private lateinit var fastPath: FastPathRouter
@@ -326,6 +342,7 @@ class LexiForgeApp : Application() {
                 personaStore = personaStore,
                 sharedStore = sharedGgufStore,
                 thermalGuard = thermalGuard,
+                hintSession = inferenceHintSession,
             )
             AiEngineMode.OFFLINE_FAST_PATH -> StubOfflineLlmProvider()
         }
