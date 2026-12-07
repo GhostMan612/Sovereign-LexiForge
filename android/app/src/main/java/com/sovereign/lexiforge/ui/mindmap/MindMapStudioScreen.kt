@@ -100,13 +100,6 @@ fun MindMapStudioScreen(
     onGestureActive: () -> Unit = {},
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
-    // P5: exhaustive resolution (see the main screen above); this card only
-    // needs the content — the error banner lives on the main screen.
-    val content: StudioViewModel.UiState.Ready = when (val s = state) {
-        is StudioViewModel.UiState.Loading -> s.content
-        is StudioViewModel.UiState.Ready -> s
-        is StudioViewModel.UiState.Error -> s.content
-    }
     // P5: the sealed UiState is resolved exhaustively here — Loading shows
     // the (empty) map, Ready shows it, Error shows it plus the banner.
     // No `else`: a new variant breaks the build here. The rest of the body
@@ -466,6 +459,15 @@ private fun StudioNodeCard(
 @Composable
 private fun PocketAndFlowCard(vm: StudioViewModel) {
     val state by vm.uiState.collectAsStateWithLifecycle()
+    // P5: exhaustive resolution; this card only needs the content — the
+    // error banner lives on the main screen. `when (val s = state)`:
+    // `state` is a delegated property, which the compiler will not
+    // smart-cast — the fresh local `s` it is.
+    val content: StudioViewModel.UiState.Ready = when (val s = state) {
+        is StudioViewModel.UiState.Loading -> s.content
+        is StudioViewModel.UiState.Ready -> s
+        is StudioViewModel.UiState.Error -> s.content
+    }
     val running by vm.metronomeRunning.collectAsStateWithLifecycle()
     val metronomeBeat by vm.metronomeBeat.collectAsStateWithLifecycle()
     val speechBeat by vm.activeBeatIndex.collectAsStateWithLifecycle()
