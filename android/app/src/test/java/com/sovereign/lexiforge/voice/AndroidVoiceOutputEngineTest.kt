@@ -383,4 +383,109 @@ class AndroidVoiceOutputEngineTest {
         assertEquals(listOf("mel", "an", "chol", "y", "an", "chol", "y"), spoken.map { it.second })
         engine.stop()
     }
+
+    // S4: speakFlowBar guards its contract up front: exactly four beats,
+    // every rate finite. The require()s throw synchronously, before any
+    // focus/TTS work, so a bad call is a programming error, not a silent
+    // short bar.
+    @Test fun `speakFlowBar requires exactly four beats and finite rates`() = runTest {
+        val engine = engine()
+        assertThrows(IllegalArgumentException::class.java) {
+            engine.speakFlowBar(listOf("one" to 1f, "two" to 1f, "three" to 1f), 92)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            engine.speakFlowBar(List(5) { "word" to 1f }, 92)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            engine.speakFlowBar(emptyList(), 92)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            engine.speakFlowBar(listOf("one" to 1f, "two" to Float.NaN, "three" to 1f, "four" to 1f), 92)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            engine.speakFlowBar(listOf("one" to 1f, "two" to 1f, "three" to 1f, "four" to Float.POSITIVE_INFINITY), 92)
+        }
+        assertFalse(engine.isSpeaking.value)
+    }
+
+    // S4: the flow tempo is the BPM coerced into 60..180 — the metronome
+    // restarts at the coerced tempo, so an out-of-range BPM must not leak
+    // through to onFlowStart.
+    @Test fun `speakFlowBar coerces bpm into 60 to 180 for the flow start tempo`() = runTest {
+        val tempos = mutableListOf<Int>()
+        fun tempoEngine(): AndroidVoiceOutputEngine {
+            every { tts.speak(any<String>(), any(), any(), any()) } answers {
+                spoken += Triple(testScheduler.currentTime, firstArg(), arg(3))
+                TextToSpeech.SUCCESS
+            }
+            val engine = AndroidVoiceOutputEngine(
+                soundscape = mockk(relaxed = true),
+                focus = focus,
+                ttsFactory = { initialize = it; tts },
+                paramsFactory = { mockk<Bundle>(relaxed = true) },
+                onFlowStart = { tempos += it },
+                onFocusDenied = {},
+                clock = { testScheduler.currentTime },
+                scope = backgroundScope,
+            )
+            initialize(TextToSpeech.SUCCESS)
+            return engine
+        }
+        tempoEngine().speakFlowBar(List(4) { "word" to 1f }, 30)
+        runCurrent()
+        tempoEngine().speakFlowBar(List(4) { "word" to 1f }, 300)
+        runCurrent()
+        tempoEngine().speakFlowBar(List(4) { "word" to 1f }, 92)
+        runCurrent()
+        assertEquals(listOf(60, 180, 92), tempos)
+    }
+
+    // S4: setSoundItOutRate clamps into 0.45..0.80 — the slow rate the
+    // syllables are actually spoken at. The default 0.58f is covered by
+    // the soundItOut test above; these pin the two clamps and a mid value.
+    @Test fun `setSoundItOutRate clamps below and above its range`() = runTest {
+        val engine = engine()
+        engine.setSoundItOutRate(0.1f)
+        engine.soundItOut(listOf("mel", "an"))
+        runCurrent()
+        verify { tts.setSpeechRate(0.45f) }
+
+        val engine2 = engine()
+        engine2.setSoundItOutRate(2.0f)
+        engine2.soundItOut(listOf("mel", "an"))
+        runCurrent()
+        verify { tts.setSpeechRate(0.80f) }
+
+        val engine3 = engine()
+        engine3.setSoundItOutRate(0.6f)
+        engine3.soundItOut(listOf("mel", "an"))
+        runCurrent()
+        verify { tts.setSpeechRate(0.6f) }
+    }
+
+    // S4: blank normal speech is a no-op — no focus acquire, no TTS call,
+    // no speaking state. (enqueue() still stops any previous utterance,
+    // which is why this asserts acquire/speak/isSpeaking, not focus.)
+    @Test fun `speakNormal with blank text speaks nothing and acquires no focus`() = runTest {
+        val engine = engine()
+        engine.speakNormal("   ")
+        runCurrent()
+        assertFalse(engine.isSpeaking.value)
+        verify(exactly = 0) { focus.acquire() }
+        verify(exactly = 0) { tts.speak(any<String>(), any(), any(), any()) }
+    }
+
+    // S4: release() stops a running flow and shuts TTS down — the engine
+    // is unusable afterwards (initializationFailed), so a later speak is
+    // dropped instead of resurrecting it.
+    @Test fun `release stops a running flow and shuts down TTS`() = runTest {
+        val engine = engine()
+        engine.speakFlowBar(List(4) { "word" to 1f }, 92)
+        runCurrent()
+        assertTrue(engine.isSpeaking.value)
+        engine.release()
+        assertFalse(engine.isSpeaking.value)
+        assertEquals(-1, engine.activeBeatIndex.value)
+        verify { tts.shutdown() }
+    }
 }
