@@ -8,8 +8,10 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Rule
@@ -189,6 +191,64 @@ class LexiconDownloadManagerTest {
         }
         repo.invalidate()
     }
+
+    // -- MB-P2: MockWebServer redirect-behaviour evidence for OE-M3 -------
+    //
+    // Tests only — no production-code change. Records what OkHttp 4.12.0
+    // actually does with the production default client (followRedirects
+    // left at its default), before any redirect fix is designed.
+
+    @Test fun `MB-P2 cross-host redirect is followed and carries no credentials`() = runTest {
+        val filesDir = temporary.newFolder("files_redirect")
+        createLexiconDb(File(filesDir, "lexicon.db"), tag = "good-seed")
+
+        val candidateDb = temporary.newFile("candidate-redirect.db")
+        createLexiconDb(candidateDb, tag = "mobile-slim-redirect")
+        val gzBytes = gzipFileBytes(candidateDb)
+        val digest = sha256(gzBytes)
+
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+        MockWebServer().use { origin ->
+            MockWebServer().use { target ->
+                target.enqueue(MockResponse().setBody(Buffer().write(gzBytes)))
+                target.start()
+                origin.dispatcher = object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse =
+                        MockResponse().setResponseCode(302)
+                            .addHeader("Location", target.url("/lexicon_slim.db.gz").toString())
+                }
+                origin.start()
+                // Production default client (no client override): the
+                // behaviour observed here is the shipped client's.
+                val manager = LexiconDownloadManager(
+                    context = mockContext(filesDir),
+                    repository = repo,
+                    tierSpecs = mapOf(
+                        LexiconTier.SLIM to LexiconSourceSpec(
+                            assetUrl = origin.url("/lexicon_slim.db.gz").toString(),
+                            expectedCompressedBytes = gzBytes.size.toLong(),
+                            expectedSha256 = digest,
+                            requiredFreeMb = LexiconTier.SLIM.requiredFreeMb,
+                        ),
+                    ),
+                )
+                val result = manager.downloadLexicon(LexiconTier.SLIM)
+                // (a) the redirect was followed all the way through to a
+                // verified, installed lexicon — the download did not fail
+                // at the redirect, it consumed the target's bytes.
+                assertTrue("Expected success, got ${result.exceptionOrNull()}", result.isSuccess)
+                assertEquals("mobile-slim-redirect", repo.readMeta()["profile"])
+                assertEquals(1, origin.requestCount)
+                assertEquals(1, target.requestCount)
+                // (c) the lexicon path sends no Authorization (or any
+                // credential) at all, so nothing sensitive can leak
+                // across the redirect to the unexpected host.
+                assertNull(target.takeRequest().getHeader("Authorization"))
+            }
+        }
+        repo.invalidate()
+    }
+
 
     @Test fun `wrong schema_version is rejected and old DB is preserved`() = runTest {
         val filesDir = temporary.newFolder("files_wrong_schema")
@@ -903,3 +963,4 @@ class LexiconDownloadManagerTest {
         repo.invalidate()
     }
 }
+

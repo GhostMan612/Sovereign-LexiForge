@@ -4,8 +4,15 @@
 package com.sovereign.lexiforge.ai
 
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
+import java.security.KeyStore
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -236,4 +243,138 @@ class OpenAiCompatibleLlmProviderTest {
         assertSame(HttpClients.shared.connectionPool, HttpClients.lexicon().connectionPool)
         assertSame(HttpClients.shared.connectionPool, HttpClients.model().connectionPool)
     }
+    // -- MB-P2: MockWebServer redirect-behaviour evidence for OE-M3 -------
+    //
+    // Tests only — no production-code change. Each test records what
+    // OkHttp 4.12.0 actually does with the production default client
+    // (followRedirects / followSslRedirects left at their defaults),
+    // before any redirect fix is designed. The observed behaviour is
+    // asserted, not assumed: if OkHttp ever changes, these tests fail
+    // loudly instead of silently re-documenting a stale assumption.
+
+    @Test fun `MB-P2 cross-host redirect is followed and Authorization is stripped`() = runBlocking {
+        MockWebServer().use { origin ->
+            MockWebServer().use { target ->
+                target.enqueue(MockResponse().setBody(CHAT_RESPONSE))
+                target.start()
+                origin.dispatcher = object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse =
+                        MockResponse().setResponseCode(302)
+                            .addHeader("Location", target.url("/v1/chat/completions").toString())
+                }
+                origin.start()
+                // Production default client (no client override): the
+                // behaviour observed here is the shipped client's.
+                val provider = OpenAiCompatibleLlmProvider(
+                    baseUrl = origin.url("/v1").toString(),
+                    apiKey = "test-key-123",
+                )
+                val response = provider.complete("Compose a hook", "{}", emptyList())
+                assertEquals("A short grounded reply.", response.content)
+                // (a) the cross-host redirect was followed, exactly once.
+                assertEquals(1, origin.requestCount)
+                assertEquals(1, target.requestCount)
+                // (c) the origin saw the Bearer key, the cross-host
+                // follow-up did not: OkHttp 4.12.0 strips Authorization
+                // on a redirect to a different host (here a different
+                // port counts as a different host).
+                assertEquals(
+                    "Bearer test-key-123",
+                    origin.takeRequest().getHeader("Authorization"),
+                )
+                assertNull(target.takeRequest().getHeader("Authorization"))
+            }
+        }
+    }
+
+    @Test fun `MB-P2 https to http downgrade is followed and Authorization is stripped`() = runBlocking {
+        MockWebServer().use { plain ->
+            plain.enqueue(MockResponse().setBody(CHAT_RESPONSE))
+            plain.start()
+            val tls = TlsFixture(temporary.newFolder("tls-keystore"))
+            tls.server.use { https ->
+                https.dispatcher = object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse =
+                        MockResponse().setResponseCode(302)
+                            .addHeader("Location", plain.url("/v1/chat/completions").toString())
+                }
+                https.start()
+                // Test-only TLS trust for the self-signed fixture cert.
+                // The client mirrors the production LLM client's timeouts
+                // exactly (30/120/120/180 s); only the trust store differs,
+                // and redirect following does not depend on it.
+                val provider = OpenAiCompatibleLlmProvider(
+                    baseUrl = https.url("/v1").toString(),
+                    apiKey = "test-key-123",
+                    client = tls.trustingClient(),
+                )
+                val response = provider.complete("Compose a hook", "{}", emptyList())
+                assertEquals("A short grounded reply.", response.content)
+                // (b) the https -> http downgrade was followed, exactly once.
+                assertEquals(1, https.requestCount)
+                assertEquals(1, plain.requestCount)
+                assertEquals(
+                    "Bearer test-key-123",
+                    https.takeRequest().getHeader("Authorization"),
+                )
+                // The downgrade also strips Authorization (the scheme
+                // change makes it a different connection for OkHttp).
+                assertNull(plain.takeRequest().getHeader("Authorization"))
+            }
+        }
+    }
+
+    /**
+     * MB-P2: an https MockWebServer backed by a fresh keytool-generated
+     * self-signed localhost certificate, plus an OkHttpClient builder
+     * that trusts it. No key material is committed: the keystore is
+     * generated per test run in a TemporaryFolder and deleted with it.
+     * keytool ships with every JDK (including the CI Temurin build) and
+     * is located via `java.home`, falling back to PATH.
+     */
+    private class TlsFixture(keystoreDir: File) {
+        val server = MockWebServer()
+        private val sslContext: SSLContext
+        private val trustManager: X509TrustManager
+
+        init {
+            val keystoreFile = File(keystoreDir, "test.p12")
+            val password = "lexiforge-test".toCharArray()
+            val keytool = File(System.getProperty("java.home"), "bin/keytool")
+                .takeIf { it.exists() }?.absolutePath ?: "keytool"
+            val process = ProcessBuilder(
+                keytool,
+                "-genkeypair", "-alias", "localhost", "-keyalg", "RSA", "-keysize", "2048",
+                "-validity", "1", "-keystore", keystoreFile.absolutePath, "-storetype", "PKCS12",
+                "-storepass", "lexiforge-test", "-keypass", "lexiforge-test",
+                "-dname", "CN=localhost", "-ext", "SAN=dns:localhost,ip:127.0.0.1",
+                "-noprompt",
+            ).redirectErrorStream(true).start()
+            val output = process.inputStream.bufferedReader().readText()
+            assertEquals("keytool must generate the test keystore: $output", 0, process.waitFor())
+            val keystore = KeyStore.getInstance("PKCS12").apply {
+                FileInputStream(keystoreFile).use { load(it, password) }
+            }
+            val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+                .apply { init(keystore, password) }
+            val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+                .apply { init(keystore) }
+            trustManager = tmf.trustManagers.filterIsInstance<X509TrustManager>().first()
+            sslContext = SSLContext.getInstance("TLS").apply {
+                init(kmf.keyManagers, tmf.trustManagers, null)
+            }
+            server.useHttps(sslContext.socketFactory, false)
+        }
+
+        /** Production LLM timeouts (30/120/120/180 s) + fixture trust. */
+        fun trustingClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(120, TimeUnit.SECONDS)
+            .callTimeout(180, TimeUnit.SECONDS)
+            .sslSocketFactory(sslContext.socketFactory, trustManager)
+            .build()
+    }
+
 }
+
