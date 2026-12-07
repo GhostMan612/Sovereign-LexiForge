@@ -79,7 +79,7 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private const val SEED_NODE_ID = -1L
+private val SEED_NODE_ID = EtymologyNodeId(-1)
 
 // GX-m6 (Q3): era-ring radii hoisted out of the per-frame Canvas draw —
 // the old code allocated listOf(50f, 100f, 150f, 200f) on every frame.
@@ -89,7 +89,7 @@ private data class CanvasNode(
     val node: EtymologyNode,
     val position: Offset,
     val isAncestor: Boolean,
-    val parentId: Long? = null,
+    val parentId: EtymologyNodeId? = null,
 )
 
 // Room around the outermost nodes so labels and era crests stay on-canvas too.
@@ -241,7 +241,7 @@ fun EtymologyMapScreen(
     val labelDyAncestorPx = with(density) { 18.dp.toPx() }
     val labelDyCousinPx = with(density) { 12.dp.toPx() }
     val labelLayouts = remember(content.seedWord, ancestors, content.bloomedCousins) {
-        val layouts = mutableMapOf<Long, TextLayoutResult>()
+        val layouts = mutableMapOf<EtymologyNodeId, TextLayoutResult>()
         fun measure(node: EtymologyNode, isAncestor: Boolean) {
             layouts[node.id] = textMeasurer.measure(
                 text = AnnotatedString(node.lemma),
