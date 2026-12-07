@@ -13,7 +13,9 @@ every tool content is "ok: <payload>", "ok: empty — <sentence>" when the
 lexicon has nothing, or "error: <tool>:<code> — <sentence>. Fix: <hint>."
 -- plain compact strings, not JSON. trace_etymology returns
 "ok: <chain> | summary: <summary>", find_rhymes returns
-"ok: <comma-joined lemmas>", pin_to_mindmap returns "ok: pinned:<word>".
+"ok: <comma-joined 'lemma (TIER)' items>" (MC-3: PERFECT / TAIL /
+SLANT, most similar first), pin_to_mindmap returns "ok: pinned:<word>".
+The bare lemma (before " (TIER)") is what pin_to_mindmap takes.
 A capped payload carries a " | truncated: …" suffix. The earlier dataset
 taught trace_etymology returning {"word","summary"} JSON, which the runtime
 never returns -- the model could not ground its reply in the tool result.
@@ -164,20 +166,32 @@ def root_cousins(cur, word_id, limit=10):
     return out
 
 
-def rhymes_for(cur, lemma, r_tail):
-    """Runtime find_rhymes result: comma-joined lemmas, up to 6."""
-    if not r_tail:
+def rhymes_for(cur, lemma, r_primary, r_tail, r_vowels):
+    """Runtime find_rhymes result: up to 6 (lemma, tier) pairs, tiered
+    PERFECT / TAIL / SLANT by the runtime rule (primary-key match / tail
+    match / vowel-skeleton match), most similar first — tier, then
+    lowercase, then frequency, as LexiconRepository.findRhymes ranks
+    them. The tool content joins them as 'lemma (TIER)'; the bare lemma
+    (first element) is what pin_to_mindmap takes."""
+    if not (r_primary or r_tail or r_vowels):
         return []
-    return [
-        r[0]
-        for r in cur.execute(
-            """SELECT DISTINCT w.lemma FROM phonetics p
-               JOIN words w ON w.id = p.word_id
-               WHERE p.rhyme_key_tail = ? AND w.lemma_lower != ?
-               ORDER BY w.freq_rank ASC LIMIT 6""",
-            (r_tail, lemma.lower()),
-        ).fetchall()
-    ]
+    rows = cur.execute(
+        """SELECT w.lemma AS lemma,
+                  MIN(CASE WHEN p.rhyme_key_primary = ? THEN 1
+                           WHEN p.rhyme_key_tail = ? THEN 2 ELSE 3 END) AS tier_num,
+                  CASE WHEN w.lemma = w.lemma_lower THEN 0 ELSE 1 END AS is_upper,
+                  MIN(w.freq_rank) AS freq_rank
+           FROM phonetics p
+           JOIN words w ON w.id = p.word_id
+           WHERE (p.rhyme_key_primary = ? OR p.rhyme_key_tail = ? OR p.tail_vowels = ?)
+             AND w.lemma_lower != ?
+           GROUP BY w.lemma_lower
+           ORDER BY tier_num ASC, is_upper ASC, freq_rank ASC
+           LIMIT 6""",
+        (r_primary, r_tail, r_primary, r_tail, r_vowels, lemma.lower()),
+    ).fetchall()
+    tiers = {1: "PERFECT", 2: "TAIL", 3: "SLANT"}
+    return [(lemma_out, tiers[tier_num]) for lemma_out, tier_num, _, _ in rows]
 
 
 def lookup_word_result(cur, wid, lemma, pos, syl, first_def, etym_summary):
@@ -243,7 +257,8 @@ def main():
         """SELECT w.id, w.lemma, w.pos, w.syllable_count,
                   (SELECT s.definition FROM senses s WHERE s.word_id = w.id
                    ORDER BY s.sense_order ASC LIMIT 1) AS first_definition,
-                  w.etymology_summary, p.rhyme_key_tail
+                  w.etymology_summary, p.rhyme_key_primary,
+                  p.rhyme_key_tail, p.tail_vowels
            FROM words w
            LEFT JOIN phonetics p ON p.word_id = w.id AND p.pron_variant = 0
            WHERE w.etymology_summary IS NOT NULL
@@ -255,7 +270,7 @@ def main():
     random.Random(args.seed).shuffle(rows)
     written = 0
     with open(args.out, "w", encoding="utf-8") as fh:
-        for row_idx, (wid, lemma, pos, syl, first_def, etym_summary, r_tail) in enumerate(rows):
+        for row_idx, (wid, lemma, pos, syl, first_def, etym_summary, r_primary, r_tail, r_vowels) in enumerate(rows):
             if written >= args.samples:
                 break
             if not (etym_summary or "").strip():
@@ -310,7 +325,7 @@ def main():
             if second is None and row_idx % 7 == 0:
                 second = ("define", None)
             if second is None:
-                rhymes = rhymes_for(cur, lemma, r_tail)
+                rhymes = rhymes_for(cur, lemma, r_primary, r_tail, r_vowels)
                 second = ("rhyme", rhymes) if len(rhymes) >= 3 else ("rhyme_empty", rhymes)
 
             kind, payload = second
@@ -410,17 +425,17 @@ def main():
                             "role": "tool",
                             "tool_call_id": rhyme_call_id,
                             "name": "find_rhymes",
-                            "content": "ok: " + ",".join(rhymes),
+                            "content": "ok: " + ",".join(f"{r_lemma} ({tier})" for r_lemma, tier in rhymes),
                         },
                         {
                             "role": "tool",
                             "tool_call_id": pin_call_id,
                             "name": "pin_to_mindmap",
-                            "content": f"ok: pinned:{rhymes[0]}",
+                            "content": f"ok: pinned:{rhymes[0][0]}",
                         },
                         {
                             "role": "assistant",
-                            "content": f"Strong rhymes for '{lemma}' include {', '.join(rhymes[:4])}. I pinned '{rhymes[0]}' to your mind map.",
+                            "content": f"Strong rhymes for '{lemma}' include {', '.join(r_lemma for r_lemma, _ in rhymes[:4])}. I pinned '{rhymes[0][0]}' to your mind map.",
                         },
                     ]
                 }
@@ -430,7 +445,7 @@ def main():
                 rhymes = payload
                 rhyme_call_id = f"call_rhyme_{wid}"
                 if rhymes:
-                    reply = f"Rhymes for '{lemma}' include {', '.join(rhymes)}."
+                    reply = f"Rhymes for '{lemma}' include {', '.join(r_lemma for r_lemma, _ in rhymes)}."
                 else:
                     reply = f"I couldn't find rhymes for '{lemma}' in the lexicon."
                 example = {
@@ -453,7 +468,7 @@ def main():
                             "role": "tool",
                             "tool_call_id": rhyme_call_id,
                             "name": "find_rhymes",
-                            "content": "ok: " + ",".join(rhymes)
+                            "content": "ok: " + ",".join(f"{r_lemma} ({tier})" for r_lemma, tier in rhymes)
                             if rhymes
                             else f"ok: empty — no rhymes found for '{lemma}' in the lexicon",
                         },

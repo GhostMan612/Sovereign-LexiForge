@@ -300,7 +300,13 @@ class AiOrchestrator(
         }
         return when (domain) {
             LexiconDomain.RHYME -> {
+                // MC-3: the tool result labels tiers ("lemma (TIER)");
+                // the deterministic reply and the chips use bare lemmas —
+                // a chip must be a tappable word and TTS reads the reply
+                // aloud. The tiers stay visible to the model in the tool
+                // result itself, which is what MC-M6 asked for.
                 val rhymes = ToolResult.listItems(result)
+                    .map { ToolResult.bareLemma(it) }
                     .distinctBy { it.lowercase(Locale.ROOT) }
                 if (rhymes.isEmpty()) {
                     AssistantTurn("No rhymes found for $word in lexicon.", suggestedWords = listOf(word))

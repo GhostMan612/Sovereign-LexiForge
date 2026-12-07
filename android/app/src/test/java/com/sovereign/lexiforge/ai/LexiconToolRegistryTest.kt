@@ -365,10 +365,29 @@ class LexiconToolRegistryTest {
         val result = registry.execute(ToolCall("find_rhymes", mapOf("word" to "melancholy")))
         assertTrue(result.contains(" | truncated: more than 20 rhymes exist; showing the first 20"))
         assertEquals(20, ToolResult.listItems(result).size)
-        assertEquals("rhyme1", ToolResult.listItems(result).first())
-        assertEquals("rhyme20", ToolResult.listItems(result).last())
+        assertEquals("rhyme1 (PERFECT)", ToolResult.listItems(result).first())
+        assertEquals("rhyme20 (PERFECT)", ToolResult.listItems(result).last())
     }
 
+
+    // MC-3 (MC-M6): every rhyme carries its tier, most similar first —
+    // the description promises PERFECT / TAIL / SLANT and the result
+    // used to discard that work with bare lemmas.
+    @Test
+    fun `find_rhymes labels every result with its tier`() = runTest {
+        val matches = listOf(
+            RhymeMatch(WordId(1), "holly", 2, "10", RhymeTier.PERFECT),
+            RhymeMatch(WordId(2), "molly", 2, "10", RhymeTier.TAIL),
+            RhymeMatch(WordId(3), "jolly", 2, "10", RhymeTier.SLANT),
+        )
+        every { lexicon.findRhymes("melancholy", null, 21) } returns matches
+        val result = registry.execute(ToolCall("find_rhymes", mapOf("word" to "melancholy")))
+        assertEquals("ok: holly (PERFECT),molly (TAIL),jolly (SLANT)", result)
+        assertEquals(
+            listOf("holly (PERFECT)", "molly (TAIL)", "jolly (SLANT)"),
+            ToolResult.listItems(result),
+        )
+    }
     @Test
     fun `reverse_search flags truncation and shows exactly the first 15`() = runTest {
         val hits = (1..16).map { n -> WordId(n.toLong()) to "hit$n" }

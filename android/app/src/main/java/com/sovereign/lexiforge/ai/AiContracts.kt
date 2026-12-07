@@ -94,6 +94,15 @@ object ToolResult {
         return payload.substringBefore(TRUNCATED_MARKER)
             .split(",").map { it.trim() }.filter { it.isNotBlank() }
     }
+
+    /**
+     * MC-3: `find_rhymes` items are `"lemma (TIER)"`. The bare lemma
+     * before the tier suffix — what word chips and spoken replies use
+     * (a chip must be a tappable word, and TTS reads the reply aloud).
+     * A plain lemma without a suffix passes through unchanged, so
+     * pre-tier results keep working.
+     */
+    fun bareLemma(item: String): String = item.substringBefore(" (").trim()
 }
 
 /** One LLM turn: either prose, tool calls, or both. */
