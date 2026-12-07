@@ -1,0 +1,215 @@
+// Copyright (c) 2026 Glenn Lee Clark IV
+// SPDX-License-Identifier: MIT
+
+package com.sovereign.lexiforge.data.lexicon
+
+import android.content.Context
+import io.mockk.every
+import io.mockk.mockk
+import java.io.File
+import java.sql.DriverManager
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+/**
+ * S3: JVM boundary-matrix pack for [LexiconRepository] inputs. The harness
+ * is the [DossierViewModelTest] JDBC pattern (real SQLite file, mocked
+ * [LexiconDatabase] delegating to it) with the schema subset these methods
+ * touch, plus phonetics rows so [findRhymes] has something to match and
+ * empty etymology tables so [traceEtymology]/[findRootCousins] run.
+ *
+ * Every expectation was read off the implementation:
+ *
+ * - [lookupDossier] lowercases but does not trim, and binds the lemma, so
+ *   "CORDIAL" finds cordial, " cordial " finds nothing, and a
+ *   SQL-injection string returns null with the table intact;
+ * - [lookupSyllableCounts] returns early on empty/blank-only input and
+ *   chunks at [LexiconRepository.MAX_BULK_LOOKUP_WORDS] (500), so 601
+ *   distinct words still resolve the one known word;
+ * - [findRhymes] binds `limit` into `LIMIT ?`: 0 returns nothing, -1 is
+ *   SQLite's "no limit" and returns every match, and a syllable count no
+ *   word has returns nothing;
+ * - [reverseSearch] guards `limit <= 0` and blank queries up front, and
+ *   its FTS path finds the sense text;
+ * - [wordOfTheDay] indexes with `Math.floorMod`, so [Long.MIN_VALUE],
+ *   -1, and [Long.MAX_VALUE] all pick a valid candidate instead of
+ *   crashing on a negative index;
+ * - [traceEtymology]/[findRootCousins]/[getOntology] return empty lists
+ *   for unknown or negative ids, and [findRootCousins] guards
+ *   `limit <= 0` up front.
+ */
+class LexiconRepositoryBoundaryTest {
+    @get:Rule val temporary = TemporaryFolder()
+
+    private fun jdbcSqliteOpener(): (File) -> LexiconDatabase = { file ->
+        val connection = DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}")
+        var open = true
+        val db = mockk<LexiconDatabase>(relaxed = true)
+        every { db.isOpen } answers { open }
+        every { db.close() } answers {
+            open = false
+            connection.close()
+        }
+        every { db.rawQuery(any(), any()) } answers {
+            val sql = firstArg<String>()
+            val args = secondArg<Array<String>?>()
+            val rows = mutableListOf<Array<Any?>>()
+            connection.prepareStatement(sql).use { stmt ->
+                args?.forEachIndexed { idx, value -> stmt.setString(idx + 1, value) }
+                stmt.executeQuery().use { rs ->
+                    val cols = rs.metaData.columnCount
+                    while (rs.next()) {
+                        rows += Array(cols) { i -> rs.getObject(i + 1) }
+                    }
+                }
+            }
+            materializedCursor(rows)
+        }
+        db
+    }
+
+    private fun materializedCursor(rows: List<Array<Any?>>): LexiconCursor {
+        var index = -1
+        val cursor = mockk<LexiconCursor>(relaxed = true)
+        every { cursor.moveToFirst() } answers {
+            if (rows.isEmpty()) false else {
+                index = 0
+                true
+            }
+        }
+        every { cursor.moveToNext() } answers {
+            if (index + 1 < rows.size) {
+                index += 1
+                true
+            } else {
+                false
+            }
+        }
+        every { cursor.getString(any()) } answers { rows[index][firstArg()]?.toString() }
+        every { cursor.getLong(any()) } answers { (rows[index][firstArg()] as Number).toLong() }
+        every { cursor.getInt(any()) } answers { (rows[index][firstArg()] as Number).toInt() }
+        every { cursor.isNull(any()) } answers { rows[index][firstArg()] == null }
+        return cursor
+    }
+
+    private fun buildRepository(): LexiconRepository {
+        val filesDir = temporary.newFolder()
+        val dbFile = File(filesDir, "lexicon.db")
+        DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}").use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("CREATE TABLE db_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                st.execute("CREATE TABLE words (id INTEGER PRIMARY KEY, lemma TEXT NOT NULL, lemma_lower TEXT NOT NULL, pos TEXT NOT NULL, ipa TEXT, syllable_text TEXT, syllable_count INTEGER, stress_pattern TEXT, freq_rank INTEGER NOT NULL DEFAULT 999999, first_era TEXT, etymology_summary TEXT)")
+                st.execute("CREATE TABLE senses (id INTEGER PRIMARY KEY, word_id INTEGER NOT NULL, sense_order INTEGER NOT NULL, definition TEXT NOT NULL, tags TEXT, example TEXT)")
+                st.execute("CREATE TABLE phonetics (id INTEGER PRIMARY KEY, word_id INTEGER NOT NULL, pron_variant INTEGER NOT NULL DEFAULT 0, arpabet TEXT NOT NULL, rhyme_key_primary TEXT NOT NULL, rhyme_key_tail TEXT NOT NULL, vowel_skeleton TEXT NOT NULL, tail_vowels TEXT NOT NULL, consonant_tail TEXT NOT NULL, onset TEXT NOT NULL)")
+                st.execute("CREATE TABLE ontology_edges (src_word_id INTEGER NOT NULL, dst_word_id INTEGER NOT NULL, rel_type TEXT NOT NULL, source TEXT NOT NULL)")
+                st.execute("CREATE TABLE morphemes (id INTEGER PRIMARY KEY, form TEXT NOT NULL, kind TEXT NOT NULL, origin_lang TEXT, meaning TEXT)")
+                st.execute("CREATE TABLE word_morphemes (word_id INTEGER NOT NULL, morpheme_id INTEGER NOT NULL, position INTEGER NOT NULL)")
+                st.execute("CREATE TABLE doublet_pairs (word_id_a INTEGER NOT NULL, word_id_b INTEGER NOT NULL, shared_root_hint TEXT)")
+                st.execute("CREATE TABLE etymology_nodes (id INTEGER PRIMARY KEY, lang_code TEXT, era_label TEXT, lemma TEXT, gloss TEXT, word_id INTEGER)")
+                st.execute("CREATE TABLE etymology_edges (child_id INTEGER NOT NULL, parent_id INTEGER NOT NULL, rel_type TEXT NOT NULL)")
+                st.execute("CREATE VIRTUAL TABLE lexicon_fts USING fts5(word_id UNINDEXED, lemma, definitions, tokenize = 'porter unicode61')")
+                st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (1, 'cordial', 'Warm and friendly.')")
+                st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (2, 'fragile', 'Easily broken or damaged.')")
+                st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (6, 'petrichor', 'The scent of rain on dry earth.')")
+
+                st.execute("INSERT INTO words VALUES (1, 'cordial', 'cordial', 'adj', '/ˈkɔːr.dʒəl/', 'cor·dial', 2, '10', 100, '14c Latin', 'From Latin cor (heart).')")
+                st.execute("INSERT INTO words VALUES (2, 'fragile', 'fragile', 'adj', '/ˈfrædʒ.əl/', 'frag·ile', 2, '10', 200, '16c Latin', 'From Latin fragilis (easily broken).')")
+                st.execute("INSERT INTO words VALUES (3, 'vigilant', 'vigilant', 'adj', '/ˈvɪdʒ.ɪ.lənt/', 'vig·i·lant', 3, '100', 300, '15c Latin', 'From Latin vigilare (to keep watch).')")
+                st.execute("INSERT INTO words VALUES (6, 'petrichor', 'petrichor', 'noun', '/ˈpɛt.rɪ.kɔːr/', 'pe·tri·chor', 3, '100', 60, '20c English', NULL)")
+                // Same tail key, different primary: cordial/fragile rhyme at TAIL tier.
+                st.execute("INSERT INTO phonetics VALUES (1, 1, 0, 'AO R JH AH L', 'OR JH AH L', 'JH AH L', 'AO AH', 'AH', 'L', 'AO R')")
+                st.execute("INSERT INTO phonetics VALUES (2, 2, 0, 'AE JH AH L', 'AE JH AH L', 'JH AH L', 'AE AH', 'AH', 'L', '')")
+                st.execute("INSERT INTO db_meta VALUES ('word_count', '4')")
+                st.execute("INSERT INTO db_meta VALUES ('schema_version', '2')")
+                st.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (1, 0, 'Warm and friendly.')")
+                st.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (2, 0, 'Easily broken or damaged.')")
+                st.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (6, 0, 'The scent of rain on dry earth.')")
+            }
+        }
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        return LexiconRepository(context, jdbcSqliteOpener())
+    }
+
+    private fun withRepo(block: (LexiconRepository) -> Unit) {
+        val repo = buildRepository()
+        try {
+            block(repo)
+        } finally {
+            repo.invalidate()
+        }
+    }
+
+    @Test fun `lookupDossier is case-insensitive, does not trim, and binds the lemma`() = withRepo { repo ->
+        assertEquals("cordial", repo.lookupDossier("CORDIAL")?.lemma)
+        assertEquals("cordial", repo.lookupDossier("Cordial")?.lemma)
+        assertNull(repo.lookupDossier(" cordial "))
+        assertNull(repo.lookupDossier(""))
+        assertNull(repo.lookupDossier("   "))
+        assertNull(repo.lookupDossier("cordial'; DROP TABLE words;--"))
+        // The injection string was a bound parameter, not SQL: the table
+        // and its rows survive, and the same lookup still works after it.
+        assertEquals("cordial", repo.lookupDossier("cordial")?.lemma)
+        assertEquals("fragile", repo.lookupDossier("fragile")?.lemma)
+    }
+
+    @Test fun `lookupSyllableCounts handles empty, blank, duplicate, and over-chunk input`() = withRepo { repo ->
+        assertTrue(repo.lookupSyllableCounts(emptyList()).isEmpty())
+        assertTrue(repo.lookupSyllableCounts(listOf("", "   ")).isEmpty())
+        val mixed = repo.lookupSyllableCounts(listOf("CORDIAL", "cordial", "fragile", "missing"))
+        assertEquals(setOf("cordial", "fragile"), mixed.keys)
+        assertEquals(2, mixed["cordial"])
+        assertEquals(2, mixed["fragile"])
+        assertTrue("missing" !in mixed)
+        // 601 distinct words crosses the 500-word chunk boundary; the one
+        // known word still resolves and nothing crashes on the chunking.
+        val overChunk = (1..600).map { "word$it" } + "cordial"
+        val chunked = repo.lookupSyllableCounts(overChunk)
+        assertEquals(mapOf("cordial" to 2), chunked)
+    }
+
+    @Test fun `findRhymes limit 0 is empty, limit -1 is unlimited, unknown syllables are empty`() = withRepo { repo ->
+        val rhymes = repo.findRhymes("cordial")
+        assertEquals(listOf("fragile"), rhymes.map { it.lemma })
+        assertEquals(RhymeTier.TAIL, rhymes.single().tier)
+        assertTrue(repo.findRhymes("cordial", limit = 0).isEmpty())
+        assertEquals(listOf("fragile"), repo.findRhymes("cordial", limit = -1).map { it.lemma })
+        assertTrue(repo.findRhymes("cordial", syllables = 99).isEmpty())
+        assertEquals(listOf("fragile"), repo.findRhymes("cordial", syllables = 2).map { it.lemma })
+        assertTrue(repo.findRhymes("nonexistent").isEmpty())
+        assertTrue(repo.findRhymes("").isEmpty())
+    }
+
+    @Test fun `reverseSearch guards empty queries and non-positive limits`() = withRepo { repo ->
+        assertTrue(repo.reverseSearch("").isEmpty())
+        assertTrue(repo.reverseSearch("   ").isEmpty())
+        assertTrue(repo.reverseSearch("scent of rain", limit = 0).isEmpty())
+        assertTrue(repo.reverseSearch("scent of rain", limit = -3).isEmpty())
+        val warm = repo.reverseSearch("warm")
+        assertTrue(warm.any { it.second == "cordial" })
+        val rain = repo.reverseSearch("scent of rain")
+        assertTrue(rain.any { it.second == "petrichor" })
+    }
+
+    @Test fun `wordOfTheDay handles extreme epoch days via floorMod`() = withRepo { repo ->
+        val pool = setOf("cordial", "fragile", "vigilant")
+        assertTrue(repo.wordOfTheDay(Long.MIN_VALUE) in pool)
+        assertTrue(repo.wordOfTheDay(-1L) in pool)
+        assertTrue(repo.wordOfTheDay(Long.MAX_VALUE) in pool)
+        assertTrue(repo.wordOfTheDay(20_001L) in pool)
+    }
+
+    @Test fun `etymology and ontology lookups return empty for unknown or negative ids`() = withRepo { repo ->
+        assertTrue(repo.traceEtymology(-1L).isEmpty())
+        assertTrue(repo.traceEtymology(Long.MAX_VALUE).isEmpty())
+        assertTrue(repo.findRootCousins(-1L).isEmpty())
+        assertTrue(repo.findRootCousins(1L, limit = 0).isEmpty())
+        assertTrue(repo.findRootCousins(1L, limit = -1).isEmpty())
+        assertTrue(repo.getOntology(-1L, "SYN").isEmpty())
+        assertTrue(repo.getOntology(1L, "SYN").isEmpty())
+        assertTrue(repo.getOntology(1L, "BOGUS").isEmpty())
+    }
+}
