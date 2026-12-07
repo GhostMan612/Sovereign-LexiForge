@@ -46,6 +46,12 @@ cmake = "3.22.1"
 benchmark = "1.2.4"
 # PF-7: androidx.test.ext runner for the @RunWith in :microbenchmark.
 test-ext-junit = "1.2.1"
+# PF-5: Macrobenchmark needs UiAutomator (startActivityAndWait) and the
+# target app needs ProfilerInstaller 1.3+ (Macrobenchmark docs, "Set up
+# the app"). uiautomator 2.3.0 / profileinstaller 1.3.1 are the current
+# stable releases; CI resolution is the check.
+uiautomator = "2.3.0"
+profileinstaller = "1.3.1"
 
 [libraries]
 compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "compose-bom" }
@@ -80,7 +86,14 @@ sqlite-jdbc = { group = "org.xerial", name = "sqlite-jdbc", version.ref = "sqlit
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 turbine = { group = "app.cash.turbine", name = "turbine", version.ref = "turbine" }
 benchmark-junit4 = { group = "androidx.benchmark", name = "benchmark-junit4", version.ref = "benchmark" }
+# PF-5: MacrobenchmarkRule + BaselineProfileRule live in benchmark-macro-junit4
+# (same 1.2.4 pin as benchmark-junit4).
+benchmark-macro-junit4 = { group = "androidx.benchmark", name = "benchmark-macro-junit4", version.ref = "benchmark" }
 test-ext-junit = { group = "androidx.test.ext", name = "junit", version.ref = "test-ext-junit" }
+# PF-5: UiAutomator (MacrobenchmarkScope.startActivityAndWait) and
+# ProfilerInstaller (target-app dependency, Macrobenchmark docs).
+uiautomator = { group = "androidx.test.uiautomator", name = "uiautomator", version.ref = "uiautomator" }
+profileinstaller = { group = "androidx.profileinstaller", name = "profileinstaller", version.ref = "profileinstaller" }
 
 [plugins]
 agp = { id = "com.android.application", version.ref = "agp" }
@@ -95,4 +108,11 @@ ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 # the classpath with an unknown version" (CI run 47732446481).
 # Versionless resolves to the version already on the classpath (8.7.2).
 agp-library = { id = "com.android.library" }
+# PF-5: com.android.test is a third plugin ID in the same AGP artifact;
+# versionless for the same reason as agp-library above.
+agp-test = { id = "com.android.test" }
 benchmark = { id = "androidx.benchmark", version.ref = "benchmark" }
+# PF-5: Baseline Profile Gradle plugin. Tracks the benchmark library
+# version (1.2.4); applied to :app (generate task) and to
+# :macrobenchmark (generator module).
+baselineprofile = { id = "androidx.baselineprofile", version.ref = "benchmark" }
