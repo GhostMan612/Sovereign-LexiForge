@@ -10,11 +10,9 @@ import io.mockk.just
 import io.mockk.mockk
 import io.mockk.runs
 import io.mockk.verify
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.Rule
@@ -341,39 +339,193 @@ class AiOrchestratorTest {
         assertTrue(capturedContext[1].length <= ToolContextBudget.LITE_CONTEXT_BUDGET_CHARS)
     }
 
-    // R6: offline pre-flight — the cloud turn fails at once, the LLM is never called.
-    @Test fun `offline preflight throws Offline before any LLM call`() = runTest {
+    // -- MB-P1: hop-loop failure budget (Glenn's rule: 2) ------------------
+    // Adapted to the MC-2 envelope: a thrown tool failure surfaces as an
+    // `error: <tool>:exception` envelope (the exception message is never
+    // leaked into the model context), and every registry error code is
+    // deterministic for the same call + args.
+
+    @Test fun `retryable tool failure is executed at most twice per turn`() = runTest {
         coEvery { router.tryHandle(any()) } returns null
-        val gated = AiOrchestrator(router, tools, llm, connectivityCheck = { false })
-        try {
-            gated.handleUserUtterance("define heart")
-            fail("expected LlmFailureException")
-        } catch (e: LlmFailureException) {
-            assertTrue(e.failure is NetResult.Offline)
-        }
-        coVerify(exactly = 0) { llm.complete(any(), any(), any()) }
+        val call = ToolCall("find_rhymes", mapOf("word" to "night"))
+        coEvery { llm.complete(any(), any(), any()) } returnsMany listOf(
+            LlmResponse(toolCalls = listOf(call)),
+            LlmResponse(toolCalls = listOf(call)),
+            LlmResponse(toolCalls = listOf(call)),
+            LlmResponse(toolCalls = listOf(call)),
+            LlmResponse(content = "done"),
+        )
+        coEvery { tools.execute(call) } throws RuntimeException("boom")
+
+        val result = orchestrator.handleUserUtterance("give me rhymes")
+        assertEquals("done", result.spokenReply)
+        // 2 real executions, then 2 budget markers — the model kept
+        // re-emitting the call, but it was never executed a third time.
+        coVerify(exactly = 2) { tools.execute(call) }
+        assertEquals(4, result.toolEvents.size)
+        assertEquals(2, result.toolEvents.count { it.contains("error: find_rhymes:exception") })
+        assertEquals(2, result.toolEvents.count { it.contains("retry_budget_exhausted") })
+        assertTrue(result.toolEvents.none { it.contains("not_retryable") })
     }
 
-    @Test fun `online preflight lets the turn through`() = runTest {
+    @Test fun `non-retryable tool failure is executed once per turn`() = runTest {
         coEvery { router.tryHandle(any()) } returns null
-        val gated = AiOrchestrator(router, tools, llm, connectivityCheck = { true })
-        coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(content = "online answer")
-        val result = gated.handleUserUtterance("define heart")
-        assertEquals("online answer", result.spokenReply)
+        val call = ToolCall("bogus_tool", mapOf("word" to "melancholy"))
+        coEvery { llm.complete(any(), any(), any()) } returnsMany listOf(
+            LlmResponse(toolCalls = listOf(call)),
+            LlmResponse(toolCalls = listOf(call)),
+            LlmResponse(toolCalls = listOf(call)),
+            LlmResponse(toolCalls = listOf(call)),
+            LlmResponse(content = "done"),
+        )
+        coEvery { tools.execute(call) } returns
+            "error: bogus_tool:unknown_tool — 'bogus_tool' is not one of the 11 tools. " +
+            "Fix: call one of the tools."
+
+        val result = orchestrator.handleUserUtterance("do the bogus thing")
+        assertEquals("done", result.spokenReply)
+        coVerify(exactly = 1) { tools.execute(call) }
+        assertEquals(4, result.toolEvents.size)
+        assertEquals(1, result.toolEvents.count { it.contains("error: bogus_tool:unknown_tool") })
+        assertEquals(3, result.toolEvents.count { it.contains("not_retryable") })
     }
 
-    // R6: turn deadline — a hung endpoint ends the turn at the cap, stops
-    // the native generation, and does not surface as a cancellation.
-    @Test fun `hung turn ends at the deadline with a timeout message`() = runTest {
+    @Test fun `deterministic lookup miss is executed once per turn`() = runTest {
         coEvery { router.tryHandle(any()) } returns null
-        every { llm.cancelGeneration() } just runs
-        coEvery { llm.complete(any(), any(), any()) } coAnswers {
-            delay(10_000)
-            LlmResponse(content = "too slow")
-        }
-        val timed = AiOrchestrator(router, tools, llm, turnTimeoutMs = 100)
-        val result = timed.handleUserUtterance("define heart")
-        assertTrue(result.spokenReply.contains("took too long"))
-        verify(exactly = 1) { llm.cancelGeneration() }
+        val call = ToolCall("lookup_word", mapOf("lemma" to "zebra"))
+        coEvery { llm.complete(any(), any(), any()) } returnsMany listOf(
+            LlmResponse(toolCalls = listOf(call)),
+            LlmResponse(toolCalls = listOf(call)),
+            LlmResponse(toolCalls = listOf(call)),
+            LlmResponse(toolCalls = listOf(call)),
+            LlmResponse(content = "done"),
+        )
+        coEvery { tools.execute(call) } returns
+            "error: lookup_word:not_found — 'zebra' is not in the local lexicon. " +
+            "Fix: check the spelling or try a different word."
+
+        val result = orchestrator.handleUserUtterance("define zebra")
+        assertEquals("done", result.spokenReply)
+        coVerify(exactly = 1) { tools.execute(call) }
+        assertEquals(3, result.toolEvents.count { it.contains("not_retryable") })
+    }
+
+    @Test fun `failure budget leaves normal multi-hop turns unaffected`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        val lookup = ToolCall("lookup_word", mapOf("lemma" to "heart"))
+        val rhymes = ToolCall("find_rhymes", mapOf("word" to "night"))
+        coEvery { llm.complete(any(), any(), any()) } returnsMany listOf(
+            LlmResponse(toolCalls = listOf(lookup)),
+            LlmResponse(toolCalls = listOf(rhymes)),
+            LlmResponse(content = "done"),
+        )
+        coEvery { tools.execute(lookup) } returns "ok: heart (noun, 1 syl): organ"
+        coEvery { tools.execute(rhymes) } returns "ok: light"
+
+        val result = orchestrator.handleUserUtterance("heart rhymes")
+        assertEquals("done", result.spokenReply)
+        coVerify(exactly = 1) { tools.execute(lookup) }
+        coVerify(exactly = 1) { tools.execute(rhymes) }
+        assertEquals(2, result.toolEvents.size)
+        assertTrue(result.toolEvents.none { it.contains("budget_exhausted") || it.contains("not_retryable") })
+    }
+
+    @Test fun `failure budget resets every turn`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        val call = ToolCall("find_rhymes", mapOf("word" to "night"))
+        coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(toolCalls = listOf(call))
+        coEvery { tools.execute(call) } throws RuntimeException("boom")
+
+        orchestrator.handleUserUtterance("give me rhymes")
+        orchestrator.handleUserUtterance("give me rhymes")
+        // 2 executions per turn, not 2 total: the budget is per-turn.
+        coVerify(exactly = 4) { tools.execute(call) }
+    }
+
+    @Test fun `guard does not re-execute a call that failed in prefetch beyond the budget`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        val call = ToolCall("find_rhymes", mapOf("word" to "melancholy"))
+        every { router.detectPrefetch(any(), any()) } returns call
+        coEvery { tools.execute(call) } throws RuntimeException("boom")
+        coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(
+            content = "I don't know.",
+        )
+
+        val result = orchestrator.handleUserUtterance("What rhymes would go with melancholy?")
+        // Prefetch (1) + guard (2, the last allowed attempt) — then the
+        // honest grounded fallback instead of a third execution.
+        coVerify(exactly = 2) { tools.execute(call) }
+        assertEquals(
+            "I couldn't find that in your local lexicon. Try naming the word.",
+            result.spokenReply,
+        )
+    }
+
+    @Test fun `tool failure classification pins the retryable split`() {
+        assertEquals(
+            ToolFailureKind.RETRYABLE,
+            toolFailureKind(
+                ToolResult.error(
+                    "find_rhymes", "exception",
+                    "the find_rhymes tool failed unexpectedly (RuntimeException)",
+                    "retry the request once",
+                ),
+            ),
+        )
+        assertEquals(
+            ToolFailureKind.NON_RETRYABLE,
+            toolFailureKind(
+                ToolResult.error(
+                    "bogus_tool", "unknown_tool",
+                    "'bogus_tool' is not one of the 11 tools",
+                    "call one of the tools",
+                ),
+            ),
+        )
+        assertEquals(
+            ToolFailureKind.NON_RETRYABLE,
+            toolFailureKind(
+                ToolResult.error(
+                    "get_ontology", "unknown_relation",
+                    "'FOO' is not a known relation",
+                    "use one of SYN, ANT, HYPER, HYPO, DERIVED, MERO",
+                ),
+            ),
+        )
+        assertEquals(
+            ToolFailureKind.NON_RETRYABLE,
+            toolFailureKind(
+                ToolResult.error(
+                    "remember_preference", "unavailable",
+                    "creative memory is unavailable on this device",
+                    "save the preference in Mind & Soul settings instead",
+                ),
+            ),
+        )
+        assertEquals(
+            ToolFailureKind.NON_RETRYABLE,
+            toolFailureKind(
+                ToolResult.error(
+                    "lookup_word", "not_found",
+                    "'zebra' is not in the local lexicon",
+                    "check the spelling or try a different word",
+                ),
+            ),
+        )
+        // Legacy bare payloads (a mocked registry, an older caller) keep
+        // their old classification so they can never be misread as success.
+        assertEquals(ToolFailureKind.RETRYABLE, toolFailureKind("tool_error: boom"))
+        assertEquals(ToolFailureKind.NON_RETRYABLE, toolFailureKind("unknown_tool:bogus"))
+        assertEquals(ToolFailureKind.NON_RETRYABLE, toolFailureKind("not_found"))
+        assertEquals(ToolFailureKind.NON_RETRYABLE, toolFailureKind("no_etymology"))
+        assertEquals(ToolFailureKind.NONE, toolFailureKind("ok: heart (noun, 1 syl): organ"))
+        assertEquals(ToolFailureKind.NONE, toolFailureKind("ok: spoken:melancholy"))
+        assertEquals(ToolFailureKind.NONE, toolFailureKind("ok: pinned:melancholy"))
+        assertEquals(
+            ToolFailureKind.NONE,
+            toolFailureKind("ok: empty — no rhymes found for 'night' in the lexicon"),
+        )
+        assertEquals(2, MAX_RETRY_ATTEMPTS_PER_CALL)
     }
 }
+

@@ -3,7 +3,6 @@
 
 package com.sovereign.lexiforge.ai
 
-import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
@@ -36,27 +35,6 @@ class AiOrchestrator(
     private val onDebugLog: ((String) -> Unit)? = null,
     private val personaStore: PersonaMemoryStore? = null,
     private val liveSession: () -> PersonaTelemetry = { PersonaTelemetry() },
-    /**
-     * R6: synchronous connectivity pre-flight, wired only for the cloud
-     * engine by [LexiForgeApp.configureAi] (null = no gate: the offline
-     * default path and the on-device engine never consult it). A failed
-     * pre-flight throws [LlmFailureException] with [NetResult.Offline] so
-     * an airplane-mode cloud turn fails at once instead of paying the full
-     * 30 s connect timeout — and never as a spoken reply.
-     */
-    private val connectivityCheck: (() -> Boolean)? = null,
-    /**
-     * R6: wall-clock cap for one whole turn (all hops + the budget-exhausted
-     * final call). Without it a turn is up to 5 sequential 180 s calls —
-     * ~15 min of sequential timeouts (X-m4). The cap is a proposal, not a
-     * rule Glenn set: 10 minutes allows three full 180 s calls and still
-     * bounds the pathological turn; adjust the number, not the mechanism.
-     * A timeout stops the native generation too ([cancelGeneration]) — a
-     * cancelled coroutine alone cannot interrupt the blocking JNI call.
-     * Cancellation by the user still propagates as [CancellationException];
-     * only a genuine timeout returns the timeout turn.
-     */
-    private val turnTimeoutMs: Long = DEFAULT_TURN_TIMEOUT_MS,
 ) {
     /**
      * SW-K2: forward a turn-cancel to the provider's native abort (if any).
@@ -67,34 +45,17 @@ class AiOrchestrator(
         llmProvider.cancelGeneration()
     }
 
-    /**
-     * R6: the whole turn runs under the turn deadline. [withTimeoutOrNull]
-     * returns null only on a genuine timeout — an external cancellation
-     * still throws [CancellationException] and propagates.
-     */
     suspend fun handleUserUtterance(utterance: String, activeWord: String? = null): AssistantTurn {
-        val turn = withTimeoutOrNull(turnTimeoutMs) { runTurn(utterance, activeWord) }
-        if (turn != null) return turn
-        // Timed out, not cancelled: stop the native generation too, or the
-        // GGUF decode would keep running behind the timeout message.
-        cancelGeneration()
-        onDebugLog?.invoke("turn timed out after ${turnTimeoutMs}ms")
-        return AssistantTurn(spokenReply = TURN_TIMEOUT_MESSAGE)
-    }
-
-    private suspend fun runTurn(utterance: String, activeWord: String? = null): AssistantTurn {
         fastPathRouter.tryHandle(utterance, activeWord)?.let { return it }
 
-        // R6: offline pre-flight — cloud only (connectivityCheck is null for
-        // the offline and on-device engines). Runs after the fast path, so
-        // offline commands still work with no connection.
-        if (connectivityCheck?.invoke() == false) {
-            throw LlmFailureException(NetResult.Offline())
-        }
-
         val history = mutableListOf<ToolExchange>()
+        // MB-P1: per-turn failure budget (Glenn's rule: 2). A failing
+        // call the model keeps re-emitting is executed at most twice;
+        // a deterministic (non-retryable) failure is executed once.
+        // The budget is per turn — a fresh turn starts at zero.
+        val failures = FailureBudget()
         // RAG-lite: ground hop 0 before the model sees the question.
-        prefetch(utterance, activeWord)?.let { history += it }
+        prefetch(utterance, activeWord, failures)?.let { history += it }
 
         repeat(maxHops) { hop ->
             val response = llmProvider.complete(
@@ -109,7 +70,7 @@ class AiOrchestrator(
             )
             onDebugLog?.invoke("hop=$hop content=${response.content.take(300)} calls=${response.toolCalls.map { it.name }}")
             if (response.toolCalls.isEmpty()) {
-                guard(utterance, activeWord, response.content, history, response.requiresModelSetup)
+                guard(utterance, activeWord, response.content, history, response.requiresModelSetup, failures)
                     ?.let { return it }
                 return AssistantTurn(
                     spokenReply = spokenReplyFor(response.content, history),
@@ -123,6 +84,21 @@ class AiOrchestrator(
                 // call before hop 0. Executing it again would speak it twice.
                 if (call.name == "speak_word" && history.any { it.call == call }) {
                     onDebugLog?.invoke("skipping duplicate speak_word ${call.args} already in history")
+                    return@forEach
+                }
+                // MB-P1: the budget is spent — do not execute the call
+                // again. A marker goes into the history so the model sees
+                // the failure is closed, not retryable, and moves on.
+                // Markers are flagged (budgetSkipped) so the guard never
+                // mistakes one for a tool result.
+                if (failures.exhausted(call)) {
+                    val marker = if (failures.isNonRetryable(call)) {
+                        "not_retryable: ${call.name} failed deterministically earlier this turn; do not call it again"
+                    } else {
+                        "retry_budget_exhausted: ${call.name} already failed $MAX_RETRY_ATTEMPTS_PER_CALL times this turn; do not call it again"
+                    }
+                    onDebugLog?.invoke("skipping ${call.name} ${call.args}: $marker")
+                    history += ToolExchange(call, marker, budgetSkipped = true)
                     return@forEach
                 }
                 // MC-2: a thrown tool failure is an envelope error, not a
@@ -141,6 +117,7 @@ class AiOrchestrator(
                         "retry the request once; if it repeats, the lexicon may need attention",
                     )
                 }
+                failures.record(call, result)
                 history += ToolExchange(call, result)
             }
         }
@@ -153,7 +130,7 @@ class AiOrchestrator(
             emptyList(),
         )
         onDebugLog?.invoke("final content=${final.content.take(300)}")
-        guard(utterance, activeWord, final.content, history, final.requiresModelSetup)
+        guard(utterance, activeWord, final.content, history, final.requiresModelSetup, failures)
             ?.let { return it }
         return AssistantTurn(
             spokenReply = spokenReplyFor(final.content, history),
@@ -164,15 +141,32 @@ class AiOrchestrator(
     }
 
     /** RAG-lite: one canonical tool call for the utterance's domain+target, if visible. */
-    private suspend fun prefetch(utterance: String, activeWord: String?): ToolExchange? {
+    private suspend fun prefetch(
+        utterance: String,
+        activeWord: String?,
+        failures: FailureBudget,
+    ): ToolExchange? {
         val call = fastPathRouter.detectPrefetch(utterance, activeWord) ?: return null
+        // MB-P1: a failed prefetch counts toward the turn's budget — the
+        // model must not get two free re-emissions of a call that already
+        // proved it fails before hop 0. A thrown prefetch failure records
+        // as the same "exception" envelope the hop loop would have built.
         val result = try {
             toolRegistry.execute(call)
         } catch (error: CancellationException) {
             throw error
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            failures.record(
+                call,
+                ToolResult.error(
+                    call.name, "exception",
+                    "the ${call.name} tool failed unexpectedly (${error::class.simpleName ?: "error"})",
+                    "retry the request once; if it repeats, the lexicon may need attention",
+                ),
+            )
             return null
         }
+        failures.record(call, result)
         onDebugLog?.invoke("rag-lite prefetch ${call.name}(${call.args}) -> ${result.take(120)}")
         return ToolExchange(call, result)
     }
@@ -188,6 +182,7 @@ class AiOrchestrator(
         content: String,
         history: List<ToolExchange>,
         requiresModelSetup: Boolean,
+        failures: FailureBudget,
     ): AssistantTurn? {
         if (requiresModelSetup) return null
         val isRefusal = REFUSAL_PATTERNS.any { it.containsMatchIn(content) }
@@ -205,15 +200,22 @@ class AiOrchestrator(
         // prose be spoken verbatim for exactly the questions this guard exists
         // to ground. The guard runs on every turn with a resolvable prefetch.
         // Reuse a prefetch result when the same call already ran: re-executing
-        // speak_word would speak the word twice.
-        val prior = history.firstOrNull { it.call == call }
-        val result = prior?.result ?: try {
-            toolRegistry.execute(call)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            return if (isRefusal) genericFallbackTurn(history) else null
-        }
+        // speak_word would speak the word twice. Budget markers are not
+        // results — the guard never treats one as a tool answer.
+        val prior = history.firstOrNull { it.call == call && !it.budgetSkipped }
+        val result = prior?.result
+            ?: if (failures.exhausted(call)) {
+                // MB-P1: the hop loop already proved this call fails; the
+                // guard does not spend an execution re-proving it.
+                onDebugLog?.invoke("guard skipping ${call.name}(${call.args}): failure budget exhausted")
+                return if (isRefusal) genericFallbackTurn(history) else null
+            } else try {
+                toolRegistry.execute(call)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                return if (isRefusal) genericFallbackTurn(history) else null
+            }
         val turn = deterministicTurn(call, result) ?: return null
         onDebugLog?.invoke("guard auto-executed ${call.name}(${call.args}) -> ${result.take(120)}")
         // M3: a speak_word already in the history is speaking (or has spoken);
@@ -229,7 +231,9 @@ class AiOrchestrator(
      * reply is empty — nothing may truncate the syllables in flight.
      */
     private fun spokenReplyFor(content: String, history: List<ToolExchange>): String =
-        if (history.any { it.call.name == "speak_word" }) "" else content.trim()
+        // MB-P1: a budget marker is not a speak — a failed speak_word the
+        // budget refused to re-execute must not silence the reply.
+        if (history.any { it.call.name == "speak_word" && !it.budgetSkipped }) "" else content.trim()
 
     /** m33: honest grounded answer when no target word can be resolved. */
     private fun genericFallbackTurn(history: List<ToolExchange>): AssistantTurn =
@@ -307,7 +311,17 @@ class AiOrchestrator(
         }
     }
 
-    private data class ToolExchange(val call: ToolCall, val result: String)
+    /**
+     * MB-P1: a marker exchange is not a tool result. `budgetSkipped`
+     * marks history entries the failure budget refused to execute, so
+     * the guard never mistakes one for a grounded answer and M3 never
+     * treats a failed `speak_word` as syllables in flight.
+     */
+    private data class ToolExchange(
+        val call: ToolCall,
+        val result: String,
+        val budgetSkipped: Boolean = false,
+    )
 
     private fun creativeContext(utterance: String, activeWord: String?): String {
         val state = liveSession()
@@ -382,11 +396,6 @@ class AiOrchestrator(
 
     private companion object {
         const val MAX_CALLS_PER_HOP = 4
-        /** R6: turn deadline default (10 min) — a proposal, see [turnTimeoutMs]. */
-        const val DEFAULT_TURN_TIMEOUT_MS = 600_000L
-        /** R6: spoken when a turn hits the deadline. */
-        const val TURN_TIMEOUT_MESSAGE =
-            "That turn took too long and was stopped. Try a shorter request."
         val QUOTED_WORD = Regex("""'([A-Za-z][A-Za-z-]{1,30})'""")
 
         /** "I don't have the ability to look up rhymes" and its siblings. */
@@ -465,6 +474,68 @@ object ToolContextBudget {
     private const val MIN_RESULT_CHARS = 60
 }
 
+/**
+ * MB-P1: hop-loop failure budget (Glenn's rule: 2, set #21 §11.11 — it
+ * wins over the book's Pack 7 table of 3–5 tries). A retryable failure
+ * may be re-attempted until it has been executed this many times in one
+ * turn; a non-retryable failure is executed once.
+ */
+internal const val MAX_RETRY_ATTEMPTS_PER_CALL = 2
+
+/**
+ * MB-P1: how a tool result fails, for the hop-loop failure budget.
+ * Classification reads the MC-2 envelope: a thrown exception surfaces
+ * as an `error: <tool>:exception` envelope and is retryable (transient);
+ * every error the registry itself returns (`unknown_tool`, `not_found`,
+ * `missing_arg`, `invalid_arg`, `missing_relation`, `unknown_relation`,
+ * `empty_fact`, `unavailable`) is deterministic for the same call and
+ * args, so it is never re-emitted. Legacy bare payloads (a mocked
+ * registry, an older caller) classify by their old shapes so they can
+ * never be misread as success.
+ */
+internal enum class ToolFailureKind { NONE, RETRYABLE, NON_RETRYABLE }
+
+internal fun toolFailureKind(result: String): ToolFailureKind {
+    val code = ToolResult.errorCode(result)?.substringAfter(":")
+    if (code != null) {
+        return if (code == "exception") ToolFailureKind.RETRYABLE else ToolFailureKind.NON_RETRYABLE
+    }
+    return when {
+        result.startsWith("tool_error:") -> ToolFailureKind.RETRYABLE
+        result.startsWith("unknown_tool:") ||
+            result.startsWith("ontology_error:") ||
+            result.startsWith("memory_error:") ||
+            result == "not_found" ||
+            result == "no_etymology" -> ToolFailureKind.NON_RETRYABLE
+        else -> ToolFailureKind.NONE
+    }
+}
+
+/**
+ * MB-P1: per-turn failure budget for one [AiOrchestrator] turn.
+ * Keyed by the identical call (same name + args — [ToolCall] is a
+ * data class). Created fresh per turn; never shared across turns.
+ */
+internal class FailureBudget {
+    private val retryableFailures = mutableMapOf<ToolCall, Int>()
+    private val nonRetryableFailures = mutableSetOf<ToolCall>()
+
+    fun record(call: ToolCall, result: String) {
+        when (toolFailureKind(result)) {
+            ToolFailureKind.RETRYABLE ->
+                retryableFailures[call] = (retryableFailures[call] ?: 0) + 1
+            ToolFailureKind.NON_RETRYABLE -> nonRetryableFailures += call
+            ToolFailureKind.NONE -> Unit
+        }
+    }
+
+    fun isNonRetryable(call: ToolCall): Boolean = call in nonRetryableFailures
+
+    fun exhausted(call: ToolCall): Boolean =
+        call in nonRetryableFailures ||
+            (retryableFailures[call] ?: 0) >= MAX_RETRY_ATTEMPTS_PER_CALL
+}
+
 /** "Middle English:malencolie() -> Old French:melancolie()" -> spoken form. */
 internal fun chainStringToSpoken(chain: String): String {
     val segments = chain.split(" -> ").mapNotNull { seg ->
@@ -478,3 +549,4 @@ internal fun chainStringToSpoken(chain: String): String {
     }
     return segments.joinToString(", ")
 }
+
