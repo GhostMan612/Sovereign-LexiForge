@@ -141,36 +141,36 @@ class ToolSelectionGoldenTest {
             "sound_it_out(melancholy)",
             ToolCall("speak_word", mapOf("word" to "melancholy", "mode" to "sound_it_out")),
         ),
-        // Fast-path action tools: no LexiconDomain, so no prefetch call.
+        // MC-4: the action tools ground the prefetch too (MC-M5) — the
+        // fast path answers them first in production, but the prefetch is
+        // what the refusal guard grounds on when the fast path misses.
         Golden(
             "Pin melancholy to the mind map",
             "pin_to_mindmap(melancholy)",
-            null,
+            ToolCall("pin_to_mindmap", mapOf("word" to "melancholy")),
         ),
         Golden(
             "Open melancholy",
             "open_word(melancholy -> DOSSIER)",
-            null,
+            ToolCall("open_word", mapOf("word" to "melancholy", "target" to "dossier")),
         ),
         Golden(
-            // Prefetch grounds get_etymology on the loose "root" keyword —
-            // harmless: the fast path answers the open first, so runTurn
-            // never reaches the prefetch for this utterance.
+            // MC-4 fixes the MC-6 wart: the action intent wins over the
+            // loose "root" domain keyword, so this prefetches open_word,
+            // not get_etymology.
             "Open the root map for melancholy",
             "open_word(melancholy -> ROOT_MAP)",
-            ToolCall("get_etymology", mapOf("word" to "melancholy")),
+            ToolCall("open_word", mapOf("word" to "melancholy", "target" to "root_map")),
         ),
         Golden(
             "What smells like rain?",
             "reverse_search(smell of rain)",
-            null,
+            ToolCall("reverse_search", mapOf("keywords" to "smell of rain")),
         ),
         Golden(
-            // No domain keyword in the preference, so no prefetch call —
-            // the fast path answers remember before any domain detection.
             "Remember that I favor dark Greek hooks",
             "remember_preference: saved",
-            null,
+            ToolCall("remember_preference", mapOf("fact" to "I favor dark Greek hooks")),
         ),
     )
 
@@ -194,6 +194,40 @@ class ToolSelectionGoldenTest {
         assertEquals(
             listOf("melancholy" to NavigationTarget.DOSSIER, "melancholy" to NavigationTarget.ROOT_MAP),
             opened,
+        )
+    }
+
+    // MC-4: loose action phrasings the strict matchers miss — only the
+    // prefetch can ground these, which is the whole point of the extension.
+    @Test fun `loose action phrasings prefetch the right tool`() = runTest {
+        assertEquals(
+            ToolCall("pin_to_mindmap", mapOf("word" to "melancholy")),
+            router.detectPrefetch("pin melancholy", null),
+        )
+        assertEquals(
+            ToolCall("open_word", mapOf("word" to "melancholy", "target" to "root_map")),
+            router.detectPrefetch("show me the root map of melancholy", null),
+        )
+        assertEquals(
+            ToolCall("reverse_search", mapOf("keywords" to "smell of rain")),
+            router.detectPrefetch("I need a word for the smell of rain", null),
+        )
+        assertEquals(
+            ToolCall("remember_preference", mapOf("fact" to "I like Greek roots")),
+            router.detectPrefetch("please remember that I like Greek roots", null),
+        )
+        // "pin down the meaning" is a definition, not a pin: the loose pin
+        // detector stands down when a domain keyword is present, and the
+        // domain path answers lookup_word instead.
+        assertEquals(
+            ToolCall("lookup_word", mapOf("lemma" to "melancholy")),
+            router.detectPrefetch("pin down the meaning of melancholy", null),
+        )
+        // "do you remember…?" is a question, never a save: the loose
+        // remember matcher strips politeness, not interrogatives.
+        assertTrue(
+            router.detectPrefetch("do you remember that I like Greek roots?", null)?.name !=
+                "remember_preference",
         )
     }
 
