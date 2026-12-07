@@ -100,7 +100,12 @@ class OpenAiCompatibleLlmProvider(
             return response.use { httpResponse ->
                 val payload = httpResponse.body?.string().orEmpty()
                 if (!httpResponse.isSuccessful) {
-                    return NetResult.HttpError(httpResponse.code, payload.take(300))
+                    // MC-9 (MC-m17): the server body is never retained —
+                    // an earlier `payload.take(300)` rode along in
+                    // HttpError.message and could surface in a crash report
+                    // or debug log. The orb already shows only the typed
+                    // userMessage (code only); the body has no reader left.
+                    return NetResult.HttpError(httpResponse.code)
                 }
                 parseResponse(payload)
             }

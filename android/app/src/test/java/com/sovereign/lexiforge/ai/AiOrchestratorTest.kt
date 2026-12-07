@@ -14,6 +14,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -159,6 +160,30 @@ class AiOrchestratorTest {
         val result = orchestrator.handleUserUtterance("What does zebra mean?")
         assertEquals("I couldn't find zebra in your local lexicon.", result.spokenReply)
         assertEquals(listOf("zebra"), result.suggestedWords)
+    }
+
+    // MC-9 (MC-m17): a tool error envelope reaches the model as its code
+    // only — the message + fix hint never enter the LLM-bound context,
+    // while the user-facing tool event keeps the full envelope.
+    @Test
+    fun `tool error envelopes reach the model as code only`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        val call = ToolCall("lookup_word", mapOf("lemma" to "zebra"))
+        every { router.detectPrefetch(any(), any()) } returns call
+        coEvery { tools.execute(call) } returns
+            "error: lookup_word:not_found — 'zebra' is not in the local lexicon. " +
+            "Fix: check the spelling or try a different word."
+        val capturedContext = mutableListOf<String>()
+        coEvery { llm.complete(any(), capture(capturedContext), any()) } returns LlmResponse(
+            content = "I'm sorry, but I don't have the ability to look up words.",
+        )
+
+        val result = orchestrator.handleUserUtterance("What does zebra mean?")
+        assertEquals("I couldn't find zebra in your local lexicon.", result.spokenReply)
+        assertTrue(capturedContext.first().contains("error: lookup_word:not_found"))
+        assertFalse(capturedContext.first().contains("not in the local lexicon"))
+        assertFalse(capturedContext.first().contains("check the spelling"))
+        assertTrue(result.toolEvents.any { it.contains("not in the local lexicon") })
     }
 
     @Test

@@ -53,6 +53,11 @@ class PersonaMemoryStore internal constructor(private val directory: File) {
     fun appendMemory(fact: String): Boolean {
         val clean = cleanFact(fact)
         if (clean.isBlank()) return false
+        // MC-9 (MC-m14): a secret-shaped fact is never persisted. The
+        // registry answers this with the distinct `denied_secret` error;
+        // the store itself refuses silently (false) so any direct caller
+        // gets the same never-persist guarantee.
+        if (containsDeniedSecret(clean)) return false
         val entries = memoryEntries(readFile(PersonaFile.MEMORY))
         if (entries.any { it.equals(clean, ignoreCase = true) }) return false
         saveFile(PersonaFile.MEMORY, (entries + clean).takeLast(MAX_MEMORIES).joinToString("\n", postfix = "\n") { "- $it" })
@@ -72,6 +77,11 @@ class PersonaMemoryStore internal constructor(private val directory: File) {
     ): String {
         val query = keywords("$utterance ${activeWord.orEmpty()}")
         val ranked = memoryEntries(readFile(PersonaFile.MEMORY)).withIndex()
+            // MC-9 (MC-m14): a secret saved before the denylist existed (or
+            // typed into memory.md by hand in Settings) never reaches the
+            // cloud prompt. The stored file is left alone — nothing is
+            // silently deleted; the entry is just excluded here.
+            .filter { !containsDeniedSecret(it.value) }
             .sortedWith(compareByDescending<IndexedValue<String>> { entry ->
                 keywords(entry.value).intersect(query).size
             }.thenByDescending { it.index })
@@ -109,6 +119,57 @@ class PersonaMemoryStore internal constructor(private val directory: File) {
     companion object {
         const val MAX_MEMORIES = 30
         const val MAX_FILE_BYTES = 65_536
+
+        /**
+         * MC-9 (MC-m14): code-level secret denylist for remembered
+         * preferences. "Never secrets" used to be prompt text only, and a
+         * saved secret flowed straight into the cloud system prompt via
+         * [contextSlice]. This list is a DRAFT for Glenn's approval — see
+         * the MC-9 PR body for the full list and the open questions (email /
+         * phone deliberately NOT in code yet). The mechanism is the
+         * deliverable: [appendMemory] refuses a match, [contextSlice]
+         * excludes a match already stored. Patterns are deliberately
+         * shape-based (provider prefixes, labelled `key: value` forms,
+         * long unbroken runs) rather than a word list, so ordinary
+         * creative phrasing ("my secret is I write at dawn" — bare `is`
+         * with a short value) still saves.
+         */
+        val SECRET_DENYLIST: List<Regex> = listOf(
+            // Provider-prefixed keys and tokens.
+            Regex("""sk-[A-Za-z0-9]{20,}"""), // OpenAI-style key
+            Regex("""sk-ant-[A-Za-z0-9\-_]{10,}"""), // Anthropic key
+            Regex("""ghp_[A-Za-z0-9]{20,}"""), // GitHub classic PAT
+            Regex("""gho_[A-Za-z0-9]{20,}"""), // GitHub OAuth token
+            Regex("""github_pat_[A-Za-z0-9_]{20,}"""), // GitHub fine-grained PAT
+            Regex("""AKIA[0-9A-Z]{16}"""), // AWS access key id
+            Regex("""-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----"""),
+            Regex("""eyJ[A-Za-z0-9_\-]{10,}"""), // JWT header segment
+            // Long unbroken runs: hex tokens/hashes (32+) and token-shaped
+            // runs (40+ — above the longest ordinary English word, so a
+            // 34-letter supercalifragilistic still saves).
+            Regex("""\b[0-9a-fA-F]{32,}\b"""),
+            Regex("""\b[A-Za-z0-9_\-]{40,}\b"""),
+            // Labelled secrets: "password: hunter2", "api-key = …".
+            Regex("""(?i)\b(password|passwd|api[-_ ]?key|secret|token|bearer)\s*[:=]\s*\S+"""),
+            // Spoken labels with a token-like value: "my password is
+            // hunter2". "secret is" is excluded — too idiomatic ("my secret
+            // is I write at dawn") — and the value must be 4+ chars so a
+            // bare "is I" never matches.
+            Regex("""(?i)\b(password|passwd|api[-_ ]?key|token)\s+is\s+\S{4,}"""),
+            // Street address: house number + capitalized name + suffix.
+            // The capital keeps "12 verses on Abbey Road" saving (lowercase
+            // "verses" breaks the match); "541 Manomin Ave" is refused.
+            // Only the suffix is case-insensitive — (?i) on the whole
+            // pattern would also fold [A-Z] and defeat the guard.
+            Regex("""\b\d{1,6}\s+[A-Z][\w.'\-]*(?:\s+[A-Z][\w.'\-]*){0,2}\s+(?i:street|st|avenue|ave|road|rd|lane|ln|drive|dr|boulevard|blvd|court|ct|way|place|pl)\b"""),
+            // 16-digit card-shaped runs, spaces/dashes allowed.
+            Regex("""\b\d{4}[\s\-]?\d{4}[\s\-]?\d{4}[\s\-]?\d{4}\b"""),
+        )
+
+        /** True when the text matches any denylisted secret shape. */
+        fun containsDeniedSecret(text: String): Boolean =
+            SECRET_DENYLIST.any { it.containsMatchIn(text) }
+
         const val DEFAULT_SOUL =
             "You are LexiForge, a grounded wordsmith and etymologist. Shape vivid lyrics, precise language, " +
                 "and a distinctive rhythmic voice. Explore roots with curiosity and label uncertainty. " +

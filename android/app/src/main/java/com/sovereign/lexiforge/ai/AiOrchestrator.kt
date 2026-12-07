@@ -430,7 +430,7 @@ class AiOrchestrator(
 
     private fun buildToolContext(history: List<ToolExchange>, creativeContext: String): String {
         val trimmed = history.map {
-            it.copy(result = ToolContextBudget.trimResult(it.result, contextBudgetChars, history.size))
+            it.copy(result = ToolContextBudget.trimResult(redactForModel(it.result), contextBudgetChars, history.size))
         }
         return trimmed.mapIndexed { index, exchange ->
             val args = exchange.call.args.entries.joinToString(prefix = "{", postfix = "}") { (key, value) ->
@@ -444,6 +444,20 @@ class AiOrchestrator(
             if (creativeContext.isNotBlank()) steps.add(0, "\"creative_context\":${jsonQuote(creativeContext)}")
             ToolContextBudget.fitJson(steps.joinToString(prefix = "{", postfix = "}"), contextBudgetChars)
         }
+    }
+
+    /**
+     * MC-9 (MC-m17): a tool error envelope never reaches the model with
+     * its message + fix hint — an error result enters the LLM-bound
+     * context as its code only (`error: lookup_word:not_found`). The
+     * model still sees the call failed and why, by code; echoed input
+     * (and any future server text) stays out of the cloud prompt. The
+     * full envelope is untouched everywhere else — tool events shown to
+     * the user keep it; only this model-bound copy is redacted.
+     */
+    private fun redactForModel(result: String): String = when {
+        !ToolResult.isError(result) -> result
+        else -> "error: ${ToolResult.errorCode(result) ?: "unknown"}"
     }
 
     private fun jsonQuote(value: String): String = buildString {
