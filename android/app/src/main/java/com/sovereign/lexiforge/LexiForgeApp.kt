@@ -250,6 +250,11 @@ class LexiForgeApp : Application() {
 
     /** Startup wiring, split out so onCreate() can time it as one slice. */
     private fun initApp() {
+        // MC-8 (MC-m13): sweep stale temp files once at startup, before
+        // any manager exists to (lazily) sweep its own. The sweep is a
+        // pure companion function on LexiconDownloadManager — no manager
+        // instance, no download state involved.
+        LexiconDownloadManager.sweepStaleTempFiles(filesDir)
         lexiconRepo = LexiconRepository(this)
         studioDb = StudioDatabase.getInstance(this)
         soundscape = SoundscapeManager(this)

@@ -1006,4 +1006,31 @@ class LexiconDownloadManagerTest {
         }
         repo.invalidate()
     }
+
+    @Test fun `startup sweep removes stale lexicon and persona temps and nothing else`() {
+        val filesDir = temporary.newFolder("sweep")
+        File(filesDir, "lexicon.db.gz.download").writeText("stale")
+        File(filesDir, "lexicon.db.download").writeText("stale")
+        File(filesDir, "lexicon.db.tmp").writeText("stale")
+        File(filesDir, "lexicon.db").writeText("real")
+        File(filesDir, "keep.part").writeText("resume state")
+        val persona = File(filesDir, "persona").apply { mkdirs() }
+        File(persona, "memory.md.tmp").writeText("stale")
+        File(persona, "memory.md").writeText("real")
+
+        assertEquals(4, LexiconDownloadManager.sweepStaleTempFiles(filesDir))
+
+        assertFalse(File(filesDir, "lexicon.db.gz.download").exists())
+        assertFalse(File(filesDir, "lexicon.db.download").exists())
+        assertFalse(File(filesDir, "lexicon.db.tmp").exists())
+        assertFalse(File(persona, "memory.md.tmp").exists())
+        assertTrue(File(filesDir, "lexicon.db").exists())
+        assertTrue(File(filesDir, "keep.part").exists())
+        assertTrue(File(persona, "memory.md").exists())
+    }
+
+    @Test fun `startup sweep tolerates a missing persona dir`() {
+        val filesDir = temporary.newFolder("sweep_no_persona")
+        assertEquals(0, LexiconDownloadManager.sweepStaleTempFiles(filesDir))
+    }
 }

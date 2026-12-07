@@ -117,6 +117,32 @@ class LexiconDownloadManager(
         const val DEFAULT_FULL_EXPECTED_SHA256 =
             "a8f56afd452e993c774aa375fce607c479a3293b8b458124d9755ecd88a7ec35"
         const val FULL_REQUIRED_FREE_MB = 1200L
+
+        /**
+         * MC-8 (MC-m13): startup sweep for stale temp files. Deletes the
+         * lexicon download temps (`lexicon.db.gz.download`,
+         * `lexicon.db.download`, `lexicon.db.tmp` — the bundled-seed temp
+         * in `LexiconRepository.installBundledSeed`) and crashed persona
+         * writes (`<persona>/*.tmp` — `PersonaMemoryStore` deletes its
+         * `.tmp` in `finally`, but process death leaves it). Called once
+         * from `LexiForgeApp` startup, before any manager is constructed:
+         * the old sweeps lived in manager `init` blocks and only ran when
+         * that manager was (lazily) built, so a never-opened screen meant
+         * a never-swept temp. Returns the number of files removed.
+         * Deliberately narrow: `.part` resume state is NEVER swept (see
+         * `ModelDownloadManager` init), and real files (`lexicon.db`,
+         * `memory.md`) are never touched.
+         */
+        fun sweepStaleTempFiles(filesDir: File): Int {
+            var removed = 0
+            listOf("lexicon.db.gz.download", "lexicon.db.download", "lexicon.db.tmp").forEach { name ->
+                if (File(filesDir, name).delete()) removed++
+            }
+            File(filesDir, "persona").listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".tmp", ignoreCase = true) }
+                ?.forEach { if (it.delete()) removed++ }
+            return removed
+        }
     }
 
     private val downloadLock = Mutex()
@@ -274,6 +300,11 @@ class LexiconDownloadManager(
                     destination = temporary,
                     onProgress = { ratio -> onProgress((0.85f + ratio * 0.13f).coerceIn(0.85f, 0.98f)) },
                     checkActive = { jobContext.ensureActive() },
+                    // MC-8 (MC-m12): cap the expanded DB at the tier's own
+                    // free-space gate — a legitimate expanded DB fits
+                    // inside it (the gate sizes the whole install), so a
+                    // bomb that crosses it is definitionally uninstallable.
+                    maxExpandedBytes = spec.requiredFreeMb * 1024L * 1024L,
                 )
                 compressedTemp.delete()
                 // The repository opens this with the same bundled FTS5 driver used

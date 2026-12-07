@@ -286,6 +286,20 @@ class ModelDownloadManagerTest {
         assertTrue(awaitTerminal(manager) is DownloadState.Done)
     }
 
+    @Test fun `delete rejects dot, dot-dot, empty, and path-shaped names`() {
+        val filesDir = temporary.newFolder("model_delete_guard")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val manager = ModelDownloadManager(context = context, client = mockClient(ByteArray(0), 0L))
+        // Plant a real model first so a misdirected delete would have a target.
+        File(manager.modelDir, "keep.gguf").apply { writeText("x") }
+        listOf("", ".", "..", "a/b", "a\\b", "model.gguf/..").forEach { name ->
+            assertThrows(IllegalArgumentException::class.java) { manager.delete(name) }
+        }
+        assertTrue(File(manager.modelDir, "keep.gguf").exists())
+        assertTrue(manager.delete("keep.gguf"))
+        assertFalse(File(manager.modelDir, "keep.gguf").exists())
+    }
+
     // -- MB-P2: MockWebServer redirect-behaviour evidence for OE-M3 -------
     //
     // Tests only — no production-code change. Records what OkHttp 4.12.0
