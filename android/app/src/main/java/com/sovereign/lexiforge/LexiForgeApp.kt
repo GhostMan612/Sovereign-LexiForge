@@ -202,7 +202,7 @@ class LexiForgeApp : Application() {
      * at app construction (see [deviceSpec]). Declared after [appScope]
      * by necessity; the lazy above only touches it on first access.
      */
-    private val deviceSpecDeferred = appScope.async { DeviceSpecInspector(this).inspect() }
+    private val deviceSpecDeferred = appScope.async { DeviceSpecInspector(this@LexiForgeApp).inspect() }
 
     private val providerSwapper = ProviderSwapper(appScope)
 
