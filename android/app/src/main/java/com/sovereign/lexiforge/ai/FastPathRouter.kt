@@ -395,6 +395,11 @@ class FastPathRouter(
 
     private fun etymologyIntent(clean: String, activeWord: String?): VoiceIntent.Etymology? {
         if (!hasEtymologyKeyword(clean)) return null
+        // MC-6: "words sharing the same root" is a find_root_cousins
+        // question (LLM-only) — not an etymology question. Without this
+        // guard the "root" keyword routed it to get_etymology, answering
+        // with the lineage instead of the cousins.
+        if (isRootCousinsQuestion(clean)) return null
         Regex("""where (does|did) ([\p{L}'-]+) come from""").find(clean)?.let {
             resolveWord(it.groupValues[2], activeWord)?.let { word -> return VoiceIntent.Etymology(word) }
         }
@@ -523,6 +528,19 @@ class FastPathRouter(
         if (cleaned == "this" || cleaned == "that" || cleaned == "it") return activeWord
         if (cleaned in STOPWORDS) return null
         return cleaned
+    }
+
+    /**
+     * MC-6: a question about words sharing a root ("words sharing the
+     * root", "same root", "common root") asks for root cousins, not for
+     * the word's own etymology. The bare word "root" alone ("what is the
+     * root of X") stays an etymology question.
+     */
+    private fun isRootCousinsQuestion(clean: String): Boolean {
+        if (!clean.contains("root")) return false
+        return clean.contains("shar") ||
+            clean.contains("same root") ||
+            clean.contains("common root")
     }
 
     private fun hasEtymologyKeyword(clean: String): Boolean =
