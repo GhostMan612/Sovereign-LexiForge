@@ -472,7 +472,9 @@ fun SettingsSheet(
                     if (!hasSharedGrant) {
                         Text(
                             "Models live in one shared folder (.Sovereign_GGUFs) so every Sovereign app " +
-                                "can use them without re-downloading. Pick a folder — Documents is recommended.",
+                                "can use them without re-downloading. Pick your internal storage root — in " +
+                                "the picker, choose Internal storage. If .Sovereign_GGUFs is already there, " +
+                                "it is adopted, never duplicated.",
                             color = InkMuted,
                         )
                         OutlinedButton(

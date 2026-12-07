@@ -320,7 +320,7 @@ class ModelDownloadManager internal constructor(
         if (store == null || !store.hasGrant()) {
             if (currentCall == null) {
                 _state.value = DownloadState.Failed(
-                    "Shared model folder is not set up. Choose a folder (Documents recommended) first — " +
+                    "Shared model folder is not set up. Choose your internal storage root first — " +
                         "models are never downloaded privately.",
                 )
             }

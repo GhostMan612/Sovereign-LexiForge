@@ -20,9 +20,12 @@ import java.util.Locale
 /**
  * The shared GGUF model store (shared-store spec §2–§10). All file access
  * goes through the Storage Access Framework: the user picks a parent folder
- * once (Documents is canonical), the app creates or adopts a hidden
- * `.Sovereign_GGUFs` folder inside it, and every Sovereign app reads and
- * writes models there. No MANAGE_EXTERNAL_STORAGE, no Android/data sharing.
+ * once (the internal-storage root is canonical), the app creates or adopts
+ * a hidden `.Sovereign_GGUFs` folder inside it, and every Sovereign app
+ * reads and writes models there. No MANAGE_EXTERNAL_STORAGE, no Android/data
+ * sharing. The picker cannot start at the storage root itself, so the UI
+ * guides the user to pick the internal-storage root; an existing
+ * `.Sovereign_GGUFs` there is adopted, never duplicated.
  *
  * Trust: the shared folder is untrusted input (spec D4). The `models.json`
  * index is advisory only; [SharedModelIndex] drops entries without a valid
