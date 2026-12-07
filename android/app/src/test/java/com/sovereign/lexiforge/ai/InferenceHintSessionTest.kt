@@ -16,7 +16,7 @@ import org.junit.Test
 class InferenceHintSessionTest {
     @Test fun `begin creates a session for the calling thread and close closes it`() {
         val manager = mockk<PerformanceHintManager>()
-        val session = mockk<PerformanceHintManager.PerformanceHintSession>(relaxed = true)
+        val session = mockk<PerformanceHintManager.Session>(relaxed = true)
         every { manager.createHintSession(any(), any()) } returns session
         val hints = InferenceHintSession(
             manager,

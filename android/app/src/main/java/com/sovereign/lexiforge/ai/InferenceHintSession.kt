@@ -38,14 +38,17 @@ class InferenceHintSession(
     private val threadIdProvider: () -> Int = { Process.myTid() },
     private val onLog: (String) -> Unit = {},
 ) {
-    private var session: PerformanceHintManager.PerformanceHintSession? = null
+    private var session: PerformanceHintManager.Session? = null
 
     /** Creates the hint session for the calling thread; null when ADPF is unavailable or creation fails. */
-    fun begin(): PerformanceHintManager.PerformanceHintSession? {
-        if (manager == null || apiLevel < Build.VERSION_CODES.S) return null
+    fun begin(): PerformanceHintManager.Session? {
+        if (apiLevel < Build.VERSION_CODES.S) return null
+        // Local copy: smart casts on the property do not survive into the
+        // runCatching lambda below (same lesson as ThermalGuard).
+        val pm = manager ?: return null
         if (session != null) return session
         val created = runCatching {
-            manager.createHintSession(intArrayOf(threadIdProvider()), targetWorkDurationNanos)
+            pm.createHintSession(intArrayOf(threadIdProvider()), targetWorkDurationNanos)
         }.onFailure { error ->
             onLog("ADPF hint session creation failed: ${error.message}")
         }.getOrNull()
