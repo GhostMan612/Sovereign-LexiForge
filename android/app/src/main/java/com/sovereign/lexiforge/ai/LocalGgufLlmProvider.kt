@@ -37,6 +37,8 @@ class LocalGgufLlmProvider(
     private val personaStore: PersonaMemoryStore? = null,
     /** When set, models resolve from the shared folder first (spec §8, §12); legacy filesDir/models is the fallback. */
     private val sharedStore: SharedGgufStore? = null,
+    /** BG-P1: thermal-headroom instrumentation (polling + logging only, no shedding); null disables it. */
+    private val thermalGuard: ThermalGuard? = null,
 ) : LlmProvider {
     override val providerName: String = "On-Board GGUF (llama.cpp)"
 
@@ -292,6 +294,9 @@ class LocalGgufLlmProvider(
                 // GGUF_CANCELLED; the check after the call additionally stops
                 // a stale result being parsed and spoken.
                 ensureActive()
+                // BG-P1: sample headroom for the duration of the native
+                // generate call; the outer finally stops the guard.
+                thermalGuard?.start()
                 val raw = PerfTrace.section("LexiForge.gguf.generate") {
                     nativeGenerateWithPrefix(
                         modelPath,
@@ -309,6 +314,7 @@ class LocalGgufLlmProvider(
                 onDebugLog?.invoke("model=${resolved.displayName} parsed calls=${parsed.toolCalls.map { it.name }} content=${parsed.content.take(200)}")
                 parsed
             } finally {
+                thermalGuard?.stop()
                 endGeneration(generationKey)
                 _isLoading.value = false
                 onBusyChange(false)

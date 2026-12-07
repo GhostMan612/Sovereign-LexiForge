@@ -32,6 +32,7 @@ import com.sovereign.lexiforge.ai.NavigationEvent
 import com.sovereign.lexiforge.ai.NavigationTarget
 import com.sovereign.lexiforge.ai.OpenAiCompatibleLlmProvider
 import com.sovereign.lexiforge.ai.StubOfflineLlmProvider
+import com.sovereign.lexiforge.ai.ThermalGuard
 import com.sovereign.lexiforge.ai.ToolCall
 import com.sovereign.lexiforge.ai.ToolContextBudget
 import com.sovereign.lexiforge.ai.PersonaMemoryStore
@@ -125,6 +126,13 @@ class LexiForgeApp : Application() {
         )
     }
     val personaStore: PersonaMemoryStore by lazy { PersonaMemoryStore(this) }
+    /** BG-P1: thermal-headroom instrumentation for GGUF inference (polling + logging only, no shedding). */
+    val thermalGuard: ThermalGuard by lazy {
+        ThermalGuard(
+            powerManager = getSystemService(POWER_SERVICE) as? PowerManager,
+            onLog = { msg -> if (BuildConfig.DEBUG) Log.d("LexiForgeThermal", msg) },
+        )
+    }
 
     private lateinit var fastPath: FastPathRouter
     private lateinit var tools: LexiconToolRegistry
@@ -317,6 +325,7 @@ class LexiForgeApp : Application() {
                 onDebugLog = { msg -> if (BuildConfig.DEBUG) Log.d("LexiForgeAI", msg) },
                 personaStore = personaStore,
                 sharedStore = sharedGgufStore,
+                thermalGuard = thermalGuard,
             )
             AiEngineMode.OFFLINE_FAST_PATH -> StubOfflineLlmProvider()
         }
