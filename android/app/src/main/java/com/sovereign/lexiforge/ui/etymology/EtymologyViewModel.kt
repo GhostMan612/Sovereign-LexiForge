@@ -22,6 +22,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -148,6 +149,17 @@ private fun EtymologyViewModel.UiState.asReady(): EtymologyViewModel.UiState.Rea
         pendingBloomedNodeIds = savedStateHandle?.get<LongArray>(BLOOMED_NODE_IDS_KEY)
             ?.map(::EtymologyNodeId)?.toSet() ?: emptySet()
         pendingSeedWord?.let { load(it) }
+        // P7: reload the current seed word when the installed lexicon
+        // changes (tier download / swap). drop(1) skips the initial
+        // generation — the init load above already covers it. load()
+        // cancels the in-flight load, so a burst of bumps still settles
+        // on one reload. No-op before any word has loaded (activeWord
+        // null) — the first syncActiveWord/load still drives the screen.
+        viewModelScope.launch {
+            lexicon.generation.drop(1).collect {
+                activeWord?.let { load(it) }
+            }
+        }
     }
 
     /**

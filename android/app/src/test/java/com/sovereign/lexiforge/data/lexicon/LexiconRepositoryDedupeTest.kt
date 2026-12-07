@@ -337,4 +337,20 @@ class LexiconRepositoryDedupeTest {
         assertEquals(1, repo.findRootCousins(EtymologyNodeId(100), limit = 1).size)
         repo.invalidate()
     }
+
+    // P7: invalidate() bumps the generation exactly when it discards
+    // cached state — once after a query opened the handle, and not again
+    // for a second invalidate() with nothing cached (the SettingsSheet
+    // post-Done call after replaceDatabase already dropped the handle).
+    @Test fun `invalidate bumps generation once per discarded handle`() {
+        val repo = buildRepo { }
+        assertEquals(0L, repo.generation.value)
+        repo.invalidate()
+        assertEquals(0L, repo.generation.value)
+        repo.getOntology(WordId(1), "SYN")
+        repo.invalidate()
+        assertEquals(1L, repo.generation.value)
+        repo.invalidate()
+        assertEquals(1L, repo.generation.value)
+    }
 }

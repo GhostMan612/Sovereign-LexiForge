@@ -17,6 +17,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -248,5 +249,28 @@ class EtymologyViewModelTest {
             expectNoEvents()
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    // P7: a generation bump reloads the current seed word without
+    // re-selection. The trace count is tracked with a local answers
+    // stub (not verify(exactly = …)): the lexicon mock is shared across
+    // this class, so exact verify counts would be cumulative.
+    @Test fun `generation bump reloads the current seed word`() = runTest(dispatcher) {
+        val generation = MutableStateFlow(0L)
+        every { lexicon.generation } returns generation
+        var traceCalls = 0
+        every { lexicon.traceEtymology(any()) } answers { traceCalls++; listOf(ancestor) }
+        val vm = vm()
+        vm.syncActiveWord("cordial")
+        advanceUntilIdle()
+        assertEquals("cordial", vm.uiState.value.seedWord)
+        assertEquals(1, traceCalls)
+        generation.value = 1L
+        advanceUntilIdle()
+        assertEquals(2, traceCalls)
+        assertEquals("cordial", vm.uiState.value.seedWord)
+        // Leave the shared relaxed mock's generation at 0 so later tests
+        // start from the initial generation.
+        every { lexicon.generation } returns MutableStateFlow(0L)
     }
 }

@@ -15,6 +15,9 @@ import java.util.Locale
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Read-only gateway to pre-compiled lexicon.db; query latency depends on corpus/cache state.
@@ -437,14 +440,36 @@ class LexiconRepository internal constructor(
         deleted
     }
 
+    /**
+     * P7: lexicon generation — a monotonically increasing count of the
+     * times the installed lexicon may have changed underneath the current
+     * queries. Starts at 0; every [invalidateLocked] that actually
+     * discards cached state bumps it, and the dossier/etymology VMs
+     * re-load the current screen on each bump. A generation is "the bytes
+     * the next query may read changed", not "a file was swapped": the
+     * bump lives in [invalidateLocked] so both paths that drop the handle
+     * ([invalidate] and [replaceDatabase]) fire it exactly once per swap,
+     * including when the swap happens while no UI is watching (the
+     * Settings sheet may be closed when a download finishes).
+     *
+     * The bump is conditional on discarded state (`db` open or a daily
+     * pick cached): a second invalidate() after a swap — SettingsSheet's
+     * post-Done call, after [replaceDatabase] already dropped the handle
+     * — must not fire a duplicate reload in the VMs.
+     */
+    private val _generation = MutableStateFlow(0L)
+    val generation: StateFlow<Long> = _generation.asStateFlow()
+
     /** Drop the cached handle so a newly downloaded DB is picked up on the next query. */
     fun invalidate() = databaseLock.write { invalidateLocked() }
 
     /** Lock-free core of [invalidate]; callers must already hold [databaseLock]'s write lock. */
     private fun invalidateLocked() {
+        val hadCachedState = db != null || cachedDailyPick != null
         runCatching { db?.close() }
         db = null
         cachedDailyPick = null
+        if (hadCachedState) _generation.value += 1
     }
 
     /** Validate a candidate SQLite database file without blocking active readers. */
