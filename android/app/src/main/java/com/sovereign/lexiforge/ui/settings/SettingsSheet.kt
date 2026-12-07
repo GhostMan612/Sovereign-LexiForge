@@ -46,8 +46,10 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -124,8 +126,12 @@ fun SettingsSheet(
     val progress = (lexDownloadState as? com.sovereign.lexiforge.data.lexicon.LexiconDownloadState.Downloading)?.progress ?: 0f
     val downloadError = (lexDownloadState as? com.sovereign.lexiforge.data.lexicon.LexiconDownloadState.Failed)?.message
     var config by remember { mutableStateOf(app.settings.load()) }
-    var draftBaseUrl by remember { mutableStateOf(config.baseUrl) }
-    var draftModel by remember { mutableStateOf(config.model) }
+    // P4 (X-m9 stretch): provider drafts survive rotation/process death.
+    var draftBaseUrl by rememberSaveable { mutableStateOf(config.baseUrl) }
+    var draftModel by rememberSaveable { mutableStateOf(config.model) }
+    // P4: draftApiKey deliberately stays remember — an API key must never
+    // enter the saved-state Bundle (persisted by the system on process
+    // death); re-typing it after a kill is the safe trade-off.
     var draftApiKey by remember { mutableStateOf(config.apiKey) }
     var settingsError by remember { mutableStateOf(app.settings.takeSettingsResetNotice() ?: app.settings.apiKeyError) }
     val ggufModels = remember { mutableStateListOf<Pair<String, Long>>() }
@@ -134,7 +140,9 @@ fun SettingsSheet(
     var autoReadOn by remember { mutableStateOf(app.settings.isAutoReadAfterSearchEnabled()) }
     val downloadState by app.modelDownloadManager.state.collectAsStateWithLifecycle()
     val spec = remember { app.deviceSpec }
-    var selectedTier by remember {
+    // P4 (X-m9 stretch): the picked-but-unapplied tier survives rotation/
+    // process death. GgufTier is an enum, so the default saver stores it.
+    var selectedTier by rememberSaveable {
         mutableStateOf(
             config.selectedGgufFile?.let { GgufTier.fromFileName(it) } ?: spec.tier,
         )
@@ -769,7 +777,20 @@ private fun MindAndSoulEditor(store: PersonaMemoryStore) {
     val saved by store.contents.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var selected by rememberSaveable { mutableStateOf(PersonaFile.SOUL) }
-    val drafts = remember { mutableStateMapOf<PersonaFile, String>() }
+    // P4 (X-m9 stretch): unsaved persona drafts survive rotation/process
+    // death. The map needs an explicit saver: enum keys are stored by name.
+    val drafts = rememberSaveable(
+        saver = Saver<SnapshotStateMap<PersonaFile, String>, Map<String, String>>(
+            save = { map -> map.entries.associate { it.key.name to it.value } },
+            restore = { saved ->
+                mutableStateMapOf<PersonaFile, String>().apply {
+                    saved.forEach { (name, text) ->
+                        runCatching { PersonaFile.valueOf(name) }.getOrNull()?.let { put(it, text) }
+                    }
+                }
+            },
+        ),
+    ) { mutableStateMapOf<PersonaFile, String>() }
     var saving by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var resetRequested by remember { mutableStateOf<PersonaFile?>(null) }

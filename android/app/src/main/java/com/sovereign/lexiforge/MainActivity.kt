@@ -48,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -126,7 +127,12 @@ class MainActivity : ComponentActivity() {
         etymologyVm = provider[EtymologyViewModel::class.java]
         studioVm = provider[StudioViewModel::class.java]
         // Allows deterministic deep-links / adb verification: --es word vigilant
-        intent.getStringExtra("word")?.takeIf { it.isNotBlank() }?.let { dossierVm.selectWord(it) }
+        // P4: only on a fresh launch. After process death the restored dossier
+        // word (SavedStateHandle) wins; a stale intent extra must not clobber
+        // it — and on rotation the extra would re-fire too.
+        if (savedInstanceState == null) {
+            intent.getStringExtra("word")?.takeIf { it.isNotBlank() }?.let { dossierVm.selectWord(it) }
+        }
         setContent {
             SovereignLexiForgeTheme {
                 LexiForgeRoot(
@@ -207,10 +213,14 @@ fun LexiForgeRoot(
     // GX-P1: transform gestures tag frames "Gesture=active" while in progress.
     onGestureActive: () -> Unit = {},
 ) {
-    var activeTab by remember { mutableStateOf(LexiTab.DOSSIER) }
-    var voiceOpen by remember { mutableStateOf(false) }
-    var settingsOpen by remember { mutableStateOf(false) }
-    var showSplash by remember { mutableStateOf(true) }
+    // P4: chrome state is rememberSaveable so rotation and process death keep
+    // the user's place (tab, open orb/settings, splash dismissed). LexiTab is
+    // an enum, so the default saver stores it (Serializable). backgroundTheme
+    // stays remember: it re-reads the persisted setting on recomposition.
+    var activeTab by rememberSaveable { mutableStateOf(LexiTab.DOSSIER) }
+    var voiceOpen by rememberSaveable { mutableStateOf(false) }
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    var showSplash by rememberSaveable { mutableStateOf(true) }
     // PF-6: TTFD is defined as process start -> splash gone. ReportDrawnWhen
     // tells the framework the first fully-drawn frame (used by `am start -W`
     // TotalTime and by Perfetto); the LaunchedEffect below logs the same
@@ -284,6 +294,14 @@ fun LexiForgeRoot(
     }
     DisposableEffect(voiceVm) {
         onDispose { app.voiceTurnCanceller = null }
+    }
+
+    // P4: after process death showSplash restores as false, so the overlay
+    // never composes and its gate verdict never fires — release the system
+    // splash here instead, or the installSplashScreen keep-condition would
+    // hold it forever. Idempotent: onSplashGateEvaluated only sets a boolean.
+    LaunchedEffect(showSplash) {
+        if (!showSplash) onSplashGateEvaluated()
     }
 
     val activity = LocalContext.current as? Activity

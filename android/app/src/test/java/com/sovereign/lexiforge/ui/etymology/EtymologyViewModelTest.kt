@@ -4,6 +4,7 @@
 package com.sovereign.lexiforge.ui.etymology
 
 import android.app.Application
+import androidx.lifecycle.SavedStateHandle
 import com.sovereign.lexiforge.data.lexicon.EtymologyNode
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.lexicon.WordDossier
@@ -161,5 +162,40 @@ class EtymologyViewModelTest {
         assertEquals("unknown", vm.uiState.value.seedWord)
         assertTrue(vm.uiState.value.nodes.isEmpty())
         assertTrue(vm.uiState.value.error.orEmpty().startsWith("unknown"))
+    }
+
+    // P4: a saved seed word restores on init instead of waiting for a sync.
+    @Test fun `saved seed word restores on init instead of waiting for a sync`() = runTest(dispatcher) {
+        val handle = SavedStateHandle(
+            mapOf(EtymologyViewModel.SEED_WORD_KEY to "cordial"),
+        )
+        val vm = EtymologyViewModel(app, lexicon, dispatcher, savedStateHandle = handle)
+        advanceUntilIdle()
+        assertEquals("cordial", vm.uiState.value.seedWord)
+        assertEquals(listOf(ancestor), vm.uiState.value.nodes)
+    }
+
+    // P4: selection + blooms persist in the handle, and a new VM built over
+    // the same handle (process-death simulation) restores them with the seed.
+    @Test fun `selection and blooms persist and restore with the seed`() = runTest(dispatcher) {
+        every { lexicon.findRootCousins(10, any()) } returns listOf(ancestor.copy(id = 11, lemma = "courage"))
+        val handle = SavedStateHandle()
+        val vm = EtymologyViewModel(app, lexicon, dispatcher, savedStateHandle = handle)
+        vm.load("cordial")
+        advanceUntilIdle()
+        vm.toggleBloom(ancestor)
+        advanceUntilIdle()
+        assertEquals("cordial", handle[EtymologyViewModel.SEED_WORD_KEY])
+        assertEquals(10L, handle[EtymologyViewModel.SELECTED_NODE_ID_KEY])
+        assertEquals(
+            listOf(10L),
+            handle.get<LongArray>(EtymologyViewModel.BLOOMED_NODE_IDS_KEY)?.toList(),
+        )
+
+        val restored = EtymologyViewModel(app, lexicon, dispatcher, savedStateHandle = handle)
+        advanceUntilIdle()
+        assertEquals("cordial", restored.uiState.value.seedWord)
+        assertEquals(ancestor, restored.uiState.value.selectedNode)
+        assertTrue(restored.uiState.value.bloomedCousins.containsKey(10L))
     }
 }
