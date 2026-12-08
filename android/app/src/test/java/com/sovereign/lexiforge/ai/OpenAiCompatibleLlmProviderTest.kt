@@ -281,14 +281,15 @@ class OpenAiCompatibleLlmProviderTest {
     }
     // -- MB-P2: MockWebServer redirect-behaviour evidence for OE-M3 -------
     //
-    // Tests only — no production-code change. Each test records what
-    // OkHttp 4.12.0 actually does with the production default client
-    // (followRedirects / followSslRedirects left at their defaults),
-    // before any redirect fix is designed. The observed behaviour is
-    // asserted, not assumed: if OkHttp ever changes, these tests fail
+    // OE-m11 FIXED the behaviour these tests first recorded: the
+    // production cloud client no longer follows redirects
+    // (HttpClients.cloud sets followRedirects(false) and
+    // followSslRedirects(false)), so a redirect surfaces as HttpError
+    // and the redirect target is never contacted. The tests below pin
+    // the fail-closed behaviour; if OkHttp ever changes, they fail
     // loudly instead of silently re-documenting a stale assumption.
 
-    @Test fun `MB-P2 cross-host redirect is followed and Authorization is stripped`() = runBlocking {
+    @Test fun `MB-P2 cross-host redirect is not followed (OE-m11)`() = runBlocking {
         MockWebServer().use { origin ->
             MockWebServer().use { target ->
                 target.enqueue(MockResponse().setBody(CHAT_RESPONSE))
@@ -301,29 +302,30 @@ class OpenAiCompatibleLlmProviderTest {
                 origin.start()
                 // Production default client (no client override): the
                 // behaviour observed here is the shipped client's.
+                // OE-m11: redirects are no longer followed — the 302
+                // surfaces as HttpError and the target is never hit.
                 val provider = OpenAiCompatibleLlmProvider(
                     baseUrl = origin.url("/v1").toString(),
                     apiKey = "test-key-123",
                 )
-                val response = provider.complete("Compose a hook", "{}", emptyList())
-                assertEquals("A short grounded reply.", response.content)
-                // (a) the cross-host redirect was followed, exactly once.
+                val failure = failureOf { provider.complete("Compose a hook", "{}", emptyList()) }.failure
+                assertTrue(failure is NetResult.HttpError)
+                assertEquals(302, (failure as NetResult.HttpError).code)
+                // (a) the cross-host redirect was NOT followed.
                 assertEquals(1, origin.requestCount)
-                assertEquals(1, target.requestCount)
-                // (c) the origin saw the Bearer key, the cross-host
-                // follow-up did not: OkHttp 4.12.0 strips Authorization
-                // on a redirect to a different host (here a different
-                // port counts as a different host).
+                assertEquals(0, target.requestCount)
+                // The origin still saw the Bearer key — the key is never
+                // the thing at risk here; the prompt body would have
+                // ridden along to a URL the user never chose.
                 assertEquals(
                     "Bearer test-key-123",
                     origin.takeRequest().getHeader("Authorization"),
                 )
-                assertNull(target.takeRequest().getHeader("Authorization"))
             }
         }
     }
 
-    @Test fun `MB-P2 https to http downgrade is followed and Authorization is stripped`() = runBlocking {
+    @Test fun `MB-P2 https to http downgrade is not followed (OE-m11)`() = runBlocking {
         MockWebServer().use { plain ->
             plain.enqueue(MockResponse().setBody(CHAT_RESPONSE))
             plain.start()
@@ -337,25 +339,24 @@ class OpenAiCompatibleLlmProviderTest {
                 https.start()
                 // Test-only TLS trust for the self-signed fixture cert.
                 // The client mirrors the production LLM client's timeouts
-                // exactly (30/120/120/180 s); only the trust store differs,
-                // and redirect following does not depend on it.
+                // exactly (30/120/120/180 s) AND its redirect policy
+                // (OE-m11: no redirect following); only the trust store
+                // differs.
                 val provider = OpenAiCompatibleLlmProvider(
                     baseUrl = https.url("/v1").toString(),
                     apiKey = "test-key-123",
                     client = tls.trustingClient(),
                 )
-                val response = provider.complete("Compose a hook", "{}", emptyList())
-                assertEquals("A short grounded reply.", response.content)
-                // (b) the https -> http downgrade was followed, exactly once.
+                val failure = failureOf { provider.complete("Compose a hook", "{}", emptyList()) }.failure
+                assertTrue(failure is NetResult.HttpError)
+                assertEquals(302, (failure as NetResult.HttpError).code)
+                // (b) the https -> http downgrade was NOT followed.
                 assertEquals(1, https.requestCount)
-                assertEquals(1, plain.requestCount)
+                assertEquals(0, plain.requestCount)
                 assertEquals(
                     "Bearer test-key-123",
                     https.takeRequest().getHeader("Authorization"),
                 )
-                // The downgrade also strips Authorization (the scheme
-                // change makes it a different connection for OkHttp).
-                assertNull(plain.takeRequest().getHeader("Authorization"))
             }
         }
     }
@@ -408,6 +409,10 @@ class OpenAiCompatibleLlmProviderTest {
             .readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(120, TimeUnit.SECONDS)
             .callTimeout(180, TimeUnit.SECONDS)
+            // OE-m11: mirrors the production cloud client's redirect
+            // policy (no redirect following).
+            .followRedirects(false)
+            .followSslRedirects(false)
             .sslSocketFactory(sslContext.socketFactory, trustManager)
             .build()
     }
@@ -429,9 +434,10 @@ class OpenAiCompatibleLlmProviderTest {
     }
 
     // S6: MB-P2 pins a single cross-host hop; this pins a CHAIN — origin
-    // 302 -> middle 302 -> target 200 — and that Authorization is
-    // stripped at every cross-host hop, not just the first.
-    @Test fun `two-hop redirect chain is followed and Authorization is stripped at each hop`() = runBlocking {
+    // 302 -> middle 302 -> target 200 — and that the chain is NOT
+    // followed at all (OE-m11): the first 302 surfaces as HttpError and
+    // neither the middle nor the target is ever contacted.
+    @Test fun `two-hop redirect chain is not followed (OE-m11)`() = runBlocking {
         MockWebServer().use { origin ->
             MockWebServer().use { middle ->
                 MockWebServer().use { target ->
@@ -453,17 +459,16 @@ class OpenAiCompatibleLlmProviderTest {
                         baseUrl = origin.url("/v1").toString(),
                         apiKey = "test-key-123",
                     )
-                    val response = provider.complete("Compose a hook", "{}", emptyList())
-                    assertEquals("A short grounded reply.", response.content)
+                    val failure = failureOf { provider.complete("Compose a hook", "{}", emptyList()) }.failure
+                    assertTrue(failure is NetResult.HttpError)
+                    assertEquals(302, (failure as NetResult.HttpError).code)
                     assertEquals(1, origin.requestCount)
-                    assertEquals(1, middle.requestCount)
-                    assertEquals(1, target.requestCount)
+                    assertEquals(0, middle.requestCount)
+                    assertEquals(0, target.requestCount)
                     assertEquals(
                         "Bearer test-key-123",
                         origin.takeRequest().getHeader("Authorization"),
                     )
-                    assertNull(middle.takeRequest().getHeader("Authorization"))
-                    assertNull(target.takeRequest().getHeader("Authorization"))
                 }
             }
         }

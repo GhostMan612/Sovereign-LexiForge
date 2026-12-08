@@ -41,7 +41,22 @@ SOURCES = {
     "cmudict.dict":
         "https://raw.githubusercontent.com/cmusphinx/cmudict/master/cmudict.dict",
 }
+# OE-m8: the fetcher used to send bare urlopen() requests with no
+# User-Agent — the default "Python-urllib/3.x" identifies nothing and
+# some mirrors rate-limit or block it. Same value as
+# HttpClients.USER_AGENT on the Android side.
+FETCH_USER_AGENT = "Sovereign-LexiForge-ETL/0.2.0-alpha"
 PROBE_WORDS = ["vigilant", "melancholy", "petrichor", "cordial", "nostalgia"]
+
+
+def sqlite_versions(conn: sqlite3.Connection) -> tuple[str, str]:
+    """DP-m9: which SQLite is executing queries here — the runtime
+    library version (SELECT sqlite_version()) and the Python module's
+    linked version. They agree in CPython (the module links the
+    runtime library); a mismatch would mean the probe queries run
+    against a different SQLite than the module reports."""
+    runtime = conn.execute("SELECT sqlite_version()").fetchone()[0]
+    return runtime, sqlite3.sqlite_version
 
 
 def download(name: str, url: str) -> Path:
@@ -57,7 +72,8 @@ def download(name: str, url: str) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(target.name + ".part")
     try:
-        with urllib.request.urlopen(url, timeout=120) as response, partial.open("wb") as out:
+        request = urllib.request.Request(url, headers={"User-Agent": FETCH_USER_AGENT})
+        with urllib.request.urlopen(request, timeout=120) as response, partial.open("wb") as out:
             total = int(response.headers.get("Content-Length") or 0)
             done = 0
             digest = hashlib.sha256()
@@ -112,6 +128,8 @@ def report() -> None:
     conn = sqlite3.connect(DB.resolve().as_uri() + "?mode=ro", uri=True)
     print("\nDatabase summary:")
     print(f"  path: {DB}")
+    runtime_version, module_version = sqlite_versions(conn)
+    print(f"  sqlite: runtime {runtime_version} (python sqlite3 {module_version})")
     archive = f"{GZ.stat().st_size / 1e6:.1f} MB" if GZ.exists() else "not present"
     print(f"  size: {DB.stat().st_size / 1e6:.1f} MB (gzipped {archive})")
     failed = False
@@ -162,6 +180,14 @@ def main() -> None:
     parser.add_argument("--skip-download", action="store_true")
     parser.add_argument("--skip-oewn", action="store_true")
     parser.add_argument("--verify-only", action="store_true", help="Report an existing lexicon.db without rebuilding")
+    # DP-M4: build_lexicon.py has verified --input-manifest since B02,
+    # but this fetcher never passed one through — a fetched build
+    # ingested whatever the mirrors served, pinned by nothing. The
+    # manifest is JSON {"kaikki": {"sha256": ...}, "cmudict": {...}};
+    # the build verifies it before ingesting a byte (and records the
+    # verified pins as etl_source:* provenance rows).
+    parser.add_argument("--input-manifest", type=Path, default=None,
+                        help="JSON input-manifest to verify corpora against before building")
     args = parser.parse_args()
 
     if args.verify_only:
@@ -192,6 +218,8 @@ def main() -> None:
     ]
     if args.skip_oewn:
         command.append("--skip-oewn")
+    if args.input_manifest is not None:
+        command += ["--input-manifest", str(args.input_manifest)]
     run_checked(command, timeout_s=BUILD_TIMEOUT_S, cwd=HERE, check=True)
     # DP-P1/DP-M1: verify (report: counts, probe words, and the finalize
     # integrity gate inside the build) BEFORE any .gz exists. A failed
