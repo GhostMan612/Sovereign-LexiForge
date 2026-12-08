@@ -1082,3 +1082,69 @@ def test_b02_build_main_records_provenance(tmp_path, monkeypatch):
     assert json.loads(meta["etl_source:kaikki"])["file"] == "sample.jsonl"
     assert meta["schema_version"] == "2"
     conn.close()
+
+
+# ---------------------------------------------------------------- C2-B04
+# Schema shape (schema.sql notes, SQ-m2 index drop, KG-M6 manifest).
+# SQ-m8/SQ-m9 skipped-gated (SQ-P7/D1); m23 recorded as decided (Spec 8,
+# no retrofit); KG-M3 decision-grade; PF-m16 D3-gated; TQ-m11 mis-scoped
+# (needs the TQ-P5 golden harness); KG-M4 blocked + evidence-truncated;
+# TQ-m4 already closed on live main (spike PASS, PR #86 + #108).
+
+
+def test_b04_build_main_writes_sha256_manifest(tmp_path, monkeypatch):
+    # KG-M6 / KG-P7: the built artifact gets a <out>.sha256 manifest in
+    # sha256sum format, verifiable with `sha256sum -c`.
+    out = tmp_path / "lexicon.db"
+    cmu = tmp_path / "cmudict.dict"
+    cmu.write_text("", encoding="utf-8")
+    monkeypatch.setitem(
+        sys.modules, "wordfreq",
+        SimpleNamespace(zipf_frequency=lambda word, lang: 5.0),
+    )
+    monkeypatch.setattr(sys, "argv", [
+        "build_lexicon.py",
+        "--kaikki", str(_heart_jsonl(tmp_path)),
+        "--cmudict", str(cmu),
+        "--schema", str(pipeline.HERE / "schema.sql"),
+        "--out", str(out),
+        "--skip-oewn",
+        "--allow-no-wordfreq",
+        "--min-syllable-coverage", "0",
+    ])
+    builder.main()
+    manifest = tmp_path / "lexicon.db.sha256"
+    assert manifest.exists()
+    digest = hashlib.sha256(out.read_bytes()).hexdigest()
+    assert manifest.read_text(encoding="utf-8") == f"{digest}  lexicon.db\n"
+    # A failed build writes no manifest: the .tmp is unlinked, the
+    # previous artifact (and its manifest) stay untouched — covered by
+    # test_build_main_leaves_previous_db_untouched_on_mid_build_failure.
+    assert not (tmp_path / "lexicon.db.tmp").exists()
+
+
+def test_b04_finalize_db_leaves_user_version_zero(tmp_path):
+    # KG-M6 (user_version half — decided, not set): PRAGMA user_version is
+    # intentionally unused and stays 0 in shipped assets; db_meta is the
+    # version source (LexiconRepository.kt). Pin it so a future "fix"
+    # does not start setting it.
+    conn = _b02_conn(tmp_path, "b04-user-version.db")
+    conn.execute(
+        "INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'alpha', 'alpha', 'noun', 100)"
+    )
+    conn.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (1, 0, 'def')")
+    conn.commit()
+    builder.finalize_db(conn)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 0
+    assert conn.execute(
+        "SELECT value FROM db_meta WHERE key = 'schema_version'"
+    ).fetchone()[0] == builder.SCHEMA_VERSION
+    conn.close()
+
+
+def test_b04_lexicon_indexes_drop_redundant_etym_child():
+    # SQ-m2: no idx_etym_child — the etymology_edges PK autoindex covers
+    # child_id lookups (verified by EXPLAIN QUERY PLAN). The inventory
+    # count is pinned by test_shipped_index_inventory_is_thirteen.
+    assert len(builder.LEXICON_INDEXES) == 13
+    assert not any("idx_etym_child" in ddl for ddl in builder.LEXICON_INDEXES)
