@@ -13,15 +13,41 @@ Usage:
         --cmudict raw/cmudict.dict \
         --schema schema.sql \
         --out lexicon.db
+
+Staged pipeline (Q1, QuickDic/DictionaryPC design adaptation):
+    python build_lexicon.py staged \
+        --schema schema.sql --out lexicon.db \
+        --dump raw/enwiktionary-pages-articles.xml.bz2 \
+        --split-out-dir work/split --split-langs en,de \
+        --stoplist en:stoplists/en.txt \
+        --input0 work/split/en.data --input0Name enwiktionary \
+        --input0Format wiktionary_split \
+        --input1 raw/kaikki-English.jsonl.gz --input1Name kaikki \
+        --input1Format kaikki_jsonl
+
+    The staged pipeline is an original Python implementation of the *design*
+    of rdoeffinger/DictionaryPC (WiktionarySplitter / DictionaryBuilder /
+    IndexBuilder / generate_dictionaries.sh, Apache-2.0, pinned HEAD
+    6f07b6deaa67c78a6c73d7083c3f7473f956fe58) — dump -> split by language
+    section -> per-pair builder with pluggable input formats -> golden-file
+    regression tests — adapted to LexiForge's SQLite/FTS5 ETL. No Java code
+    was lifted: the languages differ, and every line here is new Python
+    written against LexiForge's existing ingest/finalize stages. See
+    REA pass 2 §3.2 Q1 for the pattern record.
 """
 import argparse
+import bz2
 import gzip
 import json
+import lzma
 import os
 import re
 import sqlite3
 import sys
 import time
+import xml.etree.ElementTree as ET
+from collections import Counter
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -543,7 +569,7 @@ def syllable_coverage(conn: sqlite3.Connection) -> dict:
 MAX_SENSES_PER_WORD = 8
 
 
-def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn):
+def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn, page_limit: int = -1):
     """Ingest a Kaikki English JSONL dump into words/senses and related tables.
     Returns (lemma_to_ids, stats). Stats counts every drop by cause (SW-l3)
     so a corpus change that halves the lexicon shows up in the build log
@@ -552,6 +578,10 @@ def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn):
     dropped_no_usable_senses, dropped_senses_capped. A malformed JSONL
     line raises ValueError naming the file and 1-based line number instead
     of aborting with a bare JSONDecodeError and no indication of where.
+
+    page_limit (Q1 staged pipeline, DictionaryBuilder PageLimit analog):
+    stop after reading that many lines (>= 0); -1 reads the whole file.
+    The legacy build passes nothing and is unaffected.
     """
     cur = conn.cursor()
     lemma_to_ids: dict[str, list[int]] = {}
@@ -572,6 +602,10 @@ def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn):
     opener = gzip.open if kaikki_path.suffix == ".gz" else open
     with opener(kaikki_path, "rt", encoding="utf-8") as fh:
         for lineno, line in enumerate(fh, start=1):
+            if 0 <= page_limit < lineno:
+                # PageLimit counts lines read (including dropped ones),
+                # matching DictionaryBuilder's "parse at most N pages".
+                break
             stats["lines"] += 1
             try:
                 entry = json.loads(line)
@@ -1111,6 +1145,831 @@ def finalize_db(conn: sqlite3.Connection):
 
 
 
+# ============================================================================
+# Q1 — QuickDic/DictionaryPC staged Wiktionary ETL (REA pass 2 §3.2 Q1)
+#
+# Design adaptation (Apache-2.0, rdoeffinger/DictionaryPC @ 6f07b6de):
+# dump -> SAX splitter by language section -> per-pair builder with
+# pluggable input formats -> golden-file regression tests. Per-language
+# stoplists are plain-text inputs; per-source provenance (EntrySource name
+# + count) is persisted in the output; the build prints the 50 most common
+# tokens as a sanity signal (IndexBuilder.build() analog).
+#
+# What was adapted vs left out:
+# - Splitter: WiktionarySplitter's SAX section split is re-implemented with
+#   xml.etree.ElementTree.iterparse (streaming, bounded memory) over
+#   bz2/xz/gz/plain dumps; the heading regex, the Translingual carry-over,
+#   the Spanish {{ES}} special case and the namespace-title guard are all
+#   carried over as design. The Java writes DataOutputStream writeUTF
+#   records; the Python stage writes one JSON object per section instead
+#   (simpler to diff, same (title, heading, text) triple).
+# - Builder: DictionaryBuilder's --inputN x100 CLI becomes --input0..19
+#   with Name/Format/Charset/PageLimit/FlipColumns per input; the format
+#   switch becomes the INPUT_PARSERS registry. Formats: kaikki_jsonl (the
+#   existing ingest_kaikki, wrapped), tab_separated (DictFileParser TAB),
+#   chemnitz (DictFileParser DOUBLE_COLON/PIPE), wiktionary_split (the
+#   splitter's .data output, WholeSectionToHtmlParser's role: one entry per
+#   whole section). EnToTranslation / EnForeign / EnTranslationToTranslation
+#   per-language function callbacks are NOT ported: LexiForge is an
+#   English-lemma lexicon, not a translation-pair dictionary, so there is
+#   no pair to build and no callback to plug in — the parser-per-source
+#   shape is the transferable part.
+# - IndexBuilder's token accumulation / sorted-index build is NOT ported:
+#   LexiForge's index is SQLite FTS5, built by finalize_db(); rebuilding a
+#   sorted-token index in Python would duplicate the FTS5 the app already
+#   ships. The transferable pieces — stoplist filtering at insert and the
+#   top-50 token print — are ported (most_common_tokens + load_stoplist).
+# - generate_dictionaries.sh's per-pair driver loop and `7z -mx=9` zipping
+#   are NOT ported: there are no pairs to drive, and gzip/push already
+#   live in fetch_and_build_full.py / push_lexicon.py.
+# ============================================================================
+
+#: Maximum numbered --inputN the staged CLI accepts (DictionaryBuilder
+#: allows 100; 20 covers every real driver — generate_dictionaries.sh
+#: uses at most 5 inputs per dictionary).
+MAX_STAGED_INPUTS = 20
+
+#: Default language-name patterns for --split-langs codes without an
+#: explicit pattern. A code maps to the Wiktionary level-2 heading for
+#: that language; pass "code:regex" for anything else.
+SPLIT_LANG_NAMES = {
+    "en": "English",
+    "de": "German",
+    "fr": "French",
+    "it": "Italian",
+    "es": "Spanish",
+    "pt": "Portuguese",
+}
+
+#: Page titles under these namespaces are never dictionary entries
+#: (WiktionarySplitter.endPage's colon-title guard, English + the major
+#: languages' equivalents it lists). Titles with any other "Prefix:" are
+#: counted in stats["colon_titles"] and kept — a new namespace shows up
+#: in the build log instead of silently vanishing.
+SPLIT_NAMESPACE_PREFIXES = (
+    "Wiktionary:", "Appendix:", "Help:", "Index:", "MediaWiki:",
+    "Citations:", "Concordance:", "Glossary:", "Rhymes:", "Category:",
+    "Wikisaurus:", "Transwiki:", "File:", "Thread:", "Template:",
+    "Summary:", "Module:", "Reconstruction:",
+    "Datei:", "Verzeichnis:", "Vorlage:", "Thesaurus:", "Kategorie:",
+    "Hilfe:", "Reim:", "Rekonstruktion:", "Modul:",
+    "Annexe:", "Catégori:", "Conjugaison:", "Convention:", "Modèle:",
+    "Thésaurus:", "Projet:", "Aide:", "Fichier:", "Wiktionnaire:",
+    "Portail:", "Racine:",
+    "Wikizionario:", "Appendice:", "Categoria:", "Aiuto:", "Modulo:",
+    "Apéndice:", "Archivo:", "Ayuda:", "Categoría:", "Plantilla:",
+    "Wikcionario:",
+    "Ajuda:", "Apêndice:", "Citações:", "Portal:", "Predefinição:",
+    "Vocabulário:", "Wikcionário:", "Módulo:",
+)
+
+#: WiktionarySplitter.headingStartPattern, verbatim: a heading line is
+#: one or more "=" followed by a non-"=" character.
+SPLIT_HEADING_RE = re.compile(r"^(=+)[^=].*$", re.MULTILINE)
+#: WiktionarySplitter.startSpanish: Spanish has no initial headings.
+SPLIT_SPANISH_RE = re.compile(r"\{\{ES(\|[^{}=]*)?\}\}")
+
+
+@dataclass
+class EntrySource:
+    """Provenance for one staged input (DictionaryPC EntrySource analog).
+
+    DictionaryPC persists (name, numEntries) inside the .quickdic file;
+    the staged pipeline persists the same pair — plus the input format
+    and file basename — as db_meta rows (see record_entry_sources).
+    """
+
+    name: str
+    format: str
+    entries: int = 0
+    input_file: str = ""
+
+
+def load_stoplist(path: Path) -> frozenset[str]:
+    """Load a per-language stoplist: plain text, one token per line.
+
+    Blank lines and lines starting with "#" are ignored; tokens are
+    lowercased and deduplicated. This is the plain-text-input shape
+    DictionaryPC uses (data/inputs/stoplists/<lang>.txt); the file is
+    what --stoplist <lang>:<path> points at. Raises FileNotFoundError
+    for a missing file — a typo'd stoplist path must fail the build,
+    not silently build without one.
+    """
+    tokens: set[str] = set()
+    for raw in Path(path).read_text(encoding="utf-8").splitlines():
+        token = raw.strip().lower()
+        if not token or token.startswith("#"):
+            continue
+        tokens.add(token)
+    return frozenset(tokens)
+
+
+def _open_dump(path: Path):
+    """Open a Wiktionary dump for binary streaming by suffix (.bz2/.xz/.gz/plain)."""
+    suffix = path.suffix.lower()
+    if suffix == ".bz2":
+        return bz2.open(path, "rb")
+    if suffix in (".xz", ".lzma"):
+        return lzma.open(path, "rb")
+    if suffix == ".gz":
+        return gzip.open(path, "rb")
+    return open(path, "rb")
+
+
+def _localname(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+
+def _page_children(page_elem) -> tuple[str | None, str | None]:
+    """Return (title, text) of a MediaWiki <page> element, or (None, None).
+
+    Namespace-agnostic: dump tags carry the export-0.11 namespace, so
+    children are matched by local name. <text> lives under <revision>.
+    """
+    title = None
+    text = None
+    for child in page_elem:
+        name = _localname(child.tag)
+        if name == "title":
+            title = child.text or ""
+        elif name == "revision":
+            for sub in child:
+                if _localname(sub.tag) == "text":
+                    text = sub.text or ""
+    return title, text
+
+
+def _split_sections(text: str, languages: dict[str, str]) -> list[tuple[str, str, str]]:
+    """Split one page's wikitext into (lang_code, heading, section_text).
+
+    Mirrors WiktionarySplitter.endPage: headings are found with the
+    heading regex; a "Translingual" section is carried over and appended
+    to every language section that follows it (except Japanese, per the
+    original); a section ends at the next heading of equal-or-shallower
+    depth. The Spanish {{ES}} marker is rewritten to a Spanish heading
+    first, as in the original. A heading matches a language when the
+    language's pattern (regex, case-insensitive) searches inside it.
+    """
+    text = SPLIT_SPANISH_RE.sub("== {{lengua|es}} ==", text)
+    matchers = {
+        code: re.compile(pattern, re.IGNORECASE)
+        for code, pattern in languages.items()
+    }
+    headings = list(SPLIT_HEADING_RE.finditer(text))
+    translingual = ""
+    sections: list[tuple[str, str, str]] = []
+    for idx, match in enumerate(headings):
+        heading = match.group(0)
+        depth = len(match.group(1))
+        start = match.end()
+        end = len(text)
+        for later in headings[idx + 1:]:
+            if len(later.group(1)) <= depth:
+                end = later.start()
+                break
+        body = text[start:end]
+        if "Translingual" in heading:
+            translingual = body
+            continue
+        for code, matcher in matchers.items():
+            if matcher.search(heading):
+                section = body
+                if "Japanese" not in heading and translingual:
+                    section += translingual
+                sections.append((code, heading.strip(), section))
+                break
+    return sections
+
+
+def split_wiktionary_dump(
+    dump_path: Path,
+    out_dir: Path,
+    languages: dict[str, str],
+) -> dict:
+    """Stage 1 — split a Wiktionary XML dump into per-language .data files.
+
+    Streaming SAX-style parse (iterparse, elements cleared after each
+    page, so memory stays bounded on multi-GB dumps). Each language gets
+    ``<code>.data`` in out_dir, one JSON object per section:
+    ``{"title": ..., "heading": ..., "text": ...}`` — the (title, heading,
+    section) triple WiktionarySplitter writes, in a diffable encoding
+    instead of DataOutputStream writeUTF records.
+
+    Returns stats: pages, sections_written {lang: count},
+    skipped_titles (namespace/unsupported titles), colon_titles (other
+    "Prefix:" titles, kept — first 10 listed), sections_total.
+    """
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    handles = {
+        code: open(out_dir / f"{code}.data", "w", encoding="utf-8")
+        for code in languages
+    }
+    stats: dict = {
+        "pages": 0,
+        "sections_written": {code: 0 for code in languages},
+        "skipped_titles": 0,
+        "colon_titles": 0,
+        "colon_title_samples": [],
+    }
+    try:
+        with _open_dump(Path(dump_path)) as fh:
+            context = ET.iterparse(fh, events=("end",))
+            for _event, elem in context:
+                if _localname(elem.tag) != "page":
+                    continue
+                title, text = _page_children(elem)
+                elem.clear()
+                if title is None or text is None:
+                    continue
+                stats["pages"] += 1
+                if stats["pages"] % 100000 == 0:
+                    print(f"split: {title}, count={stats['pages']}")
+                if title.startswith("Unsupported titles/") or title.startswith(SPLIT_NAMESPACE_PREFIXES):
+                    stats["skipped_titles"] += 1
+                    continue
+                if ":" in title:
+                    stats["colon_titles"] += 1
+                    if len(stats["colon_title_samples"]) < 10:
+                        stats["colon_title_samples"].append(title)
+                for code, heading, section in _split_sections(text, languages):
+                    record = {"title": title, "heading": heading, "text": section}
+                    handles[code].write(json.dumps(record, ensure_ascii=False) + "\n")
+                    stats["sections_written"][code] += 1
+    finally:
+        for handle in handles.values():
+            handle.close()
+    stats["sections_total"] = sum(stats["sections_written"].values())
+    print(
+        f"split: {stats['pages']:,} pages -> "
+        + ", ".join(f"{code}={n:,}" for code, n in stats["sections_written"].items())
+        + f" ({stats['sections_total']:,} sections; skipped_titles={stats['skipped_titles']}"
+        + (f", colon_titles={stats['colon_titles']} e.g. {stats['colon_title_samples']}" if stats["colon_titles"] else "")
+        + ")"
+    )
+    return stats
+
+
+def _insert_word_entry(
+    conn: sqlite3.Connection,
+    ctx: dict,
+    lemma: str,
+    pos: str,
+    definitions: list[str],
+) -> int | None:
+    """Insert one word + its senses; the shared helper for the text parsers.
+
+    Returns the word id, or None when the lemma is empty/overlong (the
+    same 45-char guard ingest_kaikki applies). freq_rank comes from the
+    staged context's freq_fn, so a wordfreq-less staged build degrades
+    exactly like the legacy build (sentinel ranks, finalize refuses).
+    """
+    lemma = (lemma or "").strip()
+    if not lemma or len(lemma) > 45:
+        return None
+    pos = (pos or "other").strip().lower()
+    cur = conn.cursor()
+    cur.execute(
+        """INSERT OR IGNORE INTO words
+           (lemma, lemma_lower, pos, freq_rank)
+           VALUES (?, ?, ?, ?)""",
+        (lemma, lemma.lower(), pos, ctx["freq_fn"](lemma.lower())),
+    )
+    cur.execute("SELECT id FROM words WHERE lemma_lower = ? AND pos = ?", (lemma.lower(), pos))
+    row = cur.fetchone()
+    if row is None:
+        return None
+    word_id = row[0]
+    ctx["lemma_to_ids"].setdefault(lemma.lower(), []).append(word_id)
+    # A word can arrive from several inputs (e.g. Kaikki + a split
+    # Wiktionary section): continue sense_order past the senses already
+    # stored instead of restarting at 0 and colliding with them.
+    existing = cur.execute(
+        "SELECT MAX(sense_order) FROM senses WHERE word_id = ?", (word_id,)
+    ).fetchone()[0]
+    order = 0 if existing is None else existing + 1
+    for definition in definitions:
+        definition = (definition or "").strip()
+        if not definition:
+            continue
+        cur.execute(
+            "INSERT INTO senses (word_id, sense_order, definition) VALUES (?, ?, ?)",
+            (word_id, order, definition),
+        )
+        order += 1
+    return word_id
+
+
+def _read_text_lines(path: Path, charset: str):
+    """Yield (lineno, line) of a text input, decoded strict (SW-l5 style).
+
+    A line that does not decode raises UnicodeDecodeError naming the
+    file — a corrupt input must fail the stage, never be silently
+    skipped the way errors="ignore" would.
+    """
+    with open(path, "rb") as fh:
+        for lineno, raw in enumerate(fh, start=1):
+            try:
+                line = raw.decode(charset)
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"{path}: undecodable line {lineno}: {exc}") from exc
+            yield lineno, line
+
+
+def parse_kaikki_input(conn, path, source, ctx, *, charset="utf-8", page_limit=-1, **_kw) -> dict:
+    """kaikki_jsonl — the existing ingest_kaikki, wrapped as a staged input.
+
+    Kaikki dumps are UTF-8 JSONL by definition, so charset is accepted
+    and ignored (documented, not silently honoured for a format that
+    cannot vary). Returns the ingest stats; the source entry count is
+    stats["words"].
+    """
+    _lemma_to_ids, stats = ingest_kaikki(conn, Path(path), ctx["freq_fn"], page_limit=page_limit)
+    for lemma, ids in _lemma_to_ids.items():
+        ctx["lemma_to_ids"].setdefault(lemma, []).extend(ids)
+    source.entries = stats["words"]
+    return stats
+
+
+def parse_tab_separated(conn, path, source, ctx, *, charset="utf-8", page_limit=-1, flip_columns=False, **_kw) -> dict:
+    """tab_separated — DictFileParser TAB analog: lemma \\t definition.
+
+    Three columns (lemma \\t pos \\t definition) are also accepted, with
+    pos defaulting to "other" for two-column lines. flip_columns swaps
+    the first two fields, as DictFileParser's flipColumns does. Blank
+    lines and lines starting with "#" are skipped; a line with no tab is
+    counted in dropped_malformed, not guessed at.
+    """
+    stats = {"lines": 0, "entries": 0, "dropped_malformed": 0, "dropped_lemma": 0}
+    for _lineno, raw_line in _read_text_lines(Path(path), charset):
+        line = raw_line.rstrip("\n")
+        if stats["lines"] >= page_limit >= 0:
+            break
+        stats["lines"] += 1
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) < 2:
+            stats["dropped_malformed"] += 1
+            continue
+        if len(fields) >= 3:
+            lemma, pos, definition = fields[0], fields[1], "\t".join(fields[2:])
+        else:
+            lemma, pos, definition = fields[0], "other", fields[1]
+        if flip_columns:
+            lemma, definition = definition, lemma
+        word_id = _insert_word_entry(conn, ctx, lemma, pos, [definition])
+        if word_id is None:
+            stats["dropped_lemma"] += 1
+        else:
+            stats["entries"] += 1
+    conn.commit()
+    source.entries = stats["entries"]
+    return stats
+
+
+def parse_chemnitz(conn, path, source, ctx, *, charset="utf-8", page_limit=-1, flip_columns=False, **_kw) -> dict:
+    """chemnitz — DictFileParser DOUBLE_COLON/PIPE analog.
+
+    Lines look like ``lemma :: translation1 | translation2`` (the
+    dict.cc/Chemnitz shape DictionaryBuilder feeds with the chemnitz
+    format): the left side is the headword, each ``|``-separated right
+    side becomes one sense. flip_columns swaps the sides. Lines without
+    "::" are counted in dropped_malformed.
+    """
+    stats = {"lines": 0, "entries": 0, "dropped_malformed": 0, "dropped_lemma": 0}
+    for _lineno, raw_line in _read_text_lines(Path(path), charset):
+        line = raw_line.rstrip("\n")
+        if stats["lines"] >= page_limit >= 0:
+            break
+        stats["lines"] += 1
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if "::" not in line:
+            stats["dropped_malformed"] += 1
+            continue
+        left, right = line.split("::", 1)
+        if flip_columns:
+            left, right = right, left
+        definitions = [seg.strip() for seg in right.split("|")]
+        word_id = _insert_word_entry(conn, ctx, left, "other", definitions)
+        if word_id is None:
+            stats["dropped_lemma"] += 1
+        else:
+            stats["entries"] += 1
+    conn.commit()
+    source.entries = stats["entries"]
+    return stats
+
+
+#: Whole-section entries keep at most this much of the section text as the
+#: stored definition. Sections are raw wikitext; the cap keeps one huge
+#: section from bloating the senses table while the full text stays in
+#: the .data file for any later, markup-aware pass.
+WIKTIONARY_SPLIT_DEFINITION_CHARS = 2000
+
+
+def parse_wiktionary_split(conn, path, source, ctx, *, charset="utf-8", page_limit=-1, **_kw) -> dict:
+    """wiktionary_split — the splitter's .data output, one entry per section.
+
+    The WholeSectionToHtmlParser role: a whole Wiktionary language
+    section becomes one entry, headword = page title, definition = the
+    section's first non-empty paragraph (raw wikitext, capped — no
+    markup stripping is attempted; that is a later pass's job, and
+    inventing a cleaned gloss here would be worse than storing the raw
+    paragraph). Subsection headings inside the section (lines starting
+    with "=") are skipped when picking the paragraph, so a section that
+    opens with "===Etymology 1===" yields its gloss, not the heading.
+    Titles containing ":" are namespace pages the splitter kept (it only
+    warns about them); they are not lemmas and are dropped here. A
+    malformed JSONL line raises ValueError naming the file and line,
+    like ingest_kaikki does.
+    """
+    stats = {"lines": 0, "entries": 0, "dropped_empty": 0, "dropped_lemma": 0, "dropped_namespace": 0}
+    for lineno, raw_line in _read_text_lines(Path(path), charset):
+        line = raw_line.strip()
+        if stats["lines"] >= page_limit >= 0:
+            break
+        stats["lines"] += 1
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{path}: invalid JSON on line {lineno}: {exc}") from exc
+        title = (record.get("title") or "").strip()
+        if ":" in title:
+            stats["dropped_namespace"] += 1
+            continue
+        text = (record.get("text") or "")
+        paragraph = next(
+            (para.strip() for para in text.split("\n")
+             if para.strip() and not para.strip().startswith("=")),
+            "",
+        )
+        if not paragraph:
+            stats["dropped_empty"] += 1
+            continue
+        word_id = _insert_word_entry(
+            conn, ctx, title, "other",
+            [paragraph[:WIKTIONARY_SPLIT_DEFINITION_CHARS]],
+        )
+        if word_id is None:
+            stats["dropped_lemma"] += 1
+        else:
+            stats["entries"] += 1
+    conn.commit()
+    source.entries = stats["entries"]
+    return stats
+
+
+#: Pluggable input formats for the staged builder (DictionaryBuilder's
+#: format switch, as a registry instead of a switch statement — a new
+#: format is one entry here plus a parse_* function, no CLI change).
+INPUT_PARSERS = {
+    "kaikki_jsonl": parse_kaikki_input,
+    "tab_separated": parse_tab_separated,
+    "chemnitz": parse_chemnitz,
+    "wiktionary_split": parse_wiktionary_split,
+}
+
+
+@dataclass
+class StagedInput:
+    """One --inputN of the staged build: file + name + format + options."""
+
+    path: Path
+    name: str
+    format: str
+    charset: str = "utf-8"
+    page_limit: int = -1
+    flip_columns: bool = False
+
+
+def record_entry_sources(
+    conn: sqlite3.Connection,
+    sources: list[EntrySource],
+    stoplists: dict[str, frozenset[str]],
+) -> None:
+    """Persist per-source provenance in the output (EntrySource analog).
+
+    DictionaryPC persists (name, numEntries) per input inside the
+    .quickdic file. The staged pipeline writes the same pair — plus
+    format and file basename — as db_meta rows, so a shipped lexicon.db
+    answers "which inputs built me, and how much did each contribute"
+    without the build log. db_meta is the existing key/value table, so
+    no schema change is needed (schema.sql untouched; the fingerprint
+    gate only pins columns, not rows). Stoplists in use are recorded
+    the same way, with their token counts.
+    """
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT OR REPLACE INTO db_meta VALUES ('etl_sources', ?)",
+        (json.dumps([s.name for s in sources]),),
+    )
+    for source in sources:
+        cur.execute(
+            "INSERT OR REPLACE INTO db_meta VALUES (?, ?)",
+            (
+                f"etl_source:{source.name}",
+                json.dumps({
+                    "format": source.format,
+                    "entries": source.entries,
+                    "file": Path(source.input_file).name,
+                }),
+            ),
+        )
+    for lang, tokens in sorted(stoplists.items()):
+        cur.execute(
+            "INSERT OR REPLACE INTO db_meta VALUES (?, ?)",
+            (f"etl_stoplist:{lang}", json.dumps({"tokens": len(tokens)})),
+        )
+    conn.commit()
+    print(
+        "provenance: "
+        + ", ".join(f"{s.name}={s.entries:,} ({s.format})" for s in sources)
+    )
+
+
+#: FTS5-indexed text is tokenized the same way queries.reverse_search
+#: splits a query, so the sanity signal counts what the index counts.
+TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9'-]*")
+
+
+def most_common_tokens(
+    conn: sqlite3.Connection,
+    stoplist: frozenset[str] = frozenset(),
+    limit: int = 50,
+) -> list[tuple[str, int]]:
+    """Count tokens across lemmas + sense definitions, stoplist-filtered.
+
+    IndexBuilder.build()'s sanity signal, adapted: QuickDic counts
+    indexed tokens per token-row; LexiForge counts the tokens FTS5
+    indexes (lemmas + sense definitions). Single-character tokens are
+    noise ("a", "I", "s" from possessives) and are dropped; ties break
+    by token ascending so the output is deterministic across runs.
+    """
+    counts: Counter = Counter()
+    cur = conn.cursor()
+    for (lemma,) in cur.execute("SELECT lemma_lower FROM words"):
+        for token in TOKEN_RE.findall(lemma.lower()):
+            if len(token) > 1 and token not in stoplist:
+                counts[token] += 1
+    for (definition,) in cur.execute("SELECT definition FROM senses"):
+        for token in TOKEN_RE.findall(definition.lower()):
+            if len(token) > 1 and token not in stoplist:
+                counts[token] += 1
+    return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
+
+
+def print_most_common_tokens(tokens: list[tuple[str, int]]) -> None:
+    """Print the top-50 token sanity signal (IndexBuilder.build() analog)."""
+    print("Most common tokens:")
+    for token, count in tokens:
+        print(f"  {token} ({count})")
+
+
+def _resolve_freq_fn(allow_no_wordfreq: bool):
+    """Shared wordfreq resolution for the legacy and staged entry points.
+
+    Factored out of main() unchanged: without wordfreq the build fails
+    closed unless --allow-no-wordfreq is passed, in which case every
+    rank becomes the sentinel and finalize_db() still refuses to ship
+    the database (see check_rank_distribution).
+    """
+    try:
+        from wordfreq import zipf_frequency
+
+        return lambda w: int((8.0 - zipf_frequency(w, "en")) * 10000)
+    except ImportError:
+        if not allow_no_wordfreq:
+            print(
+                "error: wordfreq is not installed; every freq_rank would "
+                "default to 999999 and the mobile-slim cut would be arbitrary. "
+                "Install it (pip install -r etl/requirements.txt) or re-run "
+                "with --allow-no-wordfreq to proceed anyway (finalize_db() "
+                "will still refuse to finalize this database).",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
+        print(
+            "warning: wordfreq is not installed and --allow-no-wordfreq was "
+            "passed; all freq_rank values will default to 999999 and "
+            "finalize_db() will refuse to finalize this database",
+            file=sys.stderr,
+        )
+        return lambda w: SENTINEL_FREQ_RANK
+
+
+def run_staged_build(
+    *,
+    schema: Path,
+    out: Path,
+    inputs: list[StagedInput],
+    stoplists: dict[str, frozenset[str]] | None = None,
+    freq_fn=None,
+    with_oewn: bool = False,
+    mobile_slim: bool = False,
+    keep_words: tuple[str, ...] = (),
+    split_dump: Path | None = None,
+    split_out_dir: Path | None = None,
+    split_languages: dict[str, str] | None = None,
+) -> dict:
+    """Run the staged build end to end; returns a report dict.
+
+    Stages, in order: (1) optional dump split; (2) each --inputN through
+    its registered parser, in numeric order; (3) optional OEWN edges;
+    (4) optional mobile slim; (5) finalize_db (FTS5 rebuild, indexes,
+    integrity + rank gates); (6) provenance rows in db_meta; (7) the
+    top-50 token sanity print. Output is atomic (DP-P1): the build goes
+    to ``<out>.tmp`` and is renamed into place only after finalize
+    passes, so a failed build leaves the previous good artifact alone.
+    """
+    stoplists = stoplists or {}
+    if freq_fn is None:
+        freq_fn = _resolve_freq_fn(allow_no_wordfreq=False)
+    if not inputs:
+        raise ValueError("staged build needs at least one --inputN (see --help)")
+    if split_dump is not None:
+        split_wiktionary_dump(
+            split_dump, split_out_dir or out.parent / "split",
+            split_languages or {"en": SPLIT_LANG_NAMES["en"]},
+        )
+
+    build_path = out.with_name(out.name + ".tmp")
+    if build_path.exists():
+        build_path.unlink()
+    try:
+        conn = sqlite3.connect(build_path)
+        conn.executescript("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY;")
+        conn.executescript(Path(schema).read_text(encoding="utf-8"))
+
+        timings: dict[str, float] = {}
+        ctx: dict = {"lemma_to_ids": {}, "freq_fn": freq_fn}
+        sources: list[EntrySource] = []
+        for staged in inputs:
+            parser = INPUT_PARSERS.get(staged.format)
+            if parser is None:
+                raise ValueError(
+                    f"unknown input format for {staged.name}: {staged.format!r} "
+                    f"(known: {', '.join(sorted(INPUT_PARSERS))})"
+                )
+            source = EntrySource(
+                name=staged.name, format=staged.format,
+                input_file=str(staged.path),
+            )
+            stats = timed_stage(
+                timings, f"input:{staged.name}",
+                lambda p=parser, s=staged, src=source: p(
+                    conn, s.path, src, ctx,
+                    charset=s.charset, page_limit=s.page_limit,
+                    flip_columns=s.flip_columns,
+                ),
+            )
+            sources.append(source)
+            print(f"input {staged.name} ({staged.format}): {stats}")
+        if with_oewn:
+            timed_stage(timings, "ingest_oewn", lambda: ingest_oewn(conn, ctx["lemma_to_ids"]))
+        if mobile_slim:
+            timed_stage(
+                timings, "apply_mobile_slim",
+                lambda: apply_mobile_slim(conn, extra_words=tuple(keep_words)),
+            )
+        timed_stage(timings, "finalize_db", lambda: finalize_db(conn))
+        record_entry_sources(conn, sources, stoplists)
+        all_stoplist = frozenset().union(*stoplists.values()) if stoplists else frozenset()
+        top_tokens = most_common_tokens(conn, all_stoplist)
+        print_most_common_tokens(top_tokens)
+        print(f"stage total: {sum(timings.values()):.2f}s")
+        word_count = conn.execute("SELECT COUNT(*) FROM words").fetchone()[0]
+        conn.close()
+    except BaseException:
+        build_path.unlink(missing_ok=True)
+        raise
+    os.replace(build_path, out)
+    print(f"Built {out} ({out.stat().st_size / (1024 * 1024):.1f} MB)")
+    return {
+        "sources": [
+            {"name": s.name, "format": s.format, "entries": s.entries}
+            for s in sources
+        ],
+        "top_tokens": top_tokens,
+        "word_count": word_count,
+    }
+
+
+def _parse_split_langs(spec: str) -> dict[str, str]:
+    """Parse --split-langs "en,de,fr" or "en:English,xx:Custom.*".
+
+    A bare code uses SPLIT_LANG_NAMES; "code:pattern" uses the pattern
+    verbatim (regex, case-insensitive). Unknown bare codes are rejected
+    instead of guessed at.
+    """
+    languages: dict[str, str] = {}
+    for item in spec.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        if ":" in item:
+            code, pattern = item.split(":", 1)
+            languages[code.strip()] = pattern.strip()
+        elif item in SPLIT_LANG_NAMES:
+            languages[item] = SPLIT_LANG_NAMES[item]
+        else:
+            raise ValueError(
+                f"unknown --split-langs code {item!r} (known: "
+                f"{', '.join(sorted(SPLIT_LANG_NAMES))}); use 'code:pattern' for a custom language"
+            )
+    if not languages:
+        raise ValueError("--split-langs needs at least one language")
+    return languages
+
+
+def staged_main(argv=None):
+    """CLI entry point for the staged pipeline: `build_lexicon.py staged ...`."""
+    parser = argparse.ArgumentParser(
+        description="Staged Wiktionary ETL (Q1): dump -> split -> per-input build",
+        epilog="Input formats: " + ", ".join(sorted(INPUT_PARSERS)) + ". "
+        "Each --inputN takes --inputNName (required), --inputNFormat, "
+        "--inputNCharset (default utf-8), --inputNPageLimit (default -1, "
+        "no limit), --inputNFlipColumns. Stoplists: repeat --stoplist "
+        "lang:path (plain text, one token per line).",
+    )
+    parser.add_argument("--schema", type=Path, default=Path("schema.sql"))
+    parser.add_argument("--out", type=Path, default=Path("lexicon.db"))
+    parser.add_argument("--dump", type=Path, default=None,
+                        help="Wiktionary XML dump to split first (stage 1); "
+                        ".bz2/.xz/.gz/plain")
+    parser.add_argument("--split-out-dir", type=Path, default=None,
+                        help="Where stage 1 writes <lang>.data (default: <out-dir>/split)")
+    parser.add_argument("--split-langs", default="en",
+                        help='Languages to split, e.g. "en,de" or "en:English,xx:Custom.*" (default: en)')
+    for i in range(MAX_STAGED_INPUTS):
+        parser.add_argument(f"--input{i}", type=Path, default=None)
+        parser.add_argument(f"--input{i}Name", default=None)
+        parser.add_argument(f"--input{i}Format", default=None)
+        parser.add_argument(f"--input{i}Charset", default="utf-8")
+        parser.add_argument(f"--input{i}PageLimit", type=int, default=-1)
+        parser.add_argument(f"--input{i}FlipColumns", action="store_true")
+    parser.add_argument("--stoplist", action="append", default=[],
+                        metavar="LANG:PATH",
+                        help="Per-language stoplist file (repeatable)")
+    parser.add_argument("--with-oewn", action="store_true",
+                        help="Run the Open English WordNet edge stage after inputs")
+    parser.add_argument("--mobile-slim", action="store_true",
+                        help="Keep only active English lemmas + all grounded links")
+    parser.add_argument("--keep-word", action="append", default=[],
+                        help="Extra lemma to retain in --mobile-slim (repeatable)")
+    parser.add_argument("--allow-no-wordfreq", action="store_true",
+                        help="Proceed without wordfreq (all freq_rank values "
+                        "become 999999; finalize_db() still refuses to "
+                        "finalize such a database)")
+    args = parser.parse_args(argv)
+
+    inputs: list[StagedInput] = []
+    for i in range(MAX_STAGED_INPUTS):
+        path = getattr(args, f"input{i}")
+        if path is None:
+            continue
+        name = getattr(args, f"input{i}Name")
+        if not name:
+            parser.error(f"--input{i} needs --input{i}Name (human-readable source name)")
+        fmt = getattr(args, f"input{i}Format")
+        if not fmt:
+            parser.error(f"--input{i} needs --input{i}Format")
+        inputs.append(StagedInput(
+            path=path, name=name, format=fmt,
+            charset=getattr(args, f"input{i}Charset"),
+            page_limit=getattr(args, f"input{i}PageLimit"),
+            flip_columns=getattr(args, f"input{i}FlipColumns"),
+        ))
+
+    stoplists: dict[str, frozenset[str]] = {}
+    for spec in args.stoplist:
+        if ":" not in spec:
+            parser.error(f"--stoplist needs LANG:PATH, got {spec!r}")
+        lang, stoplist_path = spec.split(":", 1)
+        lang = lang.strip()
+        if not lang or not stoplist_path.strip():
+            parser.error(f"--stoplist needs LANG:PATH, got {spec!r}")
+        stoplists[lang] = load_stoplist(Path(stoplist_path.strip()))
+
+    freq_fn = _resolve_freq_fn(args.allow_no_wordfreq)
+    run_staged_build(
+        schema=args.schema,
+        out=args.out,
+        inputs=inputs,
+        stoplists=stoplists,
+        freq_fn=freq_fn,
+        with_oewn=args.with_oewn,
+        mobile_slim=args.mobile_slim,
+        keep_words=tuple(args.keep_word),
+        split_dump=args.dump,
+        split_out_dir=args.split_out_dir,
+        split_languages=_parse_split_langs(args.split_langs) if args.dump else None,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description="Build Sovereign LexiForge lexicon.db")
     parser.add_argument("--kaikki", type=Path, required=True)
@@ -1135,30 +1994,8 @@ def main():
     )
     args = parser.parse_args()
 
-    try:
-        from wordfreq import zipf_frequency
-        freq_fn = lambda w: int((8.0 - zipf_frequency(w, "en")) * 10000)
-    except ImportError:
-        # SW-L3: a wordfreq-less build used to succeed with exit 0 and ship
-        # an arbitrary slim cut (every rank tied at 999999). Fail closed
-        # unless the operator explicitly opts into the degraded path.
-        if not args.allow_no_wordfreq:
-            print(
-                "error: wordfreq is not installed; every freq_rank would "
-                "default to 999999 and the mobile-slim cut would be arbitrary. "
-                "Install it (pip install -r etl/requirements.txt) or re-run "
-                "with --allow-no-wordfreq to proceed anyway (finalize_db() "
-                "will still refuse to finalize the degraded database).",
-                file=sys.stderr,
-            )
-            raise SystemExit(1)
-        print(
-            "warning: wordfreq is not installed and --allow-no-wordfreq was "
-            "passed; all freq_rank values will default to 999999 and "
-            "finalize_db() will refuse to finalize this database",
-            file=sys.stderr,
-        )
-        freq_fn = lambda w: SENTINEL_FREQ_RANK
+    # Q1: wordfreq resolution is shared with the staged entry point.
+    freq_fn = _resolve_freq_fn(args.allow_no_wordfreq)
 
     if args.profile:
         _, report = run_with_profile(lambda: build(args, freq_fn))
@@ -1205,4 +2042,10 @@ def build(args, freq_fn) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    # Q1: `build_lexicon.py staged ...` runs the staged pipeline; every
+    # other invocation is the legacy kaikki/cmudict build (including the
+    # fetch_and_build_full.py driver, which shells out with legacy flags).
+    if len(sys.argv) > 1 and sys.argv[1] == "staged":
+        staged_main(sys.argv[2:])
+    else:
+        main()

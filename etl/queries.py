@@ -15,8 +15,16 @@ STOPWORDS = {
 }
 
 
-def reverse_search(conn: sqlite3.Connection, query: str, limit: int = 10) -> list[tuple[int, str]]:
-    """BM25 + Zipf-ranked FTS5 reverse search with Wiktionary/seed synonym expansion."""
+def reverse_search(conn: sqlite3.Connection, query: str, limit: int = 10, stoplist=None) -> list[tuple[int, str]]:
+    """BM25 + Zipf-ranked FTS5 reverse search with Wiktionary/seed synonym expansion.
+
+    Q1: the stopword set is pluggable. stoplist=None keeps the built-in
+    STOPWORDS; pass a set loaded from a plain-text file (see
+    build_lexicon.load_stoplist, the staged pipeline's --stoplist) to
+    search with a per-language stoplist instead. An empty set searches
+    every token, stopwords included.
+    """
+    stopwords = STOPWORDS if stoplist is None else set(stoplist)
     raw_tokens = [
         tok.strip("'-")
         for tok in re.split(r'[\s,.;:!?()\[\]{}"]+', query.strip().lower())
@@ -24,7 +32,7 @@ def reverse_search(conn: sqlite3.Connection, query: str, limit: int = 10) -> lis
     ]
     if not raw_tokens:
         return []
-    tokens = [tok for tok in raw_tokens if tok not in STOPWORDS] or raw_tokens
+    tokens = [tok for tok in raw_tokens if tok not in stopwords] or raw_tokens
     groups = []
     for tok in tokens:
         syns = [
@@ -87,7 +95,21 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", type=Path, required=True)
     parser.add_argument("--word", default="melancholy")
+    parser.add_argument("--stoplist", type=Path, default=None,
+                        help="Plain-text stoplist file (one token per line) "
+                        "for the FTS5 reverse search; default is the built-in "
+                        "STOPWORDS set (Q1: same file shape as the staged "
+                        "pipeline's --stoplist)")
     args = parser.parse_args()
+
+    stoplist = None
+    if args.stoplist is not None:
+        # Local import: queries.py is the probe tool, build_lexicon.py owns
+        # the stoplist loader; importing at call time keeps `import queries`
+        # free of the builder's import cost.
+        from build_lexicon import load_stoplist
+
+        stoplist = load_stoplist(args.stoplist)
 
     conn = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
     cur = conn.cursor()
@@ -162,7 +184,7 @@ def main():
             (wid,),
         ).fetchall())
 
-    bench("FTS5 reverse search ('smell of rain')", lambda: reverse_search(conn, "smell of rain", limit=10))
+    bench("FTS5 reverse search ('smell of rain')", lambda: reverse_search(conn, "smell of rain", limit=10, stoplist=stoplist))
     conn.close()
 
 
