@@ -132,17 +132,38 @@ class ResumableDownloadEngineTest {
     }
 
     @Test
-    fun `adopt with a bad SHA deletes the file and fails`() = runTest {
+    fun `adopt with a bad SHA downloads fresh and replaces the file`() = runTest {
         val dest = tempFolder.newFile("file.bin")
         dest.writeBytes(ByteArray(content.size) { 0x41 })
         val server = FakeRangeServer(content)
         dao.insertDownload(row(dest))
         val outcome = runEngine(engine(server))
         assertEquals(ResumableDownloadEngine.Outcome.DONE, outcome)
-        assertFalse(dest.exists())
-        val after = dao.getDownload("dl-1")!!
-        assertEquals(DownloadStatus.FAILED, after.status)
-        assertNotNull(after.error)
+        // The stale file is left alone until the verified download replaces
+        // it — adopt never deletes a file the engine did not write (for the
+        // model path the destination is the installed model, and deleting it
+        // on a failed verify used to destroy the installed model).
+        assertEquals(content.toList(), dest.readBytes().toList())
+        assertEquals(DownloadStatus.COMPLETED, dao.getDownload("dl-1")!!.status)
+        assertEquals(1, server.requests)
+        assertEquals(listOf<String?>(null), server.seenRanges)
+    }
+
+    @Test
+    fun `partial file at the destination is left alone and replaced on success`() = runTest {
+        val dest = tempFolder.newFile("file.bin")
+        dest.writeBytes(ByteArray(128) { 0x41 })
+        val server = FakeRangeServer(content)
+        dao.insertDownload(row(dest))
+        val outcome = runEngine(engine(server))
+        assertEquals(ResumableDownloadEngine.Outcome.DONE, outcome)
+        // A partial at the destination is not resume state (partials live
+        // in the `.part` file): the engine downloads fresh and the commit
+        // replaces it — it is never renamed aside or deleted first.
+        assertEquals(content.toList(), dest.readBytes().toList())
+        assertEquals(DownloadStatus.COMPLETED, dao.getDownload("dl-1")!!.status)
+        assertEquals(1, server.requests)
+        assertEquals(listOf<String?>(null), server.seenRanges)
     }
 
     @Test
@@ -167,7 +188,9 @@ class ResumableDownloadEngineTest {
         dest.delete()
         val part = File(dest.absolutePath + ".part")
         part.writeBytes(content.copyOfRange(0, 128))
-        val server = FakeRangeServer(content)
+        // The server rejects the mid-file Range with 416 (not just a Range
+        // past the end): the engine must restart from zero.
+        val server = FakeRangeServer(content, return416First = 1)
         dao.insertDownload(row(dest, downloadedBytes = 128, etag = "\"v1\""))
         val outcome = runEngine(engine(server))
         assertEquals(ResumableDownloadEngine.Outcome.DONE, outcome)
@@ -271,8 +294,8 @@ class ResumableDownloadEngineTest {
 
     @Test
     fun `disk-full guard fails the run but keeps the part`() = runTest {
-        // The body must exceed one 64 KB read, or the guard fires only after
-        // the whole file is already in the part.
+        // The body must exceed one read, or the guard fires only after the
+        // whole file is already in the part.
         val big = ByteArray(256 * 1024) { (it * 7 % 251).toByte() }
         val dest = tempFolder.newFile("file.bin")
         dest.delete()
@@ -284,7 +307,14 @@ class ResumableDownloadEngineTest {
         runEngine(engine(server, spaceGuard = guard, spaceCheckIntervalBytes = 4))
         val part = File(dest.absolutePath + ".part")
         assertTrue(part.exists())
-        assertEquals(64 * 1024L, part.length())
+        // The guard fires on the first read and the prefix is kept for
+        // resume. The kept length is one stream read, not a fixed 64 KB:
+        // Okio delivers its Buffer in 8 KB segments, so a read() returns
+        // at most one segment even though the engine's buffer is 64 KB.
+        // Pin the contract (a non-empty proper prefix of the body), not
+        // the read size.
+        assertTrue(part.length() in 1 until big.size.toLong())
+        assertArrayEquals(big.copyOfRange(0, part.length().toInt()), part.readBytes())
         val after = dao.getDownload("dl-1")!!
         assertEquals(DownloadStatus.FAILED, after.status)
         assertTrue(after.error!!.contains("Disk filled during download"))

@@ -14,13 +14,17 @@ import okio.BufferedSource
 import java.io.IOException
 
 /** Range-aware canned HTTP server: 200 for a full request, 206 for a
- * resume, 416 past the end. No sockets — an OkHttp interceptor. */
+ * resume, 416 past the end. No sockets — an OkHttp interceptor.
+ * [return416First] answers 416 to the first N ranged requests (a server
+ * that rejects a mid-file Range) — the plain 416 path only fires past the
+ * end of the content. */
 class FakeRangeServer(
     private val content: ByteArray,
     var etag: String? = "\"v1\"",
     var failFirst: Int = 0,
     var failCode: Int = 429,
     var dropFirst: Int = 0,
+    var return416First: Int = 0,
     var contentRangeOverride: String? = null,
     var truncateTo: Long = Long.MAX_VALUE,
     var contentType: String = "application/octet-stream",
@@ -47,6 +51,14 @@ class FakeRangeServer(
         }
         val range = request.header("Range")
             ?.removePrefix("bytes=")?.removeSuffix("-")?.toLongOrNull() ?: 0L
+        if (return416First > 0 && request.header("Range") != null) {
+            return416First--
+            return Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(416).message("Range Not Satisfiable")
+                .header("Content-Range", "bytes */${content.size}")
+                .body(ByteArray(0).toResponseBody(contentType.toMediaType()))
+                .build()
+        }
         if (range >= content.size) {
             return Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                 .code(416).message("Range Not Satisfiable")

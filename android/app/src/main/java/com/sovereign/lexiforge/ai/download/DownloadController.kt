@@ -51,7 +51,13 @@ class DownloadController(
         val reusable = rows.firstOrNull { it.status in REUSABLE }
             ?.takeIf { dao.requeue(it.id, REUSABLE_NAMES) == 1 }
         val kept = reusable ?: insert(request)
-        val deletePart = reusable == null || reusable.url != request.url
+        // Only a reused row whose URL changed discards its `.part`: the
+        // prefix belongs to a different file. A fresh row INHERITS any
+        // `.part` on disk as resume state — deleting it here used to
+        // destroy the resume prefix every fresh start (so a pre-written
+        // half-part was silently re-downloaded from zero, and the
+        // truncated / Content-Range tests saw Done instead of Failed).
+        val deletePart = reusable != null && reusable.url != request.url
         if (reusable != null) {
             dao.setAuthToken(kept.id, request.authToken)
             if (deletePart) dao.resetResource(kept.id, request.url)

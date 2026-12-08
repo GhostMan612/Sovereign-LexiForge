@@ -159,14 +159,34 @@ class DownloadControllerTest {
     }
 
     @Test
+    fun `fresh start keeps a stale part as resume state`() = runTest {
+        val dest = tempFolder.newFile("file.bin").also { it.delete() }
+        val part = File(dest.absolutePath + ".part")
+        part.writeBytes(content.copyOfRange(0, 128))
+        val server = FakeRangeServer(content)
+        val ctrl = controller(server)
+        val id = ctrl.start(request(dest))
+        runCurrent()
+        assertEquals(content.toList(), dest.readBytes().toList())
+        assertEquals(DownloadStatus.COMPLETED, dao.getDownload(id)!!.status)
+        // The tail came from a 206 resume, not a fresh 200: exactly one
+        // request, and it carried the resume Range. (start used to delete
+        // the part on every fresh row, so a pre-written half-part was
+        // silently re-downloaded from zero.)
+        assertEquals(1, server.requests)
+        assertEquals(listOf("bytes=128-"), server.seenRanges)
+    }
+
+    @Test
     fun `cancel deletes the part and marks the row cancelled`() = runTest {
         val dest = tempFolder.newFile("file.bin").also { it.delete() }
         val part = File(dest.absolutePath + ".part")
         val server = FakeRangeServer(content)
         val ctrl = controller(server)
         val id = ctrl.start(request(dest))
-        // The engine has written a prefix since start (start itself deletes
-        // a stale part, so the part must appear after start to test cancel).
+        // Write a part after start: start keeps any on-disk part as resume
+        // state (it only deletes the part when a reused row's URL changed),
+        // so this one stands in for a prefix the engine wrote.
         part.writeBytes(content.copyOfRange(0, 128))
         ctrl.cancel(id)
         runCurrent()

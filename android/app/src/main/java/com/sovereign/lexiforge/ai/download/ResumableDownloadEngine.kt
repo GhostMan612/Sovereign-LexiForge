@@ -29,6 +29,10 @@
 //     runTest virtual time controls backoff/stall sleeps.
 //  7. HTML content-type rejection on 200 is KEPT (an error page must never
 //     install as a model/lexicon).
+//  8. adopt() never mutates a mismatched destination file (see adopt()):
+//     PocketPal's rename-to-`.part` / delete assumed a downloads-dir file,
+//     but LexiForge's model destination IS the installed model — the old
+//     adopt renamed it aside and a failed download then deleted it.
 
 package com.sovereign.lexiforge.ai.download
 
@@ -281,28 +285,31 @@ class ResumableDownloadEngine(
             }
         }
 
-        /** Adopt an in-place file as the resume base — or complete from it when it already matches the pin. Unlike PocketPal, adoption VERIFIES: length alone never completes a download in LexiForge. */
+        /** Adopt an in-place file as the resume base — or complete from it when it already matches the pin. Unlike PocketPal, adoption VERIFIES: length alone never completes a download in LexiForge. And unlike PocketPal, adoption NEVER mutates a mismatched destination file: PocketPal's destination is a downloads-dir file, but LexiForge's model destination IS the installed model — renaming a partial there to the `.part` (or deleting a full-length file that fails verification) destroys the installed model whenever the download then fails. A mismatched file is simply left alone: the engine downloads fresh to the `.part`, and the commit replaces the destination only after verification. */
         private suspend fun adopt(): End? {
             if (part.exists() || !file.exists()) return null
             val newerCompleted = dao.byDestination(row.destination).any {
                 it.id != row.id && it.status == DownloadStatus.COMPLETED && it.createdAt > row.createdAt
             }
             if (newerCompleted) return End.Superseded
-            if (row.totalBytes <= 0) {
-                if (!file.delete()) return End.Failed("Could not remove the previous download")
-                return null
-            }
+            // No pin: the file cannot be verified as our download — leave
+            // it and download fresh. The commit replaces it on success.
+            if (row.totalBytes <= 0) return null
             if (file.length() == row.totalBytes) {
                 try {
                     sink.verify(file)
                 } catch (e: Exception) {
-                    file.delete()
-                    return End.Failed(e.message ?: "Verification failed for adopted file")
+                    // Not our download (e.g. an installed model of another
+                    // version): leave it alone and download fresh — the
+                    // commit replaces it only after verification.
+                    return null
                 }
                 dao.writeProgress(row.id, row.totalBytes, row.totalBytes)
                 return End.Completed
             }
-            if (!file.renameTo(part)) return End.Failed("Could not move the partial download aside")
+            // A partial at the destination is not our resume state
+            // (partials live in the `.part` file): leave it and download
+            // fresh. The commit replaces it with the verified download.
             return null
         }
 
