@@ -2209,6 +2209,14 @@ def run_staged_build(
         build_path.unlink()
     try:
         conn = sqlite3.connect(build_path)
+        # SQ-m7: synchronous=OFF + journal_mode=MEMORY is safe ONLY on this
+        # connection, because it builds a .tmp file promoted by atomic
+        # os.replace only after finalize_db() (which resets journal_mode to
+        # DELETE and runs the KG-P3 integrity gate) passes — a crash leaves
+        # a torn .tmp that the next build unlinks, never a torn shipped
+        # artifact. Do not copy these PRAGMAs onto a connection that writes
+        # the release path directly (build_seed_db.py and slim_from_full.py
+        # build .tmp + replace for the same reason).
         conn.executescript("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY;")
         conn.executescript(Path(schema).read_text(encoding="utf-8"))
 
@@ -2452,6 +2460,14 @@ def build(args, freq_fn) -> None:
                 {"kaikki": args.kaikki, "cmudict": args.cmudict},
             )
         conn = sqlite3.connect(build_path)
+        # SQ-m7: synchronous=OFF + journal_mode=MEMORY is safe ONLY on this
+        # connection, because it builds a .tmp file promoted by atomic
+        # os.replace only after finalize_db() (which resets journal_mode to
+        # DELETE and runs the KG-P3 integrity gate) passes — a crash leaves
+        # a torn .tmp that the next build unlinks, never a torn shipped
+        # artifact. Do not copy these PRAGMAs onto a connection that writes
+        # the release path directly (build_seed_db.py and slim_from_full.py
+        # build .tmp + replace for the same reason).
         conn.executescript("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY;")
         conn.executescript(args.schema.read_text(encoding="utf-8"))
 

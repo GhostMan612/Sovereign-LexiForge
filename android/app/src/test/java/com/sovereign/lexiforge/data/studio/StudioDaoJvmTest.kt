@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -299,6 +300,36 @@ class StudioDaoJvmTest {
             listOf(MapId(1), MapId(2), MapId(3)),
             dao.getAllMaps().map { it.id },
         )
+        Unit
+    }
+
+    @Test
+    fun `map-scoped edge delete searches the mapId index instead of scanning`() {
+        // SQ-m5: the bare OR-delete SCANs map_edges (only Index("mapId")
+        // exists); the scoped delete must SEARCH that index.
+        db.openHelper.writableDatabase.query(
+            "EXPLAIN QUERY PLAN DELETE FROM map_edges WHERE mapId = ? AND (srcNodeId = ? OR dstNodeId = ?)",
+            arrayOf<Any?>(1, 1, 1),
+        ).use { cursor ->
+            val plan = buildString {
+                while (cursor.moveToNext()) append(cursor.getString(3)).append('\n')
+            }
+            assertTrue(plan.contains("SEARCH map_edges USING INDEX"))
+            assertFalse(plan.contains("SCAN map_edges"))
+        }
+        Unit
+    }
+
+    @Test
+    fun `deleting a node removes only its own map's edges`() = runBlocking {
+        dao.pinWord(MapId(22), "alpha")
+        dao.pinWord(MapId(22), "beta")
+        dao.pinWord(MapId(23), "gamma")
+        dao.pinWord(MapId(23), "delta")
+        val beta = dao.getNodeByLabel(MapId(22), "beta")!!
+        dao.deleteNodeWithEdges(beta.id)
+        assertTrue(dao.observeEdges(MapId(22)).first().isEmpty())
+        assertEquals(1, dao.observeEdges(MapId(23)).first().size)
         Unit
     }
 }
