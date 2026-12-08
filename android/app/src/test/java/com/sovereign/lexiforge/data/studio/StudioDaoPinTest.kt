@@ -28,6 +28,8 @@ private class FakeStudioDao : StudioDao {
         edges.removeAll { it.mapId == mapId }
         lyrics.removeAll { it.mapId == mapId }
     }
+    // W4: enumerate collections in id order, like the Room query.
+    override suspend fun getAllMaps(): List<MindMapEntity> = maps.sortedBy { it.id.value }
     override suspend fun upsertMap(map: MindMapEntity) {
         maps.removeAll { it.id == map.id }
         maps += map

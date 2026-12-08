@@ -567,4 +567,52 @@ class StudioViewModelTest {
         vm.markCollectionSaved(MapId(1))
         assertTrue(vm.uiState.value.error?.contains("Only a queued save can complete") == true)
     }
+
+    // W4: collection ordering — default sticky on top, accent-insensitive
+    // name sort, recent sorts, touch moves atime only.
+    private fun collectionMaps() = listOf(
+        MindMapEntity(id = MapId(2), title = "Émile", updatedAt = 1000),
+        MindMapEntity(id = MapId(3), title = "banana", updatedAt = 3000),
+        MindMapEntity(id = MapId(1), title = "LexiForge Studio", updatedAt = 2000),
+    )
+
+    @Test fun `collections load name-sorted with the default on top`() = runTest(dispatcher) {
+        coEvery { dao.getAllMaps() } returns collectionMaps()
+        val vm = vm()
+        advanceUntilIdle()
+        // NAME_ASC: default first (sticky), then Émile ("Emile" < "banana").
+        assertEquals(
+            listOf(MapId(1), MapId(2), MapId(3)),
+            vm.collections.value.map { it.mapId },
+        )
+    }
+
+    @Test fun `setCollectionSortMode re-sorts newest first with the default still on top`() = runTest(dispatcher) {
+        coEvery { dao.getAllMaps() } returns collectionMaps()
+        val vm = vm()
+        advanceUntilIdle()
+        vm.setCollectionSortMode(StudioCollectionSort.SORT_BY_RECENT_ASC)
+        // RECENT_ASC is newest-first: default (sticky), banana (3000), Émile (1000).
+        assertEquals(
+            listOf(MapId(1), MapId(3), MapId(2)),
+            vm.collections.value.map { it.mapId },
+        )
+        assertEquals(StudioCollectionSort.SORT_BY_RECENT_ASC, vm.collectionSortMode.value)
+    }
+
+    @Test fun `touchCollection moves atime only`() = runTest(dispatcher) {
+        coEvery { dao.getAllMaps() } returns collectionMaps()
+        val vm = vm()
+        advanceUntilIdle()
+        val before = vm.collections.value.first { it.mapId == MapId(2) }
+        vm.touchCollection(MapId(2))
+        val after = vm.collections.value.first { it.mapId == MapId(2) }
+        assertTrue(after.atime > before.atime)
+        assertEquals(before.mtime, after.mtime)
+        // The other summaries are untouched.
+        assertEquals(
+            vm.collections.value.first { it.mapId == MapId(3) }.atime,
+            3000L,
+        )
+    }
 }
