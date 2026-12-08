@@ -28,9 +28,22 @@ import java.io.File
  * DataStore on a Robolectric Application context — the old mockk
  * SharedPreferences map cannot exercise the migration, so every case seeds
  * through the real store ([seed]) or, for the migration case, through a
- * real legacy SharedPreferences file ([seedLegacy]). Each test gets a fresh
- * Robolectric sandbox (fresh Application, fresh files), so the DataStore
- * delegate and its one-time migration start clean per test.
+ * real legacy SharedPreferences file ([seedLegacy]).
+ *
+ * Isolation is NOT free here, and the original KDoc claimed otherwise:
+ * Robolectric 4.14.1 reuses one sandbox (one classloader) for every method
+ * of this class — SandboxManager caches AndroidSandbox keyed by
+ * (InstrumentationConfiguration, Sdk, modes) — so the
+ * `preferencesDataStore` delegate's singleton DataStore survives across
+ * tests, and the manifest Application (LexiForgeApp) has its onCreate run
+ * before each test, which loads AiSettings and initializes the DataStore
+ * with an empty legacy store before any test seeds anything. The
+ * SharedPreferencesMigration therefore runs exactly once per class run, sees
+ * no legacy keys, and never runs again (DataStore init tasks are RunOnce);
+ * deleting the datastore dir in setUp cannot reset the live instance's
+ * in-memory cache. [resetSettingsDataStore] nulls the delegate singleton in
+ * setUp so each test gets a fresh DataStore and a fresh migration bound to
+ * this test's Application — that is what makes the migration tests hermetic.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -41,11 +54,46 @@ class AiSettingsTest {
     @Before
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
+        resetSettingsDataStore()
         context.getSharedPreferences("lexiforge_settings", Context.MODE_PRIVATE).edit().clear().commit()
         File(context.filesDir, "datastore").deleteRecursively()
         every { secrets.hasStoredKey() } returns false
         every { secrets.read() } returns "protected-key"
         every { secrets.write(any()) } just Runs
+    }
+
+    /**
+     * Drops the process-wide DataStore singleton so the next access builds a
+     * fresh DataStore (and a fresh SharedPreferencesMigration) bound to this
+     * test's Application. Without this, the first test to touch the store
+     * (in practice LexiForgeApp.onCreate, which Robolectric runs before
+     * every test method) initializes the one-shot migration against an
+     * empty legacy store, and every later migration test observes an
+     * unmigrated store no matter what it seeds — the 5 failures of CI run
+     * 48029765151. The delegate is a `PreferenceDataStoreSingletonDelegate`
+     * (DataStore 1.3.0) holding one `@Volatile INSTANCE`; the delegate
+     * object itself is the `settingsDataStore$delegate` static of
+     * AiSettingsKt. This fails loudly if either field is renamed, so a
+     * DataStore upgrade that changes the singleton shape breaks the test
+     * instead of silently re-introducing order dependence.
+     */
+    private fun resetSettingsDataStore() {
+        try {
+            val ktClass = Class.forName("com.sovereign.lexiforge.ai.AiSettingsKt")
+            val delegateField = ktClass.declaredFields.firstOrNull { it.name == "settingsDataStore\$delegate" }
+                ?: ktClass.declaredFields.firstOrNull { it.name.endsWith("\$delegate") }
+                ?: throw NoSuchFieldException("no settingsDataStore delegate field in AiSettingsKt")
+            delegateField.isAccessible = true
+            val delegate = delegateField.get(null) ?: return
+            val instanceField = delegate.javaClass.getDeclaredField("INSTANCE").apply { isAccessible = true }
+            instanceField.set(delegate, null)
+        } catch (e: ReflectiveOperationException) {
+            throw AssertionError(
+                "Could not reset the settings DataStore singleton; the migration tests " +
+                    "are not hermetic without it (see resetSettingsDataStore KDoc).",
+                e,
+            )
+        }
     }
 
     /** Seeds the DataStore directly (post-migration state). */
