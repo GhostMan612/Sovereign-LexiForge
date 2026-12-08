@@ -42,15 +42,26 @@ class DownloadController(
         val progressIntervalMs: Long,
     )
 
-    suspend fun start(request: StartRequest): String = withContext(io) {
-        runs.withStartLock(request.destination) { startLocked(request) }
+    suspend fun start(request: StartRequest, onRowReady: ((String) -> Unit)? = null): String = withContext(io) {
+        runs.withStartLock(request.destination) { startLocked(request, onRowReady) }
     }
 
-    private suspend fun startLocked(request: StartRequest): String {
+    private suspend fun startLocked(request: StartRequest, onRowReady: ((String) -> Unit)? = null): String {
         val rows = dao.byDestination(request.destination)
         val reusable = rows.firstOrNull { it.status in REUSABLE }
             ?.takeIf { dao.requeue(it.id, REUSABLE_NAMES) == 1 }
         val kept = reusable ?: insert(request)
+        // Turn 4: an explicit (re)start clears any durable user stop for
+        // this row, so the freshly scheduled runner registers unstopped.
+        // This runs BEFORE onRowReady below: a cancel that lands after the
+        // row is published must survive (its mark is for the new run).
+        runs.clearStop(kept.id)
+        // Turn 4: publish the row id to the caller BEFORE the runner is
+        // scheduled. The manager records it here (not only after start()
+        // returns) so a cancel() that lands while the start is still in
+        // flight observes a tracked id instead of racing the job's startup
+        // — the runner is scheduled only after this fires.
+        onRowReady?.invoke(kept.id)
         // Only a reused row whose URL changed discards its `.part`: the
         // prefix belongs to a different file. A fresh row INHERITS any
         // `.part` on disk as resume state — deleting it here used to
@@ -78,12 +89,16 @@ class DownloadController(
 
     suspend fun resume(downloadId: String) = withContext(io) {
         if (dao.requeue(downloadId, listOf(DownloadStatus.PAUSED.name)) == 1) {
+            // Explicit restart: clear any durable user stop (see [DownloadRuns.clearStop]).
+            runs.clearStop(downloadId)
             scheduler.schedule(downloadId, dao.getDownload(downloadId)?.totalBytes ?: 0)
         }
     }
 
     suspend fun retry(downloadId: String) = withContext(io) {
         if (dao.requeue(downloadId, listOf(DownloadStatus.FAILED.name)) == 1) {
+            // Explicit restart: clear any durable user stop (see [DownloadRuns.clearStop]).
+            runs.clearStop(downloadId)
             scheduler.schedule(downloadId, dao.getDownload(downloadId)?.totalBytes ?: 0)
         }
     }

@@ -135,6 +135,15 @@ class ModelDownloadManager internal constructor(
     private var currentDownloadId: String? = null
     private var currentTier: GgufTier? = null
     private var currentShared: Boolean = false
+    /**
+     * Turn 4: a cancel() that lands while the download job is still starting
+     * (row not yet published, so [currentDownloadId] is null) records the
+     * cancel here instead of dropping it. The start callback in [runDownload]
+     * honors it as soon as the row exists — before the runner is scheduled.
+     * Guarded by [jobLock]; cleared on every explicit start in
+     * [downloadInternal], so a stale flag can never pause a fresh download.
+     */
+    private var cancelPending = false
     /** Row ids with a claiming observer. A foreground download may
      * co-observe a row a reattach observer claimed (see [observeRow]) —
      * the claim only records who runs the install's cleanup. */
@@ -178,6 +187,23 @@ class ModelDownloadManager internal constructor(
         }
     }
 
+    /**
+     * Turn 4 cancel-race fix: stop the engine runner for [downloadId] SYNCHRONOUSLY, on the calling thread.
+     * [cancel] used to only launch the row pause in a separate coroutine, so a held response arriving before
+     * that coroutine ran copied + committed — installing the file even though the state already read
+     * Cancelled (ModelDownloadManagerTest:791 failed 3/3 on #208). [com.sovereign.lexiforge.ai.download.DownloadRuns.stop]
+     * sets the live stop signal immediately, so the engine's copy loop and commit gate abort instead of
+     * installing. The stop is durable: it marks the id, so a runner that registers afterwards starts
+     * stopped (a point-in-time stop alone missed late registrants); the mark is cleared only by an explicit
+     * (re)start. The async row transition (pause/cancel) still runs afterwards and lands the row in
+     * PAUSED/CANCELLED. A no-op when no runner is registered. Callers only pass a non-null id, which implies
+     * the host is already built (the id is set after [controller.start]).
+     */
+    private fun stopEngineNow(downloadId: String?) {
+        if (downloadId == null) return
+        host.runs.stop(downloadId)
+    }
+
     @Synchronized
     fun download(tier: GgufTier, requiredFreeMb: Long = requiredFreeMbFor(tier)) {
         downloadInternal(tier, shared = false, requiredFreeMb)
@@ -200,6 +226,10 @@ class ModelDownloadManager internal constructor(
     }
 
     private fun downloadInternal(tier: GgufTier, shared: Boolean, requiredFreeMb: Long) {
+        // Turn 4: a new generation starts with no pending cancel (see
+        // [cancelPending] — a cancel recorded for the previous generation
+        // must not pause this one).
+        synchronized(jobLock) { cancelPending = false }
         // R6: fail fast offline (SW-j10 shape: only publish when no download
         // is in flight, so a rejected second download never clobbers the
         // first one's Downloading state).
@@ -252,6 +282,7 @@ class ModelDownloadManager internal constructor(
         synchronized(jobLock) {
             val active = currentJob?.takeIf { it.isActive }
             if (active != null && currentTier != tier) {
+                stopEngineNow(currentDownloadId)
                 currentDownloadId?.let { id -> managerScope.launch { runCatching { controller.pause(id) } } }
                 active.cancel()
                 currentJob = null
@@ -358,6 +389,19 @@ class ModelDownloadManager internal constructor(
                 networkType = DownloadNetworkType.ANY,
                 progressIntervalMs = PROGRESS_INTERVAL_MS,
             ),
+            // Turn 4: record the row id as soon as it exists — before the
+            // runner is scheduled — and honor a cancel that landed while
+            // the job was still starting (see [cancelPending]).
+            onRowReady = { rowId ->
+                synchronized(jobLock) {
+                    currentDownloadId = rowId
+                    if (cancelPending) {
+                        cancelPending = false
+                        stopEngineNow(rowId)
+                        managerScope.launch { runCatching { controller.pause(rowId) } }
+                    }
+                }
+            },
         )
         synchronized(jobLock) { currentDownloadId = id }
         observeRow(id, tier, shared, job)
@@ -551,14 +595,26 @@ class ModelDownloadManager internal constructor(
      * P4: cancel the in-flight download. The row is PAUSED (not cancelled) —
      * the `.part` is kept for resume, exactly as the old `currentCall?.cancel()`
      * did. The state publishes Cancelled; [resume] restarts the same row.
+     * The engine runner is stopped synchronously first (see [stopEngineNow]):
+     * a held response arriving after cancel must not copy + commit the file.
      */
     @Synchronized
     fun cancel() {
         // LA-m9: stamp the request before anything else — the latency is
         // measured from here to the in-flight job actually ending.
         cancelRequestedAtMs.set(System.currentTimeMillis())
-        val id = synchronized(jobLock) { currentDownloadId }
-        val job = synchronized(jobLock) { currentJob }
+        // Turn 4: read the id/job and record a pending cancel atomically
+        // under jobLock — the start callback takes the same lock, so either
+        // it runs first (id set, stop below) or this runs first (flag set,
+        // callback honors it). A split read could miss both.
+        val id: String?
+        val job: Job?
+        synchronized(jobLock) {
+            id = currentDownloadId
+            job = currentJob
+            if (id == null && job != null && job.isActive) cancelPending = true
+        }
+        if (id != null) stopEngineNow(id)
         if (id != null) managerScope.launch { runCatching { controller.pause(id) } }
         if (job == null || !job.isActive) {
             _state.value = DownloadState.Cancelled
@@ -566,6 +622,11 @@ class ModelDownloadManager internal constructor(
             recordCancelLatency()
             return
         }
+        // LA-m9: a job cancelled before its body ever ran has no finally
+        // block to record the latency — record it when the job completes.
+        // For a started job this is a no-op (the finally records first and
+        // consumes the timestamp atomically).
+        job.invokeOnCompletion { recordCancelLatency() }
         job.cancel()
         _state.value = DownloadState.Cancelled
     }
@@ -621,6 +682,7 @@ class ModelDownloadManager internal constructor(
         val wasInFlightTarget = synchronized(jobLock) { currentTier?.fileName == fileName }
         if (wasInFlightTarget) {
             val id = synchronized(jobLock) { currentDownloadId }
+            stopEngineNow(id)
             if (id != null) managerScope.launch { runCatching { controller.pause(id) } }
             synchronized(jobLock) {
                 currentJob?.cancel()

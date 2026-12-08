@@ -41,6 +41,15 @@ class DownloadRuns {
     private val locks = ConcurrentHashMap<String, Mutex>()
     private val startLocks = ConcurrentHashMap<String, Mutex>()
     private val signals = ConcurrentHashMap<String, Set<StopSignal>>()
+    /**
+     * Turn 4 cancel-race fix: ids with a durable user stop (see [stop]).
+     * A runner that registers for a marked id starts stopped, so a stop
+     * issued before the runner exists still takes effect. Cleared only by
+     * [clearStop] on an explicit (re)start. In-memory only: a process
+     * restart starts with no marks, and a stopped row is PAUSED by then,
+     * so the engine's entry CAS refuses it anyway.
+     */
+    private val stoppedIds = ConcurrentHashMap.newKeySet<String>()
 
     suspend fun <T> withDestinationLock(destination: String, block: suspend () -> T): T =
         locks.computeIfAbsent(destination) { Mutex() }.withLock { block() }
@@ -50,6 +59,12 @@ class DownloadRuns {
 
     fun register(downloadId: String): StopSignal {
         val signal = StopSignal()
+        // Turn 4 cancel-race fix: a runner that registers AFTER the user
+        // cancelled must not run with a fresh, unstopped signal — the stop
+        // is durable until an explicit (re)start clears it (see [stop] /
+        // [clearStop]). Without this, a late-registered runner outran the
+        // async row pause and committed the file after cancel.
+        if (downloadId in stoppedIds) signal.stop(user = false)
         signals.merge(downloadId, setOf(signal)) { live, added -> live + added }
         return signal
     }
@@ -58,8 +73,35 @@ class DownloadRuns {
         signals.computeIfPresent(downloadId) { _, live -> (live - signal).ifEmpty { null } }
     }
 
+    /**
+     * User stop for [downloadId]: marks the id stopped AND stops every live
+     * signal. The mark is what makes the stop durable — a runner that
+     * registers afterwards (see [register]) starts stopped, so the engine
+     * aborts before copying or committing. The mark is cleared only by an
+     * explicit (re)start ([clearStop], called from [DownloadController]
+     * start/resume/retry) — never by a scheduler, a reattach, or a runner
+     * finishing — so a cancelled download cannot resurrect itself.
+     */
     fun stop(downloadId: String) {
+        stoppedIds += downloadId
+        stopSignals(downloadId)
+    }
+
+    /**
+     * Stop the live signals for [downloadId] WITHOUT marking it stopped.
+     * Used by the schedulers' `cancelRunners`: a scheduler stops the old
+     * runner as part of starting a new one, and marking here would poison
+     * the fresh run (production [DownloadScheduler.schedule] calls
+     * `cancelRunners` before scheduling). Only a user cancel ([stop])
+     * marks.
+     */
+    fun stopSignals(downloadId: String) {
         signals[downloadId]?.forEach { it.stop(user = false) }
+    }
+
+    /** Clear a durable stop when a download is explicitly (re)started for [downloadId]. */
+    fun clearStop(downloadId: String) {
+        stoppedIds -= downloadId
     }
 
     fun isActive(downloadId: String): Boolean = !signals[downloadId].isNullOrEmpty()

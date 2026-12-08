@@ -193,6 +193,15 @@ class LexiconDownloadManager(
     private var currentJob: Job? = null
     private var currentTier: LexiconTier? = null
     private var currentDownloadId: String? = null
+    /**
+     * Turn 4: a cancel() that lands while the download job is still starting
+     * (row not yet published, so [currentDownloadId] is null) records the
+     * cancel here instead of dropping it. The start callback in
+     * [downloadSpec] honors it as soon as the row exists — before the runner
+     * is scheduled. Guarded by [jobLock]; cleared on every explicit start in
+     * [downloadAsync], so a stale flag can never cancel a fresh download.
+     */
+    private var cancelPending = false
     /** Row ids with a claiming observer. A foreground download may
      * co-observe a row a reattach observer claimed (see
      * [observeUntilTerminal]) — the claim only records who marks a
@@ -209,6 +218,10 @@ class LexiconDownloadManager(
      */
     fun downloadAsync(tier: LexiconTier): Job {
         synchronized(jobLock) {
+            // Turn 4: a new generation starts with no pending cancel (see
+            // [cancelPending] — a cancel recorded for the previous
+            // generation must not cancel this one).
+            cancelPending = false
             currentJob?.takeIf { it.isActive }?.let { return it }
             // LAZY start: the job must be registered as current BEFORE its
             // body runs, or its first publish (via publishIfCurrent) would
@@ -255,6 +268,24 @@ class LexiconDownloadManager(
     }
 
     /**
+     * Turn 4 cancel-race fix: stop the engine runner for [downloadId] SYNCHRONOUSLY, on the calling thread.
+     * [cancel]/[pause] used to only launch the row cancel/pause in a separate coroutine, so a held response
+     * arriving before that coroutine ran copied + committed, and the install then swapped in the new DB even
+     * though the state already read Cancelled (LexiconDownloadManagerTest:1040 failed on the same family as
+     * ModelDownloadManagerTest:791 on #208). [com.sovereign.lexiforge.ai.download.DownloadRuns.stop] sets the
+     * live stop signal immediately, so the engine's copy loop and commit gate abort instead of installing.
+     * The stop is durable: it marks the id, so a runner that registers afterwards starts stopped (a
+     * point-in-time stop alone missed late registrants); the mark is cleared only by an explicit (re)start.
+     * The async row transition still runs afterwards and lands the row in CANCELLED/PAUSED. A no-op when no
+     * runner is registered. Callers only pass a non-null id, which implies the host is already built (the id
+     * is set after [controller.start]).
+     */
+    private fun stopEngineNow(downloadId: String?) {
+        if (downloadId == null) return
+        host.runs.stop(downloadId)
+    }
+
+    /**
      * SW-j5: cancels the in-flight lexicon download, if any.
      * The partials are deleted (the old behaviour — a cancelled lexicon
      * download never resumed) and the row is CANCELLED. The cancelled job
@@ -262,8 +293,20 @@ class LexiconDownloadManager(
      * `CancellationException` surfaces. A no-op when nothing is downloading.
      */
     fun cancel() {
-        val job = synchronized(jobLock) { currentJob } ?: return
-        val id = synchronized(jobLock) { currentDownloadId }
+        // Turn 4: read the id/job and record a pending cancel atomically
+        // under jobLock — the start callback takes the same lock, so either
+        // it runs first (id set, stop below) or this runs first (flag set,
+        // callback honors it). A split read could miss both.
+        val job: Job?
+        val id: String?
+        synchronized(jobLock) {
+            job = currentJob
+            id = currentDownloadId
+            if (id == null && job != null && job.isActive) cancelPending = true
+        }
+        if (job == null) return
+        // Synchronous stop first: the async controller.cancel below may land after a held response arrives.
+        stopEngineNow(id)
         if (id != null) {
             downloadScope.launch { runCatching { controller.cancel(id) } }
             // Synchronous part cleanup: the async controller.cancel above may
@@ -279,6 +322,8 @@ class LexiconDownloadManager(
     fun pause() {
         val job = synchronized(jobLock) { currentJob } ?: return
         val id = synchronized(jobLock) { currentDownloadId }
+        // Synchronous stop first, same race as [cancel].
+        stopEngineNow(id)
         if (id != null) downloadScope.launch { runCatching { controller.pause(id) } }
         if (!job.isActive) return
         job.cancel()
@@ -361,6 +406,19 @@ class LexiconDownloadManager(
                         networkType = DownloadNetworkType.ANY,
                         progressIntervalMs = PROGRESS_INTERVAL_MS,
                     ),
+                    // Turn 4: record the row id as soon as it exists — before
+                    // the runner is scheduled — and honor a cancel that landed
+                    // while the job was still starting (see [cancelPending]).
+                    onRowReady = { rowId ->
+                        synchronized(jobLock) {
+                            currentDownloadId = rowId
+                            if (cancelPending) {
+                                cancelPending = false
+                                stopEngineNow(rowId)
+                                downloadScope.launch { runCatching { controller.cancel(rowId) } }
+                            }
+                        }
+                    },
                 )
                 synchronized(jobLock) { currentDownloadId = id }
                 val row = observeUntilTerminal(id) { downloaded, total ->
