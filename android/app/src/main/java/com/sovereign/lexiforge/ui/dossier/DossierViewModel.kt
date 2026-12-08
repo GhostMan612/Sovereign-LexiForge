@@ -1,5 +1,18 @@
 // Copyright (c) 2026 Glenn Lee Clark IV
 // SPDX-License-Identifier: MIT
+//
+// W5 (REA auto-copy — design adapted from Wikipedia Android, Apache-2.0,
+// wikimedia/apps-android-wikipedia @ 5e9511d, PageFragmentLoadState.kt):
+// cancel the in-flight load, fetch the companion legs in parallel,
+// publish the summary first, and flag offline-served content with its
+// save date. LexiForge is fully offline/local, so the legs adapt: the
+// "offline response" leg becomes the lexicon db_meta built_at badge, the
+// "history upsert" leg is the existing SavedStateHandle last-viewed word
+// (LexiForge has no history store — adding one would touch
+// LexiconDatabase.kt, out of scope), there is no view-count event, and
+// the WebView/HTML legs do not transfer (dossiers render in Compose).
+// No Wikipedia code is copied verbatim; the load-state shape is
+// re-implemented against LexiconRepository.
 
 package com.sovereign.lexiforge.ui.dossier
 
@@ -32,8 +45,29 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+/** W5: formats a lexicon db_meta `built_at` ISO-8601 instant as a short
+ * local date ("7 Dec 2026") for the offline badge. Null in, null out;
+ * unparseable input yields null rather than a crash. [zone] is exposed
+ * for tests so the date does not depend on the machine's timezone. */
+internal fun formatOfflineSavedDate(
+    builtAtIso: String?,
+    zone: ZoneId = ZoneId.systemDefault(),
+): String? {
+    if (builtAtIso.isNullOrBlank()) return null
+    val instant = runCatching { Instant.parse(builtAtIso) }.getOrNull()
+        ?: runCatching { OffsetDateTime.parse(builtAtIso).toInstant() }.getOrNull()
+        ?: return null
+    return DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)
+        .format(LocalDateTime.ofInstant(instant, zone))
+}
 
 /** Owns the search field, the dossier and all of its grounded companion data. */
 @OptIn(FlowPreview::class)
@@ -120,6 +154,12 @@ class DossierViewModel internal constructor(
         val quarantineNotice: String?
         /** Latest TTS failure (locale/focus), shown instead of silently swallowing taps. */
         val ttsError: String?
+        /** W5 summary-first: true while the dossier summary is shown and
+         * rhymes/ontology are still loading. */
+        val companionsLoading: Boolean
+        /** W5 offline badge: the installed lexicon's build date
+         * (db_meta `built_at`, short local date) — null when unknown. */
+        val offlineSavedAt: String?
 
         /** A load is in flight; [content] is the last settled state, still shown. */
         data class Loading(val content: Ready) : UiState {
@@ -137,6 +177,8 @@ class DossierViewModel internal constructor(
             override val starterSeedWords get() = content.starterSeedWords
             override val quarantineNotice get() = content.quarantineNotice
             override val ttsError get() = content.ttsError
+            override val companionsLoading get() = content.companionsLoading
+            override val offlineSavedAt get() = content.offlineSavedAt
         }
 
         data class Ready(
@@ -152,6 +194,8 @@ class DossierViewModel internal constructor(
             override val starterSeedWords: Int? = null,
             override val quarantineNotice: String? = null,
             override val ttsError: String? = null,
+            override val companionsLoading: Boolean = false,
+            override val offlineSavedAt: String? = null,
         ) : UiState {
             override val isLoading = false
             override val error: String? = null
@@ -173,6 +217,8 @@ class DossierViewModel internal constructor(
             override val starterSeedWords get() = content.starterSeedWords
             override val quarantineNotice get() = content.quarantineNotice
             override val ttsError get() = content.ttsError
+            override val companionsLoading get() = content.companionsLoading
+            override val offlineSavedAt get() = content.offlineSavedAt
         }
     }
 
@@ -310,6 +356,22 @@ class DossierViewModel internal constructor(
      */
     private fun currentQuarantineNotice(): String? =
         lexicon.peekQuarantineNotice()?.userMessage()
+
+    /**
+     * W5 offline badge: the installed lexicon's build date, read from
+     * db_meta `built_at` (written by etl/build_lexicon.py). A plain
+     * guarded read like [currentStarterSeedWords]: any failure yields
+     * null (no badge) rather than failing the load, and an unstubbed
+     * mock in tests degrades the same way.
+     */
+    private suspend fun currentOfflineSavedDate(): String? = try {
+        val builtAt = withContext(ioDispatcher) { lexicon.readMeta()["built_at"] }
+        formatOfflineSavedDate(builtAt)
+    } catch (error: kotlinx.coroutines.CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        null
+    }
 
     /** Dismisses the quarantine notice for this session (the quarantined file itself is deleted on the next successful re-download). */
     fun dismissQuarantineNotice() {
@@ -477,6 +539,35 @@ class DossierViewModel internal constructor(
             return
         }
         val relation = _uiState.value.relation
+        // W5 summary-first (Wikipedia PageFragmentLoadState, adapted):
+        // publish the dossier header the moment the lookup returns, so
+        // the summary renders while the companion legs run — the state
+        // leaves Loading here with companionsLoading=true and the final
+        // publish below clears it. Wikipedia's three parallel fetches
+        // (summary + watched + categories) cannot run in parallel here:
+        // the companion legs need the dossier's lemma/id, so the parallel
+        // leg is rhymes + ontology (PF-3 async/await, unchanged below).
+        // Cancel-in-flight is the existing loadJob?.cancel() in load() /
+        // loadWordOfTheDay(): a new load cancels this coroutine, so a
+        // superseded summary publish never lands after the newer load.
+        val seedWords = currentStarterSeedWords()
+        val offlineSavedAt = currentOfflineSavedDate()
+        _uiState.update {
+            it.asReady().copy(
+                word = dossier.lemma,
+                isWordOfTheDay = isWordOfTheDay,
+                dossier = dossier,
+                rhymes = emptyList(),
+                ontology = emptyList(),
+                starterSeedWords = seedWords,
+                quarantineNotice = currentQuarantineNotice(),
+                reverseMatches = emptyList(),
+                companionNote = null,
+                companionsLoading = true,
+                offlineSavedAt = offlineSavedAt,
+            )
+        }
+        kotlin.coroutines.coroutineContext.ensureActive()
         // Rhymes/ontology are companion data: a DB failure here must not
         // silently empty the sections (SW-j3). Keep the failures and note
         // them; the dossier itself still renders.
@@ -518,7 +609,6 @@ class DossierViewModel internal constructor(
         val ontology = ontologyResult.first
         val ontologyFailure = ontologyResult.second
         kotlin.coroutines.coroutineContext.ensureActive()
-        val seedWords = currentStarterSeedWords()
         _uiState.update {
             it.asReady().copy(
                     word = dossier.lemma,
@@ -529,6 +619,8 @@ class DossierViewModel internal constructor(
                     starterSeedWords = seedWords,
                     quarantineNotice = currentQuarantineNotice(),
                     reverseMatches = emptyList(),
+                    companionsLoading = false,
+                    offlineSavedAt = offlineSavedAt,
                     companionNote = when {
                     rhymesFailure != null && ontologyFailure != null ->
                         "Rhymes and related words couldn't be loaded."
