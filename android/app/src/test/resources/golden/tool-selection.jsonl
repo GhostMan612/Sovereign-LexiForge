@@ -1,0 +1,12 @@
+{"utterance": "define melancholy", "tool": "lookup_word", "args": {"lemma": "melancholy"}}
+{"utterance": "what rhymes with rain", "tool": "find_rhymes", "args": {"word": "rain"}}
+{"utterance": "where does melancholy come from", "tool": "get_etymology", "args": {"word": "melancholy"}}
+{"utterance": "synonyms for cordial", "tool": "get_ontology", "args": {"word": "cordial", "relation": "SYN"}}
+{"utterance": "antonyms of vigilant", "tool": "get_ontology", "args": {"word": "vigilant", "relation": "ANT"}}
+{"utterance": "sound out melancholy", "tool": "speak_word", "args": {"word": "melancholy", "mode": "sound_it_out"}}
+{"utterance": "pin melancholy to the mind map", "tool": "pin_to_mindmap", "args": {"word": "melancholy"}}
+{"utterance": "open the dossier for melancholy", "tool": "open_word", "args": {"word": "melancholy", "target": "dossier"}}
+{"utterance": "what is a word for smell of rain", "tool": "reverse_search", "args": {"keywords": "smell of rain"}}
+{"utterance": "remember that I favor dark Greek roots", "tool": "remember_preference", "args": {"fact": "I favor dark Greek roots"}}
+{"utterance": "words sharing the same root as melancholy", "tool": "find_root_cousins", "args": {"word": "melancholy"}}
+{"utterance": "what does petrichor mean", "tool": "lookup_word", "args": {"lemma": "petrichor"}}

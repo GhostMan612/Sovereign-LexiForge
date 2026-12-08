@@ -435,4 +435,69 @@ class LocalGgufLlmProviderTest {
         provider.endGeneration(key)
         assertEquals(LocalGgufLlmProvider.NO_GENERATION_KEY, provider.inFlightGenerationKey())
     }
+
+    // C2-B14 (MB-M1): a tool_call block that cannot be parsed, or has no
+    // name, is recorded — not silently dropped — so the orchestrator can
+    // show the model its error next hop.
+    @Test
+    fun `parseGenerated records an unparseable tool call instead of dropping it`() {
+        val response = LocalGgufLlmProvider.parseGenerated(
+            """<tool_call>{"name":"lookup_word","args":{"lemma":"rain"}}</tool_call> <tool_call>{"name":"lookup_word","args":{"lemma":}}</tool_call>""",
+        )
+        assertEquals(1, response.toolCalls.size)
+        assertEquals("lookup_word", response.toolCalls.single().name)
+        assertEquals(1, response.malformedToolCalls.size)
+        assertTrue(response.malformedToolCalls.single().contains("unparseable"))
+        assertEquals("", response.content)
+    }
+
+    @Test
+    fun `parseGenerated records a tool call with no name`() {
+        val response = LocalGgufLlmProvider.parseGenerated(
+            """<tool_call>{"args":{"lemma":"rain"}}</tool_call>""",
+        )
+        assertTrue(response.toolCalls.isEmpty())
+        assertEquals(1, response.malformedToolCalls.size)
+        assertTrue(response.malformedToolCalls.single().contains("missing tool name"))
+    }
+
+    // C2-B14 (MB-M2): the hardened schemas reach the on-device provider —
+    // a parsed call whose name is unknown or whose args fail the schema
+    // is not executed; it joins the malformed list.
+    @Test
+    fun `validateParsedCalls rejects unknown tools and schema violations`() {
+        val parsed = LlmResponse(
+            toolCalls = listOf(
+                ToolCall("lookup_word", mapOf("lemma" to "rain")),
+                ToolCall("no_such_tool", mapOf("word" to "rain")),
+                ToolCall("find_rhymes", mapOf("word" to "rain", "syllables" to "abc")),
+                ToolCall("get_ontology", mapOf("word" to "rain", "relation" to "NOPE")),
+            ),
+        )
+        val specs = listOf(
+            ToolSpec("lookup_word", "Look up", """{"type":"object","properties":{"lemma":{"type":"string"}},"required":["lemma"]}"""),
+            ToolSpec("find_rhymes", "Rhymes", """{"type":"object","properties":{"word":{"type":"string"},"syllables":{"type":"integer"}},"required":["word"]}"""),
+            ToolSpec("get_ontology", "Neighbours", """{"type":"object","properties":{"word":{"type":"string"},"relation":{"type":"string","enum":["SYN","ANT"]}},"required":["word","relation"]}"""),
+        )
+        val validated = LocalGgufLlmProvider.validateParsedCalls(parsed, specs)
+        assertEquals(listOf("lookup_word"), validated.toolCalls.map { it.name })
+        assertEquals(3, validated.malformedToolCalls.size)
+        assertTrue(validated.malformedToolCalls.any { it.contains("no_such_tool") && it.contains("unknown tool") })
+        assertTrue(validated.malformedToolCalls.any { it.contains("syllables") })
+        assertTrue(validated.malformedToolCalls.any { it.contains("relation") })
+    }
+
+    @Test
+    fun `validateParsedCalls keeps a schema-valid call and preserves parse-level malformations`() {
+        val parsed = LlmResponse(
+            toolCalls = listOf(ToolCall("find_rhymes", mapOf("word" to "rain", "syllables" to "2"))),
+            malformedToolCalls = listOf("tool call #2: unparseable JSON"),
+        )
+        val specs = listOf(
+            ToolSpec("find_rhymes", "Rhymes", """{"type":"object","properties":{"word":{"type":"string"},"syllables":{"type":"integer","minimum":1,"maximum":12}},"required":["word"]}"""),
+        )
+        val validated = LocalGgufLlmProvider.validateParsedCalls(parsed, specs)
+        assertEquals(1, validated.toolCalls.size)
+        assertEquals(listOf("tool call #2: unparseable JSON"), validated.malformedToolCalls)
+    }
 }

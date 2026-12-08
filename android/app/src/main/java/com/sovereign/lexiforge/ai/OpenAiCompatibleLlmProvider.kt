@@ -178,20 +178,44 @@ class OpenAiCompatibleLlmProvider(
         } ?: return NetResult.Malformed(detail = "first choice has no message")
 
         val calls = mutableListOf<ToolCall>()
+        // MB-M1: a tool_calls entry that cannot be used used to vanish
+        // silently — the model never learned it misfired. Each one is
+        // recorded, so the orchestrator can show the model its error next
+        // hop instead. A non-object entry no longer throws out of the
+        // parse either; it is malformed like the rest.
+        val malformed = mutableListOf<String>()
         message.optJSONArray("tool_calls")?.let { array ->
             for (index in 0 until array.length()) {
-                val function = array.getJSONObject(index).optJSONObject("function") ?: continue
+                val entry = runCatching { array.getJSONObject(index) }.getOrNull()
+                val function = entry?.optJSONObject("function")
+                if (function == null) {
+                    malformed += "tool call #${index + 1}: missing function object"
+                    continue
+                }
                 val name = function.optString("name")
-                if (name.isBlank()) continue
+                if (name.isBlank()) {
+                    malformed += "tool call #${index + 1}: missing tool name"
+                    continue
+                }
                 val arguments = runCatching {
                     JSONObject(function.optString("arguments", "{}"))
-                }.getOrNull() ?: JSONObject()
+                }.getOrNull()
+                if (arguments == null) {
+                    malformed += "'$name': unparseable arguments JSON"
+                    continue
+                }
                 val args = mutableMapOf<String, String>()
                 arguments.keys().forEach { key -> args[key] = arguments.get(key).toString() }
                 calls += ToolCall(name, args)
             }
         }
-        return NetResult.Ok(LlmResponse(content = message.optString("content"), toolCalls = calls))
+        return NetResult.Ok(
+            LlmResponse(
+                content = message.optString("content"),
+                toolCalls = calls,
+                malformedToolCalls = malformed,
+            ),
+        )
     }
 
     private companion object {

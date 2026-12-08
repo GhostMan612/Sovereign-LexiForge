@@ -459,4 +459,70 @@ class LexiconToolRegistryTest {
             ),
         )
     }
+
+    // C2-B14 (MC-m4): lookup_word returns up to SENSE_LIMIT senses, not
+    // just the first — the first-sense head is unchanged, senses 2..3 ride
+    // in a numbered section. The shape is pinned word-for-word in
+    // etl/test_lora_mirror_contract.py; the two must move together.
+    @Test
+    fun `lookup_word lists extra senses instead of returning the first only`() = runTest {
+        every { lexicon.lookupDossier("melancholy") } returns melancholy().copy(
+            senses = listOf(
+                WordSense(0, "a gloomy mood", emptyList(), null),
+                WordSense(1, "a pensive sadness", emptyList(), null),
+                WordSense(2, "a medieval humour of black bile", emptyList(), null),
+            ),
+        )
+        val result = registry.execute(ToolCall("lookup_word", mapOf("lemma" to "melancholy")))
+        assertEquals(
+            "ok: melancholy (adj, 4 syl): a gloomy mood" +
+                " | senses: 2. a pensive sadness; 3. a medieval humour of black bile" +
+                " | etym: From Greek melas, black, and khole, bile." +
+                " | morph: melan- (root) | doublets: melancholia",
+            result,
+        )
+    }
+
+    @Test
+    fun `lookup_word notes when more senses exist than the limit`() = runTest {
+        every { lexicon.lookupDossier("melancholy") } returns melancholy().copy(
+            senses = listOf(
+                WordSense(0, "a gloomy mood", emptyList(), null),
+                WordSense(1, "a pensive sadness", emptyList(), null),
+                WordSense(2, "a medieval humour of black bile", emptyList(), null),
+                WordSense(3, "a dark delight", emptyList(), null),
+            ),
+        )
+        val result = registry.execute(ToolCall("lookup_word", mapOf("lemma" to "melancholy")))
+        assertTrue(result.contains("senses: 2. a pensive sadness; 3. a medieval humour of black bile"))
+        assertTrue(result.contains("truncated: showing 3 of 4 senses"))
+    }
+
+    // C2-B14 (MB-m3 / MC-m5): schema bounds are enforced at execute()
+    // entry, before any hand-rolled check or lexicon query runs.
+    @Test
+    fun `an over-long lemma is a loud invalid_arg and never queries the lexicon`() = runTest {
+        val result = registry.execute(ToolCall("lookup_word", mapOf("lemma" to "x".repeat(65))))
+        assertTrue(result.contains("invalid_arg"))
+        assertTrue(result.contains("maxLength"))
+        verify(exactly = 0) { lexicon.lookupDossier(any()) }
+    }
+
+    @Test
+    fun `a syllable count over the schema maximum is a loud invalid_arg`() = runTest {
+        val result = registry.execute(
+            ToolCall("find_rhymes", mapOf("word" to "melancholy", "syllables" to "13")),
+        )
+        assertTrue(result.contains("invalid_arg"))
+        assertTrue(result.contains("maximum"))
+        verify(exactly = 0) { lexicon.findRhymes(any(), any(), any()) }
+    }
+
+    @Test
+    fun `an over-long reverse-search query is a loud invalid_arg`() = runTest {
+        val result = registry.execute(ToolCall("reverse_search", mapOf("keywords" to "x".repeat(201))))
+        assertTrue(result.contains("invalid_arg"))
+        assertTrue(result.contains("maxLength"))
+        verify(exactly = 0) { lexicon.reverseSearch(any(), any()) }
+    }
 }

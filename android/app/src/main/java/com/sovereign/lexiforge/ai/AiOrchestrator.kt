@@ -112,6 +112,10 @@ class AiOrchestrator(
                 toolContextJson = buildToolContext(history, creativeContext(utterance, activeWord)),
                 tools = toolRegistry.toolSpecs(),
             )
+            // MB-M1: malformed model calls surface as error markers in the
+            // history, so the next hop's grounded context shows the model
+            // what it got wrong instead of the calls vanishing silently.
+            recordMalformed(history, response)
             onDebugLog?.invoke("hop=$hop content=${response.content.take(300)} calls=${response.toolCalls.map { it.name }}")
             if (response.toolCalls.isEmpty()) {
                 guard(utterance, activeWord, response.content, history, response.requiresModelSetup, failures)
@@ -177,6 +181,10 @@ class AiOrchestrator(
             buildToolContext(history, creativeContext(utterance, activeWord)),
             emptyList(),
         )
+        // MB-M1: a malformed call on the final hop is still recorded — the
+        // guard below reads the history, and the marker is the only trace
+        // the call ever existed.
+        recordMalformed(history, final)
         onDebugLog?.invoke("final content=${final.content.take(300)}")
         guard(utterance, activeWord, final.content, history, final.requiresModelSetup, failures)
             ?.let { return it }
@@ -319,8 +327,8 @@ class AiOrchestrator(
                     AssistantTurn("No words found for \"$query\" in lexicon.")
                 } else {
                     AssistantTurn(
-                        "Top matches for \"$query\": ${hits.take(5).joinToString(", ")}.",
-                        suggestedWords = hits.take(12),
+                        "Top matches for \"$query\": ${hits.take(LexiconToolRegistry.SPOKEN_TOP).joinToString(", ")}.",
+                        suggestedWords = hits.take(LexiconToolRegistry.CHIP_TOP),
                     )
                 }
             }
@@ -332,6 +340,18 @@ class AiOrchestrator(
                     ToolResult.isOk(result) ->
                         AssistantTurn("Remembered your creative preference.")
                     else -> AssistantTurn("I couldn't save that preference.")
+                }
+            }
+            "find_root_cousins" -> {
+                val word = call.args["word"] ?: return null
+                val cousins = ToolResult.listItems(result).distinctBy { it.lowercase(Locale.ROOT) }
+                return if (cousins.isEmpty()) {
+                    AssistantTurn("No words share the root of $word in lexicon.", suggestedWords = listOf(word))
+                } else {
+                    AssistantTurn(
+                        "Words sharing the root of $word include ${cousins.take(LexiconToolRegistry.SPOKEN_TOP).joinToString(", ")}.",
+                        suggestedWords = cousins.take(LexiconToolRegistry.CHIP_TOP),
+                    )
                 }
             }
         }
@@ -362,8 +382,8 @@ class AiOrchestrator(
                     AssistantTurn("No rhymes found for $word in lexicon.", suggestedWords = listOf(word))
                 } else {
                     AssistantTurn(
-                        "Top rhymes for $word: ${rhymes.take(5).joinToString(", ")}.",
-                        suggestedWords = rhymes.take(12),
+                        "Top rhymes for $word: ${rhymes.take(LexiconToolRegistry.SPOKEN_TOP).joinToString(", ")}.",
+                        suggestedWords = rhymes.take(LexiconToolRegistry.CHIP_TOP),
                     )
                 }
             }
@@ -399,14 +419,28 @@ class AiOrchestrator(
                     AssistantTurn("No ${label.lowercase(Locale.ROOT)} found for $word in lexicon.", suggestedWords = listOf(word))
                 } else {
                     AssistantTurn(
-                        "$label for $word: ${lemmas.take(5).joinToString(", ")}.",
-                        suggestedWords = lemmas.take(12),
+                        "$label for $word: ${lemmas.take(LexiconToolRegistry.SPOKEN_TOP).joinToString(", ")}.",
+                        suggestedWords = lemmas.take(LexiconToolRegistry.CHIP_TOP),
                     )
                 }
             }
             LexiconDomain.SOUND_OUT -> {
                 // speak_word already spoke the word/syllables; nothing extra to say.
                 AssistantTurn(spokenReply = "", suggestedWords = listOf(word))
+            }
+            LexiconDomain.ROOT_COUSINS -> {
+                // Normally answered by the action-tool branch above;
+                // this covers the same result if the domain mapping ever
+                // reaches here, so the reply shape stays identical.
+                val cousins = ToolResult.listItems(result).distinctBy { it.lowercase(Locale.ROOT) }
+                if (cousins.isEmpty()) {
+                    AssistantTurn("No words share the root of $word in lexicon.", suggestedWords = listOf(word))
+                } else {
+                    AssistantTurn(
+                        "Words sharing the root of $word include ${cousins.take(LexiconToolRegistry.SPOKEN_TOP).joinToString(", ")}.",
+                        suggestedWords = cousins.take(LexiconToolRegistry.CHIP_TOP),
+                    )
+                }
             }
         }
     }
@@ -430,7 +464,10 @@ class AiOrchestrator(
 
     private fun buildToolContext(history: List<ToolExchange>, creativeContext: String): String {
         val trimmed = history.map {
-            it.copy(result = ToolContextBudget.trimResult(redactForModel(it.result), contextBudgetChars, history.size))
+            // MB-m5: a secret-shaped string in a tool result is masked
+            // before it reaches the model; the error-envelope redaction
+            // below it only strips server text from error results.
+            it.copy(result = ToolContextBudget.trimResult(SecretScrubber.scrub(redactForModel(it.result)), contextBudgetChars, history.size))
         }
         return trimmed.mapIndexed { index, exchange ->
             val args = exchange.call.args.entries.joinToString(prefix = "{", postfix = "}") { (key, value) ->
@@ -441,8 +478,30 @@ class AiOrchestrator(
                 "\"args\":$args," +
                 "\"result\":${jsonQuote(exchange.result)}}"
         }.toMutableList().let { steps ->
-            if (creativeContext.isNotBlank()) steps.add(0, "\"creative_context\":${jsonQuote(creativeContext)}")
+            if (creativeContext.isNotBlank()) steps.add(0, "\"creative_context\":${jsonQuote(SecretScrubber.scrub(creativeContext))}")
             ToolContextBudget.fitJson(steps.joinToString(prefix = "{", postfix = "}"), contextBudgetChars)
+        }
+    }
+
+    /**
+     * MB-M1: a malformed model call is an isError-style marker in the
+     * history, not a silent drop. The next hop's grounded context shows
+     * the model the call failed and why, so it can re-issue the call
+     * correctly. Markers are flagged (budgetSkipped) so the guard never
+     * mistakes one for a tool result and M3 never treats one as speech
+     * in flight; they are never executed.
+     */
+    private fun recordMalformed(history: MutableList<ToolExchange>, response: LlmResponse) {
+        response.malformedToolCalls.forEach { detail ->
+            history += ToolExchange(
+                ToolCall("invalid_tool_call", mapOf("detail" to detail)),
+                ToolResult.error(
+                    "invalid_tool_call", "malformed_args",
+                    "a tool call the model emitted could not be used ($detail)",
+                    "re-issue the call with valid JSON arguments matching the tool schema",
+                ),
+                budgetSkipped = true,
+            )
         }
     }
 

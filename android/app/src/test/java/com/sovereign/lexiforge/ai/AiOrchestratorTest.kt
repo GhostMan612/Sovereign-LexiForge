@@ -767,4 +767,67 @@ class AiOrchestratorTest {
         coVerify(exactly = 2) { llm.complete(any(), any(), any()) }
     }
 
+    // C2-B14 (MB-M1): a malformed model call surfaces as an isError-style
+    // marker in the history — the next hop's grounded context shows the
+    // model what it got wrong, so it can re-issue the call correctly.
+    // The marker never executes and the guard never mistakes it for a
+    // tool result.
+    @Test fun `a malformed model call surfaces as an error marker the next hop can see`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        val call = ToolCall("lookup_word", mapOf("lemma" to "heart"))
+        val captured = mutableListOf<String>()
+        coEvery { llm.complete(any(), capture(captured), any()) } returnsMany listOf(
+            LlmResponse(
+                toolCalls = listOf(call),
+                malformedToolCalls = listOf("'speak_word': mode must be one of normal, sound_it_out"),
+            ),
+            LlmResponse(content = "done"),
+        )
+        coEvery { tools.execute(call) } returns "ok: heart (noun, 1 syl): organ"
+        val result = orchestrator.handleUserUtterance("define heart")
+        assertTrue(result.toolEvents.any { it.contains("invalid_tool_call") && it.contains("malformed_args") })
+        assertTrue(captured[1].contains("malformed_args"))
+        assertTrue(captured[1].contains("speak_word"))
+        coVerify(exactly = 1) { tools.execute(call) }
+        coVerify(exactly = 2) { llm.complete(any(), any(), any()) }
+    }
+
+    // C2-B14 (MB-m5): a secret in a tool result is scrubbed before it
+    // reaches the model. The tool events shown to the user keep the full
+    // result — the scrubber guards the model-bound copy only (the MC-9
+    // redaction precedent: the envelope is untouched everywhere else).
+    @Test fun `a secret in a tool result is scrubbed before it reaches the model`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        val key = "sk-" + "a".repeat(32)
+        val call = ToolCall("lookup_word", mapOf("lemma" to "heart"))
+        val captured = mutableListOf<String>()
+        coEvery { llm.complete(any(), capture(captured), any()) } returnsMany listOf(
+            LlmResponse(toolCalls = listOf(call)),
+            LlmResponse(content = "done"),
+        )
+        coEvery { tools.execute(call) } returns "ok: heart (noun, 1 syl): the key is $key"
+        val result = orchestrator.handleUserUtterance("define heart")
+        assertTrue(captured[1].contains("[redacted]"))
+        assertFalse(captured[1].contains(key))
+        assertTrue(result.toolEvents.any { it.contains(key) })
+        coVerify(exactly = 2) { llm.complete(any(), any(), any()) }
+    }
+
+    // C2-B14 (MC-M5): the guard answers a refused root-cousins question
+    // with the deterministic cousins reply, like the other action tools.
+    @Test fun `guard answers a refused root-cousins question with the deterministic cousins reply`() = runTest {
+        coEvery { router.tryHandle(any()) } returns null
+        val call = ToolCall("find_root_cousins", mapOf("word" to "melancholy"))
+        every { router.detectPrefetch(any(), any()) } returns call
+        coEvery { tools.execute(call) } returns "ok: sorrow, grief"
+        coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(
+            content = "I'm sorry, but I can't find words sharing a root.",
+        )
+        val result = orchestrator.handleUserUtterance("words sharing the same root as melancholy")
+        assertEquals("Words sharing the root of melancholy include sorrow, grief.", result.spokenReply)
+        assertEquals(listOf("sorrow", "grief"), result.suggestedWords)
+        coVerify(exactly = 1) { tools.execute(call) }
+    }
+
 }
+
