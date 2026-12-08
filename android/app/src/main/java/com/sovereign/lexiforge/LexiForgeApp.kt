@@ -141,6 +141,18 @@ class LexiForgeApp : Application() {
             connectivityCheck = { connectivity.isOnlineNow() },
         )
     }
+    /**
+     * X-m16 note: this construction does disk I/O (reads + normalizes
+     * three Markdown files, may rewrite them) on Main the first time the
+     * lazy is touched in initApp. Moving it to Dispatchers.IO via a
+     * deferred (the P9 deviceSpec pattern) was tried in this PR and
+     * REVERTED: every Application-touching Robolectric test (Room DAO +
+     * settings suites) failed with NoSuchFileException on three CI runs
+     * across two green bases, while sampled main runs show only the
+     * 1-test cancel-race flake. The background-thread construction
+     * under Robolectric's shared sandbox is the suspect; X-m16 stays
+     * open for a Robolectric-safe approach (see the PR body).
+     */
     val personaStore: PersonaMemoryStore by lazy { PersonaMemoryStore(this) }
     /** BG-P1: thermal-headroom instrumentation for GGUF inference (polling + logging only, no shedding). */
     val thermalGuard: ThermalGuard by lazy {
@@ -367,6 +379,12 @@ class LexiForgeApp : Application() {
             onOpenWord = onOpenWord,
         )
 
+        // P9 (X-m16): NOT deferred — AiSettings.load() already bridges
+        // to DataStore with runBlocking(Dispatchers.IO) (T1-10), so its
+        // disk I/O is already off Main; Main only waits for the result.
+        // Moving the DataStore first read to a background thread breaks
+        // Robolectric (Room DAO tests fail with NoSuchFileException;
+        // see the PR body).
         val config = settings.load()
         soundscape.setSfxEnabled(settings.isSfxEnabled())
         voiceOutput.setSoundItOutRate(config.soundItOutRate)
