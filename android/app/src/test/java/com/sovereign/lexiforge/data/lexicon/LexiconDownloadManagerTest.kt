@@ -254,6 +254,93 @@ class LexiconDownloadManagerTest {
     }
 
 
+    // -- QA-M6: the HTTP shell around the download contract ---------------
+    //
+    // The integrity half (SHA-256, Content-Length, schema) is covered by
+    // the tests above; these two pin the HTTP shell the integrity half
+    // assumes: a 404 fails fast as a fatal client error (no retry loop, old
+    // DB preserved), and the request carries OkHttp's default
+    // `Accept-Encoding: gzip` — the pinned asset URL must serve the `.gz`
+    // WITHOUT a `Content-Encoding: gzip` header, or OkHttp's transparent
+    // decompression would hand the installer raw DB bytes. The 503 leg is
+    // NOT a manager test: 503 is transient (DownloadRetryPolicyTest pins
+    // isTransient(503)) and the engine retries it with backoff until the
+    // 120 s stall give-up, so a manager-level 503 test would take ~120 s
+    // of real time; the retry path itself is covered by
+    // ResumableDownloadEngineTest's 429-retry test on the same branch.
+
+    @Test fun `404 fails fast as a client error and preserves the old DB`() = runTest {
+        val filesDir = temporary.newFolder("files_404")
+        createLexiconDb(File(filesDir, "lexicon.db"), tag = "seed-old")
+
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+        assertEquals("seed-old", repo.readMeta()["profile"])
+
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(404))
+            val manager = LexiconDownloadManager(
+                engineHostFactory = testEngineHostFactory(),
+                context = mockContext(filesDir),
+                repository = repo,
+                tierSpecs = mapOf(
+                    LexiconTier.SLIM to LexiconSourceSpec(
+                        assetUrl = server.url("/lexicon_slim.db.gz").toString(),
+                        expectedCompressedBytes = 1L,
+                        expectedSha256 = "deadbeef",
+                        requiredFreeMb = LexiconTier.SLIM.requiredFreeMb,
+                    ),
+                ),
+            )
+            val result = manager.downloadLexicon(LexiconTier.SLIM)
+            assertTrue("Expected failure, got success", result.isFailure)
+            assertTrue(
+                "Expected a 404 client error, got ${result.exceptionOrNull()}",
+                result.exceptionOrNull()?.message?.contains("404") == true,
+            )
+            assertEquals("seed-old", repo.readMeta()["profile"])
+            assertEquals(1, server.requestCount)
+        }
+        repo.invalidate()
+    }
+
+    @Test fun `download request carries Accept-Encoding gzip and the gz body arrives raw`() = runTest {
+        val filesDir = temporary.newFolder("files_accept_encoding")
+        createLexiconDb(File(filesDir, "lexicon.db"), tag = "seed-old")
+
+        val candidateDb = temporary.newFile("candidate-encoding.db")
+        createLexiconDb(candidateDb, tag = "mobile-slim-encoding")
+        val gzBytes = gzipFileBytes(candidateDb)
+        val digest = sha256(gzBytes)
+
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(Buffer().write(gzBytes)))
+            val manager = LexiconDownloadManager(
+                engineHostFactory = testEngineHostFactory(),
+                context = mockContext(filesDir),
+                repository = repo,
+                tierSpecs = mapOf(
+                    LexiconTier.SLIM to LexiconSourceSpec(
+                        assetUrl = server.url("/lexicon_slim.db.gz").toString(),
+                        expectedCompressedBytes = gzBytes.size.toLong(),
+                        expectedSha256 = digest,
+                        requiredFreeMb = LexiconTier.SLIM.requiredFreeMb,
+                    ),
+                ),
+            )
+            val result = manager.downloadLexicon(LexiconTier.SLIM)
+            assertTrue("Expected success, got ${result.exceptionOrNull()}", result.isSuccess)
+            assertEquals("mobile-slim-encoding", repo.readMeta()["profile"])
+            // OkHttp's BridgeInterceptor adds this when the request does not
+            // set it; the installer gunzips the body itself, so the value
+            // matters: it is what the server sees, and the server must not
+            // answer with Content-Encoding: gzip on top of it.
+            assertEquals("gzip", server.takeRequest().getHeader("Accept-Encoding"))
+        }
+        repo.invalidate()
+    }
+
+
     @Test fun `wrong schema_version is rejected and old DB is preserved`() = runTest {
         val filesDir = temporary.newFolder("files_wrong_schema")
         createLexiconDb(File(filesDir, "lexicon.db"), tag = "good-seed")

@@ -1,0 +1,10 @@
+{"query": "muscular organ pumps blood", "expected": ["heart"], "k": 5}
+{"query": "smell of rain", "expected": ["petrichor"], "k": 5}
+{"query": "pensive sadness", "expected": ["melancholy"], "k": 5}
+{"query": "keeps rain off", "expected": ["umbrella"], "k": 5}
+{"query": "bright star gives light", "expected": ["sun"], "k": 5}
+{"query": "great happiness", "expected": ["joy"], "k": 5}
+{"query": "deep sadness grief", "expected": ["sorrow"], "k": 5}
+{"query": "water falls from clouds", "expected": ["rain"], "k": 5}
+{"query": "large natural elevation rock", "expected": ["mountain"], "k": 5}
+{"query": "printed pages bound together", "expected": ["book"], "k": 5}

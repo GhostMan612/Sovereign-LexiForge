@@ -53,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -366,19 +367,25 @@ fun LexiForgeRoot(
         bottomBar = {
             if (!showSplash) {
             NavigationBar(containerColor = SlateSurface) {
+                // TQ-M9: stable hooks for the Compose UI test leg (QA-M14).
+                // The androidTest + compose-test deps land with that leg;
+                // the tags are added now so the leg has something to select.
                 NavigationBarItem(
+                    modifier = Modifier.testTag("nav_dossier"),
                     selected = activeTab == LexiTab.DOSSIER,
                     onClick = { activeTab = LexiTab.DOSSIER },
                     icon = { Icon(Icons.Rounded.Book, contentDescription = "Dossier") },
                     label = { Text("Dossier") },
                 )
                 NavigationBarItem(
+                    modifier = Modifier.testTag("nav_etymology"),
                     selected = activeTab == LexiTab.ETYMOLOGY,
                     onClick = { activeTab = LexiTab.ETYMOLOGY },
                     icon = { Icon(Icons.Rounded.AccountTree, contentDescription = "Roots") },
                     label = { Text("Root Map") },
                 )
                 NavigationBarItem(
+                    modifier = Modifier.testTag("nav_mindmap"),
                     selected = activeTab == LexiTab.MINDMAP,
                     onClick = { activeTab = LexiTab.MINDMAP },
                     icon = { Icon(Icons.Rounded.Hub, contentDescription = "Studio") },
@@ -400,6 +407,7 @@ fun LexiForgeRoot(
                     modifier = Modifier.size(78.dp),
                 )
                 FloatingActionButton(
+                    modifier = Modifier.testTag("voice_orb_fab"),
                     onClick = { if (voiceOpen) closeVoiceOrb() else voiceOpen = true },
                     containerColor = SlantViolet,
                 ) {
@@ -455,7 +463,10 @@ fun LexiForgeRoot(
 
             if (!showSplash) {
                 Row(Modifier.align(Alignment.TopEnd).padding(6.dp)) {
-                    IconButton(onClick = { settingsOpen = true }) {
+                    IconButton(
+                        modifier = Modifier.testTag("settings_button"),
+                        onClick = { settingsOpen = true },
+                    ) {
                         Icon(Icons.Rounded.Settings, contentDescription = "Settings")
                     }
                 }
