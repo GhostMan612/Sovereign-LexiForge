@@ -436,6 +436,21 @@ class ModelDownloadManager internal constructor(
      * when nothing else is in flight.
      */
     private suspend fun reattachPending() {
+        // Q5: the stuck-download watchdog runs BEFORE the reattach
+        // reschedule (see [DownloadController.sweepStuck]): a QUEUED row
+        // with no runner anywhere past the give-up is failed here, and a
+        // row past the grace is nudged. It must run first — reattachAll
+        // would reschedule the stuck row and give it a runner, hiding the
+        // stuck condition from the sweep. The failed rows are surfaced +
+        // marked reported here, so the reattachAll below does not report
+        // the same row a second time (the double-notification guard: a
+        // failure is reported once).
+        controller.sweepStuck(DownloadRecord.KIND_MODEL).forEach { row ->
+            if (!isInFlight()) {
+                _state.value = DownloadState.Failed(row.error ?: "download failed")
+            }
+            controller.onFailedEmitted(row.id)
+        }
         val result = controller.reattachAll(DownloadRecord.KIND_MODEL)
         result.failedUnreported.forEach { row ->
             if (!isInFlight()) {

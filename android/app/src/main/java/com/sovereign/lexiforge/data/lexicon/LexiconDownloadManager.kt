@@ -491,6 +491,22 @@ class LexiconDownloadManager(
      * already-installed DB.
      */
     private suspend fun reattachPending() {
+        // Q5: the stuck-download watchdog runs BEFORE the reattach
+        // reschedule (see [DownloadController.sweepStuck]) — a QUEUED row
+        // with no runner anywhere past the give-up is failed here, and a
+        // row past the grace is nudged. It must run first, or reattachAll
+        // would reschedule the stuck row and hide the stuck condition.
+        // Surfaced + marked reported here so the reattachAll below does
+        // not report the same row a second time (the double-notification
+        // guard: a failure is reported once).
+        controller.sweepStuck(DownloadRecord.KIND_LEXICON).forEach { row ->
+            synchronized(jobLock) {
+                if (currentJob?.isActive != true) {
+                    _state.value = LexiconDownloadState.Failed(row.error ?: "download failed")
+                }
+            }
+            controller.onFailedEmitted(row.id)
+        }
         val result = controller.reattachAll(DownloadRecord.KIND_LEXICON)
         result.failedUnreported.forEach { row ->
             synchronized(jobLock) {
