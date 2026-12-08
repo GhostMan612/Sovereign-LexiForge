@@ -13,6 +13,17 @@
 // the WebView/HTML legs do not transfer (dossiers render in Compose).
 // No Wikipedia code is copied verbatim; the load-state shape is
 // re-implemented against LexiconRepository.
+//
+// W6 (REA auto-copy — model adapted from Wikipedia Android, Apache-2.0,
+// wikimedia/apps-android-wikipedia @ 5e9511d, page/Page.kt,
+// page/Section.kt): Page(title, sections, summary) + Section(id, level,
+// title, anchor, text) with isLead = id == 0. LexiForge renders dossiers
+// in Compose, so only the model transfers — the WebView JS bridge
+// (bridge/CommunicationBridge.kt: evaluateJavascript out,
+// @JavascriptInterface in) is NOT transferred; there is no WebView to
+// bridge to. Sections are fixed slots (lead + etymology / meanings /
+// morphemes / doublets / rhymes / ontology), all level 1 — the dossier
+// is flat, Wikipedia's nesting levels do not apply.
 
 package com.sovereign.lexiforge.ui.dossier
 
@@ -67,6 +78,111 @@ internal fun formatOfflineSavedDate(
         ?: return null
     return DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)
         .format(LocalDateTime.ofInstant(instant, zone))
+}
+
+/**
+ * W6: the dossier section model, adapted from Wikipedia Android's
+ * `Section` (`page/Section.kt`, Apache-2.0 — same fields, same
+ * `isLead = id == 0` rule). [anchor] is a stable lowercase key the
+ * screen dispatches on; [level] is always 1 — LexiForge dossier
+ * sections are flat, Wikipedia's nesting levels do not apply.
+ */
+data class DossierSection(
+    val id: Int = 0,
+    val level: Int = 1,
+    val title: String = "",
+    val anchor: String = "",
+    val text: String = "",
+) {
+    val isLead get() = id == 0
+}
+
+/**
+ * W6: the dossier page model, adapted from Wikipedia Android's `Page`
+ * (`page/Page.kt`, Apache-2.0 — title + sections + summary). [word] is
+ * the lemma, [summary] the lead text (first sense definition, falling
+ * back to the etymology summary), [sections] the fixed slots in display
+ * order, lead first. [text] on each section is a plain-text rendering
+ * of that section's content for find-in-dossier / read-aloud use; the
+ * screen still renders the rich per-section UI from the dossier itself.
+ */
+data class DossierPage(
+    val word: String,
+    val summary: String?,
+    val sections: List<DossierSection>,
+)
+
+/** Stable anchors for [DossierSection.anchor], in display order. */
+object DossierAnchors {
+    const val LEAD = "lead"
+    const val ETYMOLOGY = "etymology"
+    const val MEANINGS = "meanings"
+    const val MORPHEMES = "morphemes"
+    const val DOUBLETS = "doublets"
+    const val RHYMES = "rhymes"
+    const val ONTOLOGY = "ontology"
+}
+
+/**
+ * W6: builds the dossier page model from a loaded dossier and its
+ * companion data. Pure function — no Android, no I/O — so it is unit
+ * tested directly. All seven slots are always present with fixed ids
+ * (lead 0, etymology 1, meanings 2, morphemes 3, doublets 4, rhymes 5,
+ * ontology 6); an empty slot carries empty text and the screen renders
+ * its usual empty state, exactly as before.
+ */
+fun buildDossierPage(
+    dossier: WordDossier,
+    rhymes: List<RhymeMatch>,
+    ontology: List<OntologyNeighbor>,
+): DossierPage {
+    val summary = dossier.senses.firstOrNull()?.definition
+        ?: dossier.etymologySummary
+    val meaningsText = dossier.senses.mapIndexed { idx, sense ->
+        buildString {
+            append("${idx + 1}. ${sense.definition}")
+            if (sense.tags.isNotEmpty()) append(" [${sense.tags.joinToString(" · ")}]")
+            sense.example?.let { append(" “$it”") }
+        }
+    }.joinToString("\n")
+    val morphemesText = dossier.morphemes.joinToString("\n") {
+        "${it.form} · ${it.kind} · ${it.meaning ?: "—"}"
+    }
+    val sections = listOf(
+        DossierSection(
+            id = 0, level = 1, title = dossier.lemma,
+            anchor = DossierAnchors.LEAD, text = summary.orEmpty(),
+        ),
+        DossierSection(
+            id = 1, level = 1, title = "Etymology",
+            anchor = DossierAnchors.ETYMOLOGY,
+            text = dossier.etymologySummary.orEmpty(),
+        ),
+        DossierSection(
+            id = 2, level = 1, title = "Meanings",
+            anchor = DossierAnchors.MEANINGS, text = meaningsText,
+        ),
+        DossierSection(
+            id = 3, level = 1, title = "Morphemes",
+            anchor = DossierAnchors.MORPHEMES, text = morphemesText,
+        ),
+        DossierSection(
+            id = 4, level = 1, title = "Doublets",
+            anchor = DossierAnchors.DOUBLETS,
+            text = dossier.doublets.joinToString(", "),
+        ),
+        DossierSection(
+            id = 5, level = 1, title = "Rhymes",
+            anchor = DossierAnchors.RHYMES,
+            text = rhymes.joinToString(", ") { it.lemma },
+        ),
+        DossierSection(
+            id = 6, level = 1, title = "Ontology",
+            anchor = DossierAnchors.ONTOLOGY,
+            text = ontology.joinToString(", ") { it.lemma },
+        ),
+    )
+    return DossierPage(word = dossier.lemma, summary = summary, sections = sections)
 }
 
 /** Owns the search field, the dossier and all of its grounded companion data. */
@@ -160,6 +276,11 @@ class DossierViewModel internal constructor(
         /** W5 offline badge: the installed lexicon's build date
          * (db_meta `built_at`, short local date) — null when unknown. */
         val offlineSavedAt: String?
+        /** W6 section model: the dossier as a lead + fixed body slots,
+         * derived from [dossier]/[rhymes]/[ontology] — empty when there
+         * is no dossier. The screen renders its sections from this list. */
+        val sections: List<DossierSection>
+            get() = dossier?.let { buildDossierPage(it, rhymes, ontology).sections }.orEmpty()
 
         /** A load is in flight; [content] is the last settled state, still shown. */
         data class Loading(val content: Ready) : UiState {
