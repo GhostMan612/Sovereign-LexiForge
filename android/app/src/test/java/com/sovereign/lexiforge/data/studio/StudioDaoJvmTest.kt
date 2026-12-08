@@ -304,57 +304,32 @@ class StudioDaoJvmTest {
     }
 
     @Test
-    fun `map-scoped edge delete searches the mapId index instead of scanning`() {
+    fun `map-scoped edge delete searches the mapId index instead of scanning`() = runBlocking {
         // SQ-m5: the bare OR-delete SCANs map_edges (only Index("mapId")
         // exists); the scoped delete must SEARCH that index. Seed a
-        // realistic table first (50 maps x 40 edges) + ANALYZE: on a
+        // realistic table first (50 maps x 19 edges) + ANALYZE: on a
         // small table the planner may scan either way, so the plan is
-        // only meaningful with rows present. Never assume explicit ids:
-        // insert with autoincrement ids and read them back, so the seed
-        // cannot collide with rows other tests left behind. All seed
-        // values are interpolated literals, never bind args: execSQL
-        // with bind args throws SQLiteConstraintException under
-        // Robolectric here (two runs proved it), while query() binds
-        // fine — so this test binds nothing at all.
+        // only meaningful with rows present.
+        //
+        // The seed goes through the DAO (pinWord), not raw SQL: raw
+        // execSQL inserts throw SQLiteConstraintException under
+        // Robolectric here in every shape tried (bind args, interpolated
+        // literals, explicit ids, autoincrement ids — the identical SQL
+        // is valid against the faithful Room DDL), while the DAO path is
+        // proven by the rest of this suite. Node ids come back from
+        // Room's own entity mapping, never from a raw cursor.
+        for (map in 1..50) {
+            val mapId = MapId(map.toLong())
+            for (w in 0 until 20) {
+                dao.pinWord(mapId, "w$w")
+            }
+        }
         val sqlite = db.openHelper.writableDatabase
-        fun count(table: String): Long {
-            sqlite.query("SELECT COUNT(*) FROM $table", arrayOf<Any?>()).use { c ->
-                c.moveToFirst()
-                return c.getLong(0)
-            }
-        }
-        println("SQ-m5 pre-seed counts: maps=${count("mind_maps")} nodes=${count("map_nodes")} edges=${count("map_edges")}")
-        repeat(50) {
-            sqlite.execSQL("INSERT INTO mind_maps (title, mode, updatedAt) VALUES ('m', 'song', 0)")
-        }
-        val mapIds = mutableListOf<Long>()
-        sqlite.query("SELECT id FROM mind_maps ORDER BY id", arrayOf<Any?>()).use { c ->
-            while (c.moveToNext()) mapIds.add(c.getLong(0))
-        }
-        for (mapId in mapIds) {
-            repeat(20) { n ->
-                sqlite.execSQL("INSERT INTO map_nodes (mapId, label, x, y, nodeType) VALUES ($mapId, 'w$mapId-$n', 0, 0, 'rhyme')")
-            }
-        }
-        val nodeIdsByMap = mapIds.associateWith { mid ->
-            mutableListOf<Long>().also { list ->
-                sqlite.query("SELECT id FROM map_nodes WHERE mapId = $mid ORDER BY id", arrayOf<Any?>()).use { c ->
-                    while (c.moveToNext()) list.add(c.getLong(0))
-                }
-            }
-        }
-        for ((mapId, nodeIds) in nodeIdsByMap) {
-            for (i in 0 until 40) {
-                val src = nodeIds[i % nodeIds.size]
-                val dst = nodeIds[(i + 1) % nodeIds.size]
-                sqlite.execSQL("INSERT INTO map_edges (mapId, srcNodeId, dstNodeId) VALUES ($mapId, $src, $dst)")
-            }
-        }
         sqlite.execSQL("ANALYZE")
-        val probeMap = mapIds.first()
-        val probeNode = nodeIdsByMap.getValue(probeMap).first()
+        val probeMap = MapId(1)
+        val probeNode = dao.getNodeByLabel(probeMap, "w1")!!.id
         sqlite.query(
-            "EXPLAIN QUERY PLAN DELETE FROM map_edges WHERE mapId = $probeMap AND (srcNodeId = $probeNode OR dstNodeId = $probeNode)",
+            "EXPLAIN QUERY PLAN DELETE FROM map_edges WHERE mapId = ${probeMap.value} AND (srcNodeId = ${probeNode.value} OR dstNodeId = ${probeNode.value})",
             arrayOf<Any?>(),
         ).use { cursor ->
             val plan = buildString {
