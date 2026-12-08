@@ -287,7 +287,7 @@ class LocalGgufLlmProvider(
                         count
                     }
                 }
-                onDebugLog?.invoke("prompt_budget input_tokens=${prepared.inputTokens} reserved_output=$DEFAULT_MAX_TOKENS n_ctx=$nCtx shortened=${prepared.shortened}")
+                onDebugLog?.invoke("prompt_budget input_tokens=${prepared.inputTokens} reserved_output=$DEFAULT_MAX_TOKENS n_ctx=$nCtx shortened=${prepared.shortened} compacted=${prepared.compacted}")
                 // M4: bail before the blocking native call if the turn was
                 // cancelled during prompt budgeting. In-flight native generation
                 // polls the JNI cancel flag for this generation's key (set by
@@ -368,6 +368,9 @@ class LocalGgufLlmProvider(
         const val DEFAULT_N_CTX = 2048
         const val DEFAULT_N_THREADS = 2
         const val DEFAULT_MAX_TOKENS = 192
+
+        /** LA-m3: compact the tool context once the prompt passes 75% of the context window. */
+        const val COMPACTION_FRACTION = 0.75
 
         /** No generation in flight on this provider; never a real key. */
         const val NO_GENERATION_KEY = 0L
@@ -475,6 +478,8 @@ class LocalGgufLlmProvider(
             val turnSuffix: String,
             val inputTokens: Int,
             val shortened: Boolean,
+            /** LA-m3: true when the 75% compaction pass below shrank the tool context. */
+            val compacted: Boolean,
         )
 
         /**
@@ -505,6 +510,25 @@ class LocalGgufLlmProvider(
             var context = ToolContextBudget.fitJson(toolContextJson, ToolContextBudget.maxCharsFor(nCtx))
             var suffix = buildTurnSuffix(text, context)
             var count = countTokens(prefix, suffix)
+            // LA-m3: 75% compaction. Below this threshold the prompt fits
+            // with room; above it, compact the tool context FIRST — oldest
+            // grounded steps out via fitJson eviction — before touching
+            // the user request or the soul. Previously the only overflow
+            // handling was the shrink-to-hard-limit loop below (≈90% of
+            // nCtx) and, past that, the native hard error
+            // ("Prompt exceeds the on-device context window", jni.cpp),
+            // which the model could not recover from mid-turn. Compaction
+            // at 75% keeps the prompt well inside the window on long
+            // turns; the hard error remains only as the backstop for a
+            // tokenizer-estimate error.
+            var compacted = false
+            val compactionLimit = (nCtx * COMPACTION_FRACTION).toInt()
+            while (count > compactionLimit && context.length > 2) {
+                context = ToolContextBudget.fitJson(context, (context.length / 2).coerceAtLeast(2))
+                suffix = buildTurnSuffix(text, context)
+                count = countTokens(prefix, suffix)
+                compacted = true
+            }
             while (count > limit) {
                 if (context.length > 2) {
                     context = ToolContextBudget.fitJson(context, (context.length / 2).coerceAtLeast(2))
@@ -514,7 +538,7 @@ class LocalGgufLlmProvider(
                 suffix = buildTurnSuffix(text, context)
                 count = countTokens(prefix, suffix)
             }
-            return BudgetedPrompt(prefix, suffix, count, text != prompt || context != toolContextJson || soul != soulSlice)
+            return BudgetedPrompt(prefix, suffix, count, text != prompt || context != toolContextJson || soul != soulSlice, compacted)
         }
 
         private val TOOL_CALL = Regex(

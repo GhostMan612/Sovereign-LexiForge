@@ -791,6 +791,41 @@ class ModelDownloadManagerTest {
         assertFalse(File(modelsDir, GgufTier.LITE.fileName).exists())
     }
 
+    // C2-B19 (LA-m9): cancel() during a held download records the
+    // cooperative-cancel latency (request to in-flight job actually
+    // ending) instead of leaving it unmeasured. The Cancelled state
+    // still publishes and nothing installs.
+    @Test fun `cancel during a held download records the cancel latency`() {
+        val filesDir = temporary.newFolder("model_cancel_latency")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        File(filesDir, "models").apply { mkdirs() }
+        val bytes = DownloadIntegrityTest.ggufBytes(version = 3, extraBytes = 8)
+        val gate = CountDownLatch(1)
+        val manager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
+            context = context,
+            client = blockingClient(bytes, contentLength = bytes.size.toLong(), gate = gate),
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { bytes.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(bytes) },
+        )
+        assertEquals(-1L, manager.lastCancelLatencyMs)
+        manager.download(GgufTier.LITE, requiredFreeMb = 1)
+        runBlocking {
+            manager.state.test {
+                assertTrue(awaitItem() is DownloadState.Downloading)
+                manager.cancel()
+                assertTrue(awaitItem() is DownloadState.Cancelled)
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
+        gate.countDown()
+        Thread.sleep(1000)
+        assertTrue(manager.state.value is DownloadState.Cancelled)
+        assertTrue("Expected a measured cancel latency, got ${manager.lastCancelLatencyMs}", manager.lastCancelLatencyMs >= 0L)
+        assertFalse(File(filesDir, "models/${GgufTier.LITE.fileName}").exists())
+    }
+
     // Q5: the stuck-download watchdog fires on launch for a QUEUED row with
     // no runner anywhere past the give-up — it fails with the stuck error
     // instead of spinning forever on a download that will never start.
