@@ -228,14 +228,16 @@ class LexiForgeApp : Application() {
         // Perfetto shows where cold start actually goes.
         PerfTrace.section("LexiForge.startup.onCreate") {
             if (BuildConfig.DEBUG) {
-                // R2: the known startup I/O (PersonaMemoryStore init,
-                // AiSettings load on Main — X-m16/k20, whose real fix is
-                // P9/R9's move off Main) is allowlisted wholesale for the
-                // onCreate slice only. P9 moved the DeviceSpecInspector
-                // /proc + sysfs reads to Dispatchers.IO, so they are no
-                // longer in this list. The policy still guards everything
-                // after onCreate; shipping a policy that logs on every
-                // launch would train everyone to ignore it.
+                // R2: the known startup I/O (PersonaMemoryStore init) is
+                // allowlisted wholesale for the onCreate slice only. P9
+                // moved the DeviceSpecInspector /proc + sysfs reads to
+                // Dispatchers.IO, and the P9 DataStore half moved the
+                // AiSettings disk I/O there too (load() is now a runBlocking
+                // bridge over DataStore; the Main thread does no disk I/O
+                // in it), so neither is in this list anymore. The policy
+                // still guards everything after onCreate; shipping a policy
+                // that logs on every launch would train everyone to ignore
+                // it.
                 // allowThreadDiskReads returns the pre-allow policy;
                 // restoring it once restores both flags.
                 val savedPolicy = StrictMode.allowThreadDiskReads()

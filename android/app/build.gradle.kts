@@ -172,6 +172,10 @@ dependencies {
 
     // Coroutines & JSON
     implementation(libs.coroutines.android)
+    // P9 DataStore half (T1-10): Preferences DataStore +
+    // SharedPreferencesMigration for AiSettings (option A from PR #155).
+    // The Keystore API-key store is untouched.
+    implementation(libs.datastore.preferences)
     implementation(libs.okhttp)
 
     // P4 (REA auto-copy, PocketPal MIT): WorkManager, the <API 34 scheduler
