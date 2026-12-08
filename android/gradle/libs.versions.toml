@@ -14,7 +14,7 @@ core-splashscreen = "1.0.1"
 tracing-ktx = "1.3.0"
 metrics-performance = "1.0.0"
 activity-compose = "1.9.3"
-documentfile = "1.0.1"
+documentfile = "1.1.0"
 lifecycle = "2.8.7"
 # Room 2.8.5 (PB-P1 fallback, CI run 47698306540): Room 2.6.1's KSP compiler
 # fails under KSP 2.2.10 (`:app:kspDebugKotlin`, `unexpected jvm signature V`).
