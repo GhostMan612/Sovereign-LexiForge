@@ -1240,7 +1240,13 @@ LEXICON_INDEXES: list[str] = [
     # KG-P2: covering reverse edge index — inbound lookups (1-hop reverse
     # expansion, the slim-build dst delete) full-scanned without it.
     "CREATE INDEX IF NOT EXISTS idx_onto_rev ON ontology_edges(dst_word_id, rel_type, src_word_id, source)",
-    "CREATE INDEX IF NOT EXISTS idx_etym_child ON etymology_edges(child_id)",
+    # SQ-m2: NO idx_etym_child(child_id) here — the etymology_edges PK
+    # (child_id, parent_id, rel_type) already carries a SQLite autoindex
+    # whose leftmost column is child_id, so a dedicated child index was
+    # redundant; child-led lookups SEARCH the PK autoindex as a covering
+    # index (verified by EXPLAIN QUERY PLAN, see etl/test_query_plans.py).
+    # The inventory count in test_shipped_index_inventory_is_thirteen
+    # moves with this list.
     "CREATE INDEX IF NOT EXISTS idx_etym_parent ON etymology_edges(parent_id)",
     # KG-P2: covering parent-led index for the recursive CTE join
     # (e.parent_id = d.node_id) and the lineage walk.
@@ -2075,6 +2081,23 @@ def _print_peak_rss() -> None:
         print(f"peak RSS: {peak:.1f} MB")
 
 
+def _write_sha256_manifest(out_path: Path) -> Path:
+    """KG-M6 / KG-P7: write the SHA-256 release manifest for a built artifact.
+
+    The manifest sits next to the artifact as ``<out>.sha256`` in
+    ``sha256sum`` format (``<hex>  <basename>``), so it verifies with
+    ``sha256sum -c``. It covers the promoted artifact only: call after
+    the atomic ``os.replace``, never for the ``.tmp`` build file. No
+    consumer verifies it yet — push_lexicon's quick_check is the
+    follow-up reader; the writer existing is what this row closes.
+    """
+    manifest_path = out_path.with_name(out_path.name + ".sha256")
+    digest = _sha256_file(out_path)
+    manifest_path.write_text(f"{digest}  {out_path.name}\n", encoding="utf-8")
+    print(f"manifest: wrote {manifest_path.name} ({digest[:12]}...)")
+    return manifest_path
+
+
 #: FTS5-indexed text is tokenized the same way queries.reverse_search
 #: splits a query, so the sanity signal counts what the index counts.
 TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9'-]*")
@@ -2233,6 +2256,7 @@ def run_staged_build(
         build_path.unlink(missing_ok=True)
         raise
     os.replace(build_path, out)
+    _write_sha256_manifest(out)
     print(f"Built {out} ({out.stat().st_size / (1024 * 1024):.1f} MB)")
     return {
         "sources": [
@@ -2465,6 +2489,7 @@ def build(args, freq_fn) -> None:
         build_path.unlink(missing_ok=True)
         raise
     os.replace(build_path, args.out)
+    _write_sha256_manifest(args.out)
     print(f"Built {args.out} ({args.out.stat().st_size / (1024 * 1024):.1f} MB)")
 
 

@@ -1,6 +1,41 @@
 -- Copyright (c) 2026 Glenn Lee Clark IV
 -- SPDX-License-Identifier: MIT
 
+-- Schema-shape decisions recorded here (C2-B04). The table DDL below is
+-- pinned by etl/test_fixture_drift.py against the Kotlin test fixtures,
+-- so a shape change here must move the fixtures in the same PR; these
+-- notes record the decisions so a reader does not re-litigate them.
+--
+-- FTS5 shape (m19, KG-m6, KG-P11 — decision recorded, no DDL change):
+-- lexicon_fts stays CONTENT-STORING. External-content FTS5 is structurally
+-- impossible for this table: `definitions` is a computed GROUP_CONCAT over
+-- senses, not a column in any content table, so there is no content table
+-- to map it to. The duplication cost is measured on every build instead
+-- (build_lexicon.py finalize_db prints the FTS5 rebuild time, row count
+-- and DB byte delta — PF-m13). Wave-2 Spec 3 recommends no migration
+-- (saving ~23 MB on the slim asset); no sync triggers are needed because
+-- finalize_db() rebuilds the index wholesale (DELETE + INSERT ... SELECT).
+--
+-- STRICT (m23 — decided, no retrofit): wave-2 Spec 8 — STRICT on *new*
+-- tables going forward, no retrofit of the tables below. The same retrofit
+-- (SQ-m8/m9, incl. WITHOUT ROWID on the four junction tables) stays
+-- SQ-P7/D1-gated; if that gate call goes the other way it revisits this
+-- note. Do not add STRICT/WITHOUT ROWID here without that call.
+--
+-- Source attribution (OE-m10): ontology_edges.source is the only per-row
+-- source column because ontology_edges is the only multi-source table
+-- ('oewn' vs 'wikt'). Every other table is single-source on the shipped
+-- build path (Kaikki for words/senses/etymology/morphemes/doublets, CMU
+-- for phonetics); the staged pipeline's multi-input builds are dev-only.
+-- If a staged input ever ships, revisit per-row source then.
+--
+-- user_version (KG-M6 — decided, do NOT set): PRAGMA user_version is
+-- intentionally unused and stays 0 in shipped assets; db_meta is the
+-- version source (LexiconRepository.kt, EXPECTED_SCHEMA_VERSION). The
+-- remaining KG-M6 half — a SHA-256 release manifest — is written by
+-- build_lexicon.py build() as <out>.sha256 (KG-P7); this file sets no
+-- user_version.
+
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE db_meta (

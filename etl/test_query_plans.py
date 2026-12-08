@@ -22,7 +22,7 @@ joined plan. Two plans in this repo would trip it (the doublet query and
   must be allow-listed per query with a reason, never silently ignored.
 
 The index inventory under test is ``build_lexicon.LEXICON_INDEXES`` — the
-12 indexes ``finalize_db`` creates in the shipped asset — not
+13 indexes ``finalize_db`` creates in the shipped asset — not
 ``etl/schema.sql``, which carries zero ``CREATE INDEX`` (H-SQ-2).
 
 What this gate does NOT prove
@@ -48,8 +48,9 @@ Sequencing notes
   LIMIT; KG-P1's ``path``/``instr()`` cycle guard is omitted — it does not
   change any gated plan (verified for findRootCousins both ways).
 * KG-P2's two covering indexes (``idx_onto_rev``, ``idx_etym_parent_cov``)
-  landed on main and are in the inventory below (count pin 14); the
-  slim-build DELETE plan moves with them.
+  landed on main and are in the inventory below (count pin 13 after
+  SQ-m2's ``idx_etym_child`` drop); the slim-build DELETE plan moves with
+  them.
 """
 
 import re
@@ -413,11 +414,14 @@ DOUBLET_SQL = """SELECT w.lemma,
 # ---------------------------------------------------------------------------
 
 
-def test_shipped_index_inventory_is_fourteen(plan_db):
+def test_shipped_index_inventory_is_thirteen(plan_db):
     """Pin the inventory count: 12 + KG-P2's two covering indexes
-    (idx_onto_rev, idx_etym_parent_cov) = 14. SQ-P3 (the redundant
-    idx_etym_child drop) moves this deliberately, not silently."""
-    assert len(builder.LEXICON_INDEXES) == 14
+    (idx_onto_rev, idx_etym_parent_cov) = 14, minus SQ-m2's redundant
+    idx_etym_child drop = 13. SQ-P3's drop moved this deliberately, not
+    silently: the etymology_edges PK (child_id, parent_id, rel_type)
+    already autoindexes child_id, and child-led lookups SEARCH that
+    autoindex as a covering index (verified by EXPLAIN QUERY PLAN)."""
+    assert len(builder.LEXICON_INDEXES) == 13
     names = {ddl.split()[5] for ddl in builder.LEXICON_INDEXES}
     assert names == {
         "idx_words_lemma",
@@ -429,7 +433,6 @@ def test_shipped_index_inventory_is_fourteen(plan_db):
         "idx_phon_onset",
         "idx_onto_src",
         "idx_onto_rev",
-        "idx_etym_child",
         "idx_etym_parent",
         "idx_etym_parent_cov",
         "idx_etym_word",
