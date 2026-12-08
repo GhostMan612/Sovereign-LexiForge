@@ -110,6 +110,19 @@ class LexiconRepository internal constructor(
         const val MAX_MULTI_WORD_SEARCH_ROWS = 1000
 
         /**
+         * W7 (REA pass 2, Wikipedia cascade): fetch window per cascade
+         * stage. A stage must NOT limit its SQL to the remaining batch
+         * slots — the subquery's FTS rank order can put already-seen
+         * lemmas first, and a LIMIT of `remaining` would let those
+         * consume the slots (e.g. full-text `"sad"` ranks `sadness`
+         * first, which the fan-out already found). Stages therefore
+         * fetch up to this cap, the outer query orders by the repo's
+         * rank key, and the caller trims to the remaining NEW hits in
+         * Kotlin. Same order as Q4's row cap.
+         */
+        const val CASCADE_STAGE_FETCH_CAP = 1000
+
+        /**
          * Q4: bound on the memoized prefix row-count table
          * ([LexiconRepository.prefixRowCountMemo], QuickDic's
          * `Index.prefixToNumRows`). Oldest-accessed entries are evicted past
@@ -2058,14 +2071,12 @@ class LexiconRepository internal constructor(
         val remainingPrefix = batchSize - results.size
         if (remainingPrefix <= 0) return
         val prefixMatch = cascadePrefixMatch(normalized) ?: return
-        val prefixRows = cascadeFtsRows(database, prefixMatch, remainingPrefix, interrupted) ?: return
-        addCascadeHits(prefixRows, CascadeResultKind.PREFIX, results, seenLemmas)
+        val prefixRows = cascadeFtsRows(database, prefixMatch, interrupted) ?: return
+        addCascadeHits(prefixRows, CascadeResultKind.PREFIX, results, seenLemmas, remainingPrefix)
         if (results.size >= batchSize || interrupted?.get() == true) return
         val fullTextMatch = cascadeFullTextMatch(normalized) ?: return
-        val fullTextRows = cascadeFtsRows(
-            database, fullTextMatch, batchSize - results.size, interrupted,
-        ) ?: return
-        addCascadeHits(fullTextRows, CascadeResultKind.FULL_TEXT, results, seenLemmas)
+        val fullTextRows = cascadeFtsRows(database, fullTextMatch, interrupted) ?: return
+        addCascadeHits(fullTextRows, CascadeResultKind.FULL_TEXT, results, seenLemmas, batchSize - results.size)
     }
 
     /** Prefix search, then full-text top-up while under [batchSize] (LIKE side). */
@@ -2081,13 +2092,11 @@ class LexiconRepository internal constructor(
         if (interrupted?.get() == true) return
         val remainingPrefix = batchSize - results.size
         if (remainingPrefix <= 0) return
-        val prefixRows = cascadeLikePrefixRows(database, term, remainingPrefix, interrupted) ?: return
-        addCascadeHits(prefixRows, CascadeResultKind.PREFIX, results, seenLemmas)
+        val prefixRows = cascadeLikePrefixRows(database, term, interrupted) ?: return
+        addCascadeHits(prefixRows, CascadeResultKind.PREFIX, results, seenLemmas, remainingPrefix)
         if (results.size >= batchSize || interrupted?.get() == true) return
-        val fullTextRows = cascadeLikeFullTextRows(
-            database, term, batchSize - results.size, interrupted,
-        ) ?: return
-        addCascadeHits(fullTextRows, CascadeResultKind.FULL_TEXT, results, seenLemmas)
+        val fullTextRows = cascadeLikeFullTextRows(database, term, interrupted) ?: return
+        addCascadeHits(fullTextRows, CascadeResultKind.FULL_TEXT, results, seenLemmas, batchSize - results.size)
     }
 
     /**
@@ -2127,15 +2136,16 @@ class LexiconRepository internal constructor(
     /**
      * One FTS5 stage: rank-ordered rows for a MATCH query, deduped by
      * `lemma_lower` preferring the lowercase lemma (this repo's `MIN()`
-     * rank-key idiom, cf. `findRhymes`).
+     * rank-key idiom, cf. `findRhymes`). Fetches up to
+     * [CASCADE_STAGE_FETCH_CAP] rows — the caller trims to the remaining
+     * NEW hits, so already-seen lemmas can never starve the stage (see
+     * the constant's doc).
      */
     private fun cascadeFtsRows(
         database: LexiconDatabase,
         match: String,
-        limit: Int,
         interrupted: AtomicBoolean?,
     ): List<Pair<WordId, String>>? {
-        if (limit <= 0) return emptyList()
         val out = mutableListOf<Pair<WordId, String>>()
         database.rawQuery(
             """SELECT m.word_id, w.lemma,
@@ -2153,7 +2163,7 @@ class LexiconRepository internal constructor(
                JOIN words w ON w.id = m.word_id
                GROUP BY w.lemma_lower
                ORDER BY rank_key ASC""",
-            arrayOf(match, limit.toString()),
+            arrayOf(match, CASCADE_STAGE_FETCH_CAP.toString()),
         ).use { c ->
             while (c.moveToNext()) {
                 if (interrupted?.get() == true) return null
@@ -2167,10 +2177,8 @@ class LexiconRepository internal constructor(
     private fun cascadeLikePrefixRows(
         database: LexiconDatabase,
         term: String,
-        limit: Int,
         interrupted: AtomicBoolean?,
     ): List<Pair<WordId, String>>? {
-        if (limit <= 0) return emptyList()
         val escaped = escapeLikeToken(term)
         val out = mutableListOf<Pair<WordId, String>>()
         database.rawQuery(
@@ -2178,7 +2186,7 @@ class LexiconRepository internal constructor(
                WHERE lemma_lower LIKE ? ESCAPE '\'
                ORDER BY CASE WHEN lemma = lemma_lower THEN 0 ELSE 1 END ASC, freq_rank ASC, id ASC
                LIMIT ?""",
-            arrayOf("$escaped%", limit.toString()),
+            arrayOf("$escaped%", CASCADE_STAGE_FETCH_CAP.toString()),
         ).use { c ->
             while (c.moveToNext()) {
                 if (interrupted?.get() == true) return null
@@ -2192,10 +2200,8 @@ class LexiconRepository internal constructor(
     private fun cascadeLikeFullTextRows(
         database: LexiconDatabase,
         term: String,
-        limit: Int,
         interrupted: AtomicBoolean?,
     ): List<Pair<WordId, String>>? {
-        if (limit <= 0) return emptyList()
         val escaped = escapeLikeToken(term)
         val out = mutableListOf<Pair<WordId, String>>()
         database.rawQuery(
@@ -2213,7 +2219,7 @@ class LexiconRepository internal constructor(
                JOIN words w ON w.id = m.word_id
                GROUP BY w.lemma_lower
                ORDER BY rank_key ASC""",
-            arrayOf("%$escaped%", limit.toString()),
+            arrayOf("%$escaped%", CASCADE_STAGE_FETCH_CAP.toString()),
         ).use { c ->
             while (c.moveToNext()) {
                 if (interrupted?.get() == true) return null
@@ -2223,16 +2229,27 @@ class LexiconRepository internal constructor(
         return out
     }
 
-    /** Appends [rows] as [kind] hits, deduped by normalized lemma (first occurrence wins). */
+    /**
+     * Appends up to [maxAdd] of [rows] as [kind] hits, deduped by
+     * normalized lemma (first occurrence wins). Rows past [maxAdd] new
+     * hits are ignored, so a stage never pushes the list past the batch
+     * size.
+     */
     private fun addCascadeHits(
         rows: List<Pair<WordId, String>>,
         kind: CascadeResultKind,
         results: MutableList<CascadeHit>,
         seenLemmas: MutableSet<String>,
+        maxAdd: Int,
     ) {
+        var added = 0
         for ((wordId, lemma) in rows) {
+            if (added >= maxAdd) return
             val key = normalizeSearchToken(lemma.lowercase(Locale.ROOT))
-            if (seenLemmas.add(key)) results += CascadeHit(wordId, lemma, kind)
+            if (seenLemmas.add(key)) {
+                results += CascadeHit(wordId, lemma, kind)
+                added++
+            }
         }
     }
 

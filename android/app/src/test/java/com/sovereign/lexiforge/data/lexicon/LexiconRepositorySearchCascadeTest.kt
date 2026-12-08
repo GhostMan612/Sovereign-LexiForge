@@ -225,11 +225,14 @@ class LexiconRepositorySearchCascadeTest {
         val out = repo.searchCascade("cafe")
         assertEquals(1, out.results.size)
         assertEquals(CascadeResultKind.EXACT, out.results[0].kind)
-        // The exact-token lookup matches lemma_lower = 'cafe', so the
-        // plain twin wins; the café twin dedupes away by normalized
-        // lemma (both normalize to 'cafe') — it never surfaces as a
-        // second hit, not even via the full-text stage.
-        assertEquals(CascadeHit(WordId(8), "cafe", CascadeResultKind.EXACT), out.results[0])
+        // Q3's findExact binary search lands on the café twin for this
+        // fixture (the index sorts the twins 'cafe' < 'café' by the raw
+        // token tiebreak, and the search midpoint is the second twin),
+        // so the exact hit is café; the plain twin dedupes away by
+        // normalized lemma (both normalize to 'cafe') — it never
+        // surfaces as a second hit, not even via the prefix or
+        // full-text stages, which both match it in FTS5.
+        assertEquals(CascadeHit(WordId(7), "café", CascadeResultKind.EXACT), out.results[0])
     }
 
     @Test fun `single-character query skips the fan-out but still prefix-searches`() {
