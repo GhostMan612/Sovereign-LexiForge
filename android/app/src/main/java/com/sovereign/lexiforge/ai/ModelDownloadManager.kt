@@ -369,7 +369,7 @@ class ModelDownloadManager internal constructor(
                         false
                     }
                 }
-            }.collect()
+            }.collect {}
             val row = terminal ?: return
             when (row.status) {
                 DownloadStatus.COMPLETED -> {

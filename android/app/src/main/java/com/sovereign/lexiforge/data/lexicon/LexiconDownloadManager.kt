@@ -129,6 +129,9 @@ class LexiconDownloadManager(
     private val engineHostFactory: ((Context, OkHttpClient, CoroutineScope) -> DownloadEngineHost)? = null,
 ) {
     companion object {
+        /** Progress-report interval for engine runs started from this manager. */
+        const val PROGRESS_INTERVAL_MS = 1000L
+
         const val DEFAULT_SLIM_ASSET_URL =
             "https://github.com/GhostMan612/Sovereign-LexiForge/releases/latest/download/lexicon_slim.db.gz"
         const val DEFAULT_SLIM_EXPECTED_BYTES = 137_961_983L
@@ -425,7 +428,7 @@ class LexiconDownloadManager(
                         false
                     }
                 }
-            }.collect()
+            }.collect {}
             val row = terminal ?: error("Download $id ended without a terminal state")
             return when (row.status) {
                 DownloadStatus.COMPLETED -> row
@@ -517,10 +520,5 @@ class LexiconDownloadManager(
                 }
             }
         }
-    }
-
-    companion object {
-        /** Progress-report interval for engine runs started from this manager. */
-        const val PROGRESS_INTERVAL_MS = 1000L
     }
 }
