@@ -1,0 +1,7 @@
+# English stoplist for the staged-pipeline tests.
+# Blank lines and #-comments are ignored; tokens are lowercased.
+the
+of
+a
+THE
+and

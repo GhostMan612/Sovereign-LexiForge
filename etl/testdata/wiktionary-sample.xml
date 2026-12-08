@@ -1,0 +1,61 @@
+<mediawiki xmlns="http://www.mediawiki.org/xml/export-0.11/">
+  <siteinfo>
+    <sitename>Wiktionary</sitename>
+  </siteinfo>
+  <page>
+    <title>heart</title>
+    <ns>0</ns>
+    <revision>
+      <text xml:space="preserve">
+==Translingual==
+A symbol of love.
+
+==English==
+===Etymology 1===
+A muscular organ that pumps blood.
+
+==German==
+Herz, ein Organ.
+</text>
+    </revision>
+  </page>
+  <page>
+    <title>Haus</title>
+    <ns>0</ns>
+    <revision>
+      <text xml:space="preserve">
+==German==
+Ein Gebäude zum Wohnen.
+</text>
+    </revision>
+  </page>
+  <page>
+    <title>casa</title>
+    <ns>0</ns>
+    <revision>
+      <text xml:space="preserve">{{ES|casa}}
+A house in Spanish.
+</text>
+    </revision>
+  </page>
+  <page>
+    <title>Appendix:English</title>
+    <ns>0</ns>
+    <revision>
+      <text xml:space="preserve">
+==English==
+An appendix entry, never a dictionary word.
+</text>
+    </revision>
+  </page>
+  <page>
+    <title>Talk:heart</title>
+    <ns>1</ns>
+    <revision>
+      <text xml:space="preserve">
+==English==
+Talk-page chatter about heart.
+</text>
+    </revision>
+  </page>
+</mediawiki>

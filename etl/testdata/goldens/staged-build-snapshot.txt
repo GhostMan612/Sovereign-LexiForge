@@ -1,0 +1,24 @@
+meta|etl_source:chemnitz|{"format": "chemnitz", "entries": 2, "file": "chemnitz-sample.txt"}
+meta|etl_source:enwiktionary|{"format": "wiktionary_split", "entries": 1, "file": "en.data"}
+meta|etl_source:kaikki|{"format": "kaikki_jsonl", "entries": 2, "file": "kaikki-sample.jsonl"}
+meta|etl_source:tab|{"format": "tab_separated", "entries": 2, "file": "tab-sample.tsv"}
+meta|etl_sources|["kaikki", "tab", "chemnitz", "enwiktionary"]
+meta|etl_stoplist:en|{"tokens": 4}
+meta|schema_version|2
+meta|word_count|7
+word|cordial|adjective|100
+word|fragile|other|100
+word|heart|noun|100
+word|heart|other|100
+word|hollow|other|100
+word|melancholy|noun|100
+word|petrichor|other|100
+sense|cordial|adjective|0|Friendly and warm.
+sense|fragile|other|0|easily broken
+sense|fragile|other|1|delicate
+sense|heart|noun|0|A muscular organ that pumps blood.
+sense|heart|other|0|A muscular organ that pumps blood.
+sense|hollow|other|0|empty
+sense|hollow|other|1|not solid
+sense|melancholy|noun|0|A feeling of pensive sadness.
+sense|petrichor|other|0|The distinctive scent accompanying the first rain after dry weather.

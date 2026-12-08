@@ -1,0 +1,4 @@
+# chemnitz sample: lemma :: translation | translation
+hollow :: empty | not solid
+fragile :: easily broken | delicate
+malformed line with no separator
