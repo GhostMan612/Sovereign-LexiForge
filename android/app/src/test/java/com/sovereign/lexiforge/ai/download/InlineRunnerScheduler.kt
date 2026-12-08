@@ -41,7 +41,10 @@ class InlineRunnerScheduler(
     }
 
     override suspend fun cancelRunners(downloadId: String) {
-        runs.stop(downloadId)
+        // Turn 4: non-marking stop — a scheduler stops the old runner as
+        // part of starting a new one; the marking stop() would poison the
+        // fresh run. Only a user cancel marks (see DownloadRuns.stop).
+        runs.stopSignals(downloadId)
         val job = synchronized(jobs) { jobs.remove(downloadId) }
         job?.cancel()
     }

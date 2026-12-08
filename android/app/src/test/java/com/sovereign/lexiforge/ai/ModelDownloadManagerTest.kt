@@ -807,23 +807,42 @@ class ModelDownloadManagerTest {
     // settles COMPLETED and the file is installed; on the fixed code the
     // synchronous engine stop aborts the run, the row settles PAUSED, the
     // state stays Cancelled, and the `.part` is kept for resume.
+    // Precondition: the request must provably be in flight (arrived at the
+    // interceptor, row RUNNING) before cancel() — cancelling on the
+    // synchronously published Downloading state alone races the job's
+    // startup, which is a different (narrower) race, not this one.
     @Test fun `cancel during a held download aborts the engine run instead of installing`() {
         val filesDir = temporary.newFolder("model_cancel_race")
         val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
         val modelsDir = File(filesDir, "models").apply { mkdirs() }
         val bytes = DownloadIntegrityTest.ggufBytes(version = 3, extraBytes = 8)
         val gate = CountDownLatch(1)
+        val arrived = CountDownLatch(1)
         val dao = FakeDownloadRecordDao()
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                arrived.countDown()
+                assertTrue(gate.await(10, TimeUnit.SECONDS))
+                responseWithBytes(chain.request(), bytes, contentLength = bytes.size.toLong())
+            }
+            .build()
         val manager = ModelDownloadManager(
             engineHostFactory = testEngineHostFactory(dao = dao),
             context = context,
-            client = blockingClient(bytes, contentLength = bytes.size.toLong(), gate = gate),
+            client = client,
             freeStorageMb = { 10_000L },
             expectedBytesForTier = { bytes.size.toLong() },
             expectedSha256ForTier = { sha256Hex(bytes) },
         )
         manager.download(GgufTier.LITE, requiredFreeMb = 1)
-        awaitDownloading(manager)
+        assertTrue(arrived.await(5, TimeUnit.SECONDS))
+        runBlocking {
+            withTimeout(5_000L) {
+                dao.getAllDownloads().first { rows ->
+                    rows.size == 1 && rows[0].status == DownloadStatus.RUNNING
+                }
+            }
+        }
         manager.cancel()
         // No suspension between cancel() and the release: the async row
         // pause has had no chance to land — only the synchronous engine

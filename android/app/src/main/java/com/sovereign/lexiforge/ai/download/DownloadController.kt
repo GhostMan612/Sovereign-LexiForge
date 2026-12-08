@@ -67,6 +67,11 @@ class DownloadController(
             scheduler.cancelRunners(kept.id)
             deletePart(request.destination)
         }
+        // Turn 4: an explicit (re)start clears any durable user stop for
+        // this row, so the freshly scheduled runner registers unstopped.
+        // Must run after the cancelRunners above and before schedule:
+        // a reattach or a scheduler never clears the mark.
+        runs.clearStop(kept.id)
         scheduler.schedule(kept.id, if (deletePart) 0 else kept.totalBytes, request.progressIntervalMs)
         return kept.id
     }
@@ -78,12 +83,16 @@ class DownloadController(
 
     suspend fun resume(downloadId: String) = withContext(io) {
         if (dao.requeue(downloadId, listOf(DownloadStatus.PAUSED.name)) == 1) {
+            // Explicit restart: clear any durable user stop (see [DownloadRuns.clearStop]).
+            runs.clearStop(downloadId)
             scheduler.schedule(downloadId, dao.getDownload(downloadId)?.totalBytes ?: 0)
         }
     }
 
     suspend fun retry(downloadId: String) = withContext(io) {
         if (dao.requeue(downloadId, listOf(DownloadStatus.FAILED.name)) == 1) {
+            // Explicit restart: clear any durable user stop (see [DownloadRuns.clearStop]).
+            runs.clearStop(downloadId)
             scheduler.schedule(downloadId, dao.getDownload(downloadId)?.totalBytes ?: 0)
         }
     }

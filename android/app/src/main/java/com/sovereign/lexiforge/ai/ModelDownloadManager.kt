@@ -184,7 +184,9 @@ class ModelDownloadManager internal constructor(
      * that coroutine ran copied + committed — installing the file even though the state already read
      * Cancelled (ModelDownloadManagerTest:791 failed 3/3 on #208). [com.sovereign.lexiforge.ai.download.DownloadRuns.stop]
      * sets the live stop signal immediately, so the engine's copy loop and commit gate abort instead of
-     * installing. The async row transition (pause/cancel) still runs afterwards and lands the row in
+     * installing. The stop is durable: it marks the id, so a runner that registers afterwards starts
+     * stopped (a point-in-time stop alone missed late registrants); the mark is cleared only by an explicit
+     * (re)start. The async row transition (pause/cancel) still runs afterwards and lands the row in
      * PAUSED/CANCELLED. A no-op when no runner is registered. Callers only pass a non-null id, which implies
      * the host is already built (the id is set after [controller.start]).
      */

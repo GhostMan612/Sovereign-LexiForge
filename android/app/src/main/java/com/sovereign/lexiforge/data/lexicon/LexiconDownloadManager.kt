@@ -261,6 +261,8 @@ class LexiconDownloadManager(
      * though the state already read Cancelled (LexiconDownloadManagerTest:1040 failed on the same family as
      * ModelDownloadManagerTest:791 on #208). [com.sovereign.lexiforge.ai.download.DownloadRuns.stop] sets the
      * live stop signal immediately, so the engine's copy loop and commit gate abort instead of installing.
+     * The stop is durable: it marks the id, so a runner that registers afterwards starts stopped (a
+     * point-in-time stop alone missed late registrants); the mark is cleared only by an explicit (re)start.
      * The async row transition still runs afterwards and lands the row in CANCELLED/PAUSED. A no-op when no
      * runner is registered. Callers only pass a non-null id, which implies the host is already built (the id
      * is set after [controller.start]).
