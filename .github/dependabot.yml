@@ -1,0 +1,19 @@
+# Dependabot config (GC-M3). Weekly updates for the three ecosystems this
+# repo actually uses. Gradle pins live in android/gradle/libs.versions.toml
+# (P10 single source of truth); Dependabot opens the bump PRs against it.
+# github-actions covers .github/workflows/ci.yml's floating tags — pinning
+# those to SHAs stays a separate GC-P6 step at apply time.
+version: 2
+updates:
+  - package-ecosystem: "gradle"
+    directory: "/android"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "pip"
+    directory: "/etl"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

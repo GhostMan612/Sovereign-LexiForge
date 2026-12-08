@@ -14,6 +14,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.sovereign.lexiforge.util.MemoryPressureLog
 import com.sovereign.lexiforge.util.PerfTrace
+import com.sovereign.lexiforge.util.AppHealthRing
 import com.sovereign.lexiforge.util.ThermalStatusLog
 import com.sovereign.lexiforge.ai.AiConfig
 import com.sovereign.lexiforge.ai.AiEngineMode
@@ -117,6 +118,9 @@ class LexiForgeApp : Application() {
     lateinit var orchestrator: AiOrchestrator
     lateinit var lexiconDownloadManager: LexiconDownloadManager
 
+    /** PB-m6: the local health ring (crash/ANR/startup counts). Created first in onCreate, before StrictMode, so its prefs read is not flagged. */
+    lateinit var healthRing: AppHealthRing
+
     val settings: AiSettings by lazy { AiSettings(this) }
     /** R6: connectivity observation (NET_CAPABILITY_VALIDATED); see [ConnectivityObserver]. */
     val connectivity: ConnectivityObserver by lazy { ConnectivityObserver(this, appScope) }
@@ -216,6 +220,11 @@ class LexiForgeApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // PB-m6: install the crash handler first — a crash anywhere in
+        // startup must be counted. Created before StrictMode so the prefs
+        // read is not flagged as main-thread disk I/O.
+        healthRing = AppHealthRing(this)
+        healthRing.installCrashHandler()
         // P9: start the device-spec measurement now, after attach (see
         // deviceSpecDeferred), so its /proc + sysfs reads overlap the
         // rest of startup.
@@ -252,12 +261,18 @@ class LexiForgeApp : Application() {
             }
         }
         val elapsedMs = SystemClock.elapsedRealtime() - startedAt
+        // PB-m6: persist the startup timing (count, last, max) — the
+        // debug log below is the visible half; the ring is the record.
+        healthRing.recordStartup(elapsedMs)
         // P1-m8, folded into PF-M1: the slice above is the measurement; this
         // debug-only log makes an overrun visible in logcat with no profiler.
         if (BuildConfig.DEBUG && elapsedMs > STARTUP_ON_CREATE_BUDGET_MS) {
             Log.w("LexiForgeStartup", "onCreate took ${elapsedMs}ms (budget ${STARTUP_ON_CREATE_BUDGET_MS}ms)")
         }
         installThermalListener()
+        // PB-m6: ANR watchdog (skipped under Robolectric — a paused test
+        // looper would false-positive every second).
+        healthRing.startAnrWatchdogIfAllowed()
     }
 
     /**
