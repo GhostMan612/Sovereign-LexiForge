@@ -513,10 +513,11 @@ class AndroidVoiceOutputEngine internal constructor(
         // reported to the debug log. The monitor is app-scoped (this
         // engine is created once in LexiForgeApp), so it registers here
         // and unregisters in release().
-        if (audioRouteMonitor == null && context != null) {
+        val ctx = context
+        if (audioRouteMonitor == null && ctx != null) {
             audioRouteMonitor = runCatching {
                 AudioRouteMonitor(
-                    context,
+                    ctx,
                     onBecomingNoisy = { stop() },
                     onDeviceChanged = { devices ->
                         if (BuildConfig.DEBUG) {

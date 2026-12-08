@@ -16,10 +16,7 @@ import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
@@ -522,24 +519,24 @@ fun LexiForgeRoot(
 @Composable
 private fun rememberOrbMotion(reduceMotion: Boolean): Pair<() -> Float, () -> Float> {
     if (reduceMotion) return { 1f } to { 0f }
-    val orbTransition = rememberInfiniteTransition(label = "voice-orb")
-    val halo by orbTransition.animateFloat(
-        initialValue = 0.55f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            spring(stiffness = 120f, dampingRatio = 0.7f),
-            RepeatMode.Reverse,
-        ),
-        label = "idle-halo",
-    )
-    val ring by orbTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            spring(stiffness = 300f, dampingRatio = 1f),
-            RepeatMode.Restart,
-        ),
-        label = "active-ring",
-    )
-    return { halo } to { ring }
+    // GX-m13: springs, not the fixed 1600/900 ms tweens. infiniteRepeatable
+    // only accepts duration-based specs, so a spring cannot be passed to
+    // it — the oscillation is driven by Animatables looping between the
+    // endpoints with spring specs instead. The ring is critically damped
+    // (dampingRatio 1f): a spring overshoot would push its alpha negative.
+    val haloAnim = remember { Animatable(0.55f) }
+    val ringAnim = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            haloAnim.animateTo(1f, spring(stiffness = 120f, dampingRatio = 0.7f))
+            haloAnim.animateTo(0.55f, spring(stiffness = 120f, dampingRatio = 0.7f))
+        }
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            ringAnim.animateTo(1f, spring(stiffness = 300f, dampingRatio = 1f))
+            ringAnim.snapTo(0f)
+        }
+    }
+    return { haloAnim.value } to { ringAnim.value }
 }
