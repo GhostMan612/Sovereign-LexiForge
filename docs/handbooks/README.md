@@ -454,3 +454,8 @@ Corrections / gotchas that matter here: drawWithCache is the book's #1 Canvas ru
 
 Working notes (tuned to this repo): `~/workspace/knowledge/jetpack-compose-handbook-notes.md` (404 lines) on Phoenix's side.
 
+## Expressive Neural TTS, Realtime Voice & Barge-In Complete 10-Pack Masterbook
+
+- `expressive_neural_tts_realtime_voice_barge_in_complete_10_pack_masterbook.pdf` — Expressive Neural TTS, Realtime Voice & Barge-In Complete 10-Pack Masterbook, all 10 packs, 11 pp (NarrationEngine Interface & Provider Abstraction; Prosody, Natural Cadence & Emotion Tagging; Look-Ahead Pre-Fetch & Gapless Streaming; Realtime Voice Turns: WebSocket vs WebRTC; VAD, Acoustic Echo Cancellation & Barge-In; Media3, MediaSession & Lockscreen Controls; Multi-Character Voice Casting; Audio-to-Text Sync & Live Word Highlighting; Offline Degradation, Retries & Network Resilience; Voice QA Harness, Latency Benchmarks & Sign-Off)
+
+Fit here: Tier-2 Sherpa-ONNX/Piper/Kokoro is specced but unbooked until now (LX-3). Pack 1 (NarrationEngine provider abstraction — the swappable Kotlin TTS/STS contract, PCM streaming, offline fallback) is the shape for the voice tier; Pack 5 (VAD/AEC/barge-in) and Pack 6 (Media3/MediaSession/lockscreen) cover the hands-free and playback paths; Pack 9 (offline degradation) matches the offline-first stance. Note: the book was written for SovereignStoryWeaver (its target repo) — the patterns transfer to LexiForge's voice tier, but the StoryWeaver-specific framing (Godot 4 Virtual Room, narrative AI) does not apply here.
