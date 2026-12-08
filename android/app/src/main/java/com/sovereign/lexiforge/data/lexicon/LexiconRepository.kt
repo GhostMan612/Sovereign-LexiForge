@@ -10,9 +10,13 @@ import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.text.Normalizer
 import java.time.LocalDate
+import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantReadWriteLock
+import java.util.regex.Pattern
 import kotlin.concurrent.read
 import kotlin.concurrent.write
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -95,6 +99,23 @@ class LexiconRepository internal constructor(
          * plan's — PF-2 owns only the LIMIT half.
          */
         const val DEFAULT_COUSIN_LIMIT = 100
+
+        /**
+         * Q4 (REA pass 2, QuickDic `Index.MAX_SEARCH_ROWS`): cap on the
+         * rows a multi-word search scans and on the matches it keeps. The
+         * prefix row-count probe is capped at this value too (the probe
+         * returns `MAX_MULTI_WORD_SEARCH_ROWS + 1` as its "over cap"
+         * sentinel, so every over-cap token ties for selection purposes).
+         */
+        const val MAX_MULTI_WORD_SEARCH_ROWS = 1000
+
+        /**
+         * Q4: bound on the memoized prefix row-count table
+         * ([LexiconRepository.prefixRowCountMemo], QuickDic's
+         * `Index.prefixToNumRows`). Oldest-accessed entries are evicted past
+         * this size; the whole table is cleared on every lexicon swap.
+         */
+        const val MAX_PREFIX_ROW_COUNT_MEMO_ENTRIES = 256
 
         /**
          * PF-3: chunk size for [lookupSyllableCounts]' `IN (...)` query.
@@ -415,6 +436,21 @@ class LexiconRepository internal constructor(
     @PublishedApi
     internal val databaseLock = ReentrantReadWriteLock()
 
+    /**
+     * Q4 (REA pass 2, QuickDic `Index.prefixToNumRows`): memoized
+     * per-token prefix row-count upper bounds for
+     * [searchMultiWord]'s rarest-token-first planning. Access-ordered LRU
+     * capped at [MAX_PREFIX_ROW_COUNT_MEMO_ENTRIES]; cleared in
+     * [invalidateLocked] so a swapped lexicon never serves stale counts.
+     * A `synchronizedMap`: reads happen under the shared read lock, which
+     * does not exclude other readers.
+     */
+    private val prefixRowCountMemo: MutableMap<String, Int> =
+        Collections.synchronizedMap(object : LinkedHashMap<String, Int>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>): Boolean =
+                size > MAX_PREFIX_ROW_COUNT_MEMO_ENTRIES
+        })
+
     /** The pending quarantine notice, if the installed lexicon was set aside; null otherwise. A plain read — does not clear. */
     fun peekQuarantineNotice(): QuarantineEvent? = pendingQuarantine
 
@@ -469,6 +505,8 @@ class LexiconRepository internal constructor(
         runCatching { db?.close() }
         db = null
         cachedDailyPick = null
+        // Q4: the lexicon changed underneath the memoized prefix counts.
+        prefixRowCountMemo.clear()
         if (hadCachedState) _generation.value += 1
     }
 
@@ -1308,5 +1346,413 @@ class LexiconRepository internal constructor(
         return out
         }
     }
+
+    // ------------------------------------------------------------------
+    // REA Q4 — Cheapest-token-first multi-word search.
+    //
+    // Design source: QuickDic (rdoeffinger/Dictionary, Apache-2.0,
+    // `Dictionary/Index.java` — `multiWordSearch` :457,
+    // `getUpperBoundOnRowsStartingWith` :429, `MAX_SEARCH_ROWS` :425,
+    // `RowMatchType.java`), pinned at commit
+    // 0f837292e3d125877afb5eabb4b948e8fe4d43b9. Attribution kept per
+    // Apache-2.0 §4(a): the design below is an ADAPTATION of QuickDic's
+    // query-planning design, not a code lift — QuickDic searches a
+    // memory-mapped binary sorted-token index with no SQLite at all, while
+    // LexiForge's lexicon is SQLite/FTS5. What transfers is the planning:
+    // per-token prefix row-count upper bounds (memoized, capped), the
+    // rarest token as the scan prefix, a zero-row token short-circuiting
+    // to empty, a single forward scan, and hits bucketed
+    // TITLE > ORDERED > BAG_OF_WORDS, deduped by row key, each bucket
+    // length-ordered. Row classification follows QuickDic's
+    // `PairEntry.Row.matches()`: every token must appear in the row text
+    // (else NO_MATCH), ORDERED when the tokens appear in order with only
+    // whitespace between them, BAG_OF_WORDS otherwise; TITLE is reserved
+    // for the headword that IS the whole query.
+    //
+    // Adaptations, stated plainly:
+    // - The "sorted index" is the FTS5 table: a prefix is an FTS5
+    //   `lemma : tok*` query, and the row-count upper bound is a
+    //   `LIMIT 1001` probe instead of a scan over index entries. The
+    //   porter tokenizer stems both indexed terms and the query prefix,
+    //   so a prefix count is a superset upper bound (e.g. `sadness*`
+    //   also matches `sad`), never an under-count — the Kotlin
+    //   classifier below is the precise filter, the FTS5 scan the coarse
+    //   net.
+    // - The scan is bounded by `ORDER BY rank LIMIT 1000` on the FTS5
+    //   side: QuickDic scans the whole prefix range of its mmap file
+    //   (cheap); an unbounded FTS5 prefix scan over a 933k-word lexicon
+    //   is not. Only the first 1,000 rank-ordered candidates are
+    //   classified.
+    // - Dedup is by `lemma_lower` (this repo's convention, cf.
+    //   `findRhymes`/`reverseSearch`) rather than QuickDic's row key,
+    //   and the TITLE hit is deduped against the scan — QuickDic never
+    //   sees its title row in the scan (it skips the token row), while
+    //   our FTS5 scan would return the same word again.
+    // - Bucket length-ordering uses lemma length, then lemma, then id:
+    //   QuickDic orders by raw row-text length; a LexiForge row's raw
+    //   text is lemma + all definitions, whose length would let a
+    //   long-winded definition outrank a short headword.
+    // - FTS5 prefix tokens are reduced to their alphanumeric skeleton
+    //   (`ftsPrefixToken`): an apostrophe or other punctuation inside a
+    //   token would otherwise make the `lemma : ...` query a syntax
+    //   error. The exact-match TITLE path still uses the full token, so
+    //   `o'clock` is findable exactly even though its prefix scan uses
+    //   `oclock*`.
+    // - When FTS5 is unavailable (or the FTS query throws — e.g. a stale
+    //   capability report), the same planning runs over a LIKE fallback
+    //   (`searchMultiWordLike`, same shape as `reverseSearchLike`):
+    //   prefix counts and candidates from `words` + a `senses` join.
+    //   An interrupted search returns empty, mirroring QuickDic (whose
+    //   interrupt paths return the still-empty result list).
+    // ------------------------------------------------------------------
+
+    /**
+     * Cheapest-token-first multi-word search (Q4).
+     *
+     * Splits [query] into tokens (same tokenization as [reverseSearch],
+     * stopwords dropped unless the query is all stopwords), picks the
+     * token with the fewest prefix rows as the scan prefix, and returns
+     * at most [limit] hits bucketed TITLE > ORDERED > BAG_OF_WORDS.
+     * A token with no prefix rows short-circuits to empty — no scan runs.
+     * [interrupted] (an [AtomicBoolean]) aborts the search and yields
+     * empty, as in QuickDic; null means uninterrupted.
+     */
+    fun searchMultiWord(query: String, limit: Int = 15, interrupted: AtomicBoolean? = null): List<MultiWordHit> {
+        if (limit <= 0) return emptyList()
+        val queryLower = query.trim().lowercase(Locale.ROOT)
+        val rawTokens = queryLower
+            .split(Regex("[\\s,.;:!?()\\[\\]{}\"]+"))
+            .map { it.trim('\'', '-') }
+            .filter { it.isNotBlank() }
+        if (rawTokens.isEmpty()) return emptyList()
+        val tokens = rawTokens.filter { it !in STOPWORDS }.ifEmpty { rawTokens }
+            .map { normalizeSearchToken(it) }.filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return emptyList()
+        val rawQueryTokens = rawTokens.filter { it !in STOPWORDS }.ifEmpty { rawTokens }
+        if (interrupted?.get() == true) return emptyList()
+        return timedRead("searchMultiWord") {
+            val database = ensureOpen() ?: return emptyList()
+            if (!supportsFts5(database)) {
+                return searchMultiWordLike(database, queryLower, rawQueryTokens, tokens, limit, interrupted)
+            }
+            try {
+                searchMultiWordFts(database, queryLower, tokens, limit, interrupted)
+            } catch (error: Throwable) {
+                // A stale FTS5 capability report must not crash search UI;
+                // the LIKE fallback keeps ordinary search usable.
+                logWarn("FTS5 multi-word search failed, falling back to LIKE", error)
+                searchMultiWordLike(database, queryLower, rawQueryTokens, tokens, limit, interrupted)
+            }
+        }
+    }
+
+    private fun searchMultiWordFts(
+        database: LexiconDatabase,
+        queryLower: String,
+        tokens: List<String>,
+        limit: Int,
+        interrupted: AtomicBoolean?,
+    ): List<MultiWordHit> {
+        var bestPrefix: String? = null
+        var leastRows = Int.MAX_VALUE
+        for (token in tokens.distinct()) {
+            if (interrupted?.get() == true) return emptyList()
+            val numRows = prefixRowCountUpperBound(database, token, interrupted)
+            if (numRows == -1) return emptyList()
+            if (numRows == 0) return emptyList()
+            if (numRows < leastRows) {
+                leastRows = numRows
+                bestPrefix = token
+            }
+        }
+        val scanPrefix = bestPrefix ?: tokens[0]
+        val titleHit = findMultiWordTitleHit(database, queryLower, normalizeSearchToken(queryLower))
+        val candidates = multiWordFtsCandidates(database, scanPrefix, interrupted) ?: return emptyList()
+        return bucketMultiWordHits(titleHit, candidates, tokens, limit, interrupted)
+    }
+
+    private fun searchMultiWordLike(
+        database: LexiconDatabase,
+        queryLower: String,
+        rawTokens: List<String>,
+        tokens: List<String>,
+        limit: Int,
+        interrupted: AtomicBoolean?,
+    ): List<MultiWordHit> {
+        var bestPrefix: String? = null
+        var leastRows = Int.MAX_VALUE
+        for (token in rawTokens.distinct()) {
+            if (interrupted?.get() == true) return emptyList()
+            val escaped = escapeLikeToken(token)
+            var count = 0
+            database.rawQuery(
+                "SELECT id FROM words WHERE lemma_lower LIKE ? ESCAPE '\\' LIMIT ?",
+                arrayOf("$escaped%", (MAX_MULTI_WORD_SEARCH_ROWS + 1).toString()),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    if (interrupted?.get() == true) return emptyList()
+                    count++
+                }
+            }
+            if (count == 0) return emptyList()
+            if (count < leastRows) {
+                leastRows = count
+                bestPrefix = token
+            }
+        }
+        val scanPrefix = bestPrefix ?: rawTokens[0]
+        val titleHit = findMultiWordTitleHit(database, queryLower, normalizeSearchToken(queryLower))
+        val candidates = multiWordLikeCandidates(database, scanPrefix, interrupted) ?: return emptyList()
+        return bucketMultiWordHits(titleHit, candidates, tokens, limit, interrupted)
+    }
+
+    /**
+     * QuickDic `getUpperBoundOnRowsStartingWith`: the number of rows
+     * under a token's prefix, memoized in [prefixRowCountMemo] and capped
+     * at [MAX_MULTI_WORD_SEARCH_ROWS] + 1 (the over-cap sentinel).
+     * Returns -1 when [interrupted] fires mid-probe.
+     */
+    private fun prefixRowCountUpperBound(
+        database: LexiconDatabase,
+        token: String,
+        interrupted: AtomicBoolean?,
+    ): Int {
+        prefixRowCountMemo[token]?.let { return it }
+        val ftsToken = ftsPrefixToken(token)
+        if (ftsToken.isEmpty()) return 0
+        var count = 0
+        database.rawQuery(
+            "SELECT word_id FROM lexicon_fts WHERE lexicon_fts MATCH ? LIMIT ?",
+            arrayOf("lemma : $ftsToken*", (MAX_MULTI_WORD_SEARCH_ROWS + 1).toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                if (interrupted?.get() == true) return -1
+                count++
+            }
+        }
+        val capped = minOf(count, MAX_MULTI_WORD_SEARCH_ROWS + 1)
+        prefixRowCountMemo[token] = capped
+        return capped
+    }
+
+    /**
+     * QuickDic's exact-match check: the headword that IS the whole query
+     * is the TITLE hit. The second `OR` arm covers a query whose
+     * normalized form differs from the stored `lemma_lower` (e.g. `cafe`
+     * vs `café`); the Kotlin comparison below is the precise gate.
+     */
+    private fun findMultiWordTitleHit(
+        database: LexiconDatabase,
+        queryLower: String,
+        normalizedQuery: String,
+    ): MultiWordHit? {
+        database.rawQuery(
+            """SELECT id, lemma FROM words
+               WHERE lemma_lower = ? OR lemma_lower = ?
+               ORDER BY CASE WHEN lemma = lemma_lower THEN 0 ELSE 1 END ASC, freq_rank ASC, id ASC
+               LIMIT 1""",
+            arrayOf(queryLower, normalizedQuery),
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            val lemma = c.getString(1).orEmpty()
+            if (normalizeSearchToken(lemma) != normalizedQuery) return null
+            return MultiWordHit(WordId(c.getLong(0)), lemma, MultiWordMatchType.TITLE)
+        }
+    }
+
+    /**
+     * The single forward scan (FTS5 side): the rarest token's prefix
+     * rows, rank-ordered, deduped by `lemma_lower` preferring the
+     * lowercase lemma (this repo's `MIN()` rank-key idiom, cf.
+     * `findRhymes`). Bare `m.*` columns come from the MIN-rank_key row
+     * per SQLite's bare-column rule.
+     */
+    private fun multiWordFtsCandidates(
+        database: LexiconDatabase,
+        scanPrefix: String,
+        interrupted: AtomicBoolean?,
+    ): List<MultiWordCandidate>? {
+        val ftsToken = ftsPrefixToken(scanPrefix)
+        if (ftsToken.isEmpty()) return emptyList()
+        val out = mutableListOf<MultiWordCandidate>()
+        database.rawQuery(
+            """SELECT m.word_id, w.lemma, m.definitions,
+                      MIN(
+                          (CASE WHEN w.lemma = w.lemma_lower THEN 0 ELSE 1 END) * 100000000000000 +
+                          (CASE WHEN w.freq_rank < 0 THEN 0 WHEN w.freq_rank > 9999999 THEN 9999999 ELSE w.freq_rank END) * 10000000 +
+                          w.id
+                      ) AS rank_key
+               FROM (
+                   SELECT word_id, definitions FROM lexicon_fts
+                   WHERE lexicon_fts MATCH ?
+                   ORDER BY rank
+                   LIMIT ?
+               ) m
+               JOIN words w ON w.id = m.word_id
+               GROUP BY w.lemma_lower
+               ORDER BY rank_key ASC""",
+            arrayOf("lemma : $ftsToken*", MAX_MULTI_WORD_SEARCH_ROWS.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                if (interrupted?.get() == true) return null
+                out += MultiWordCandidate(WordId(c.getLong(0)), c.getString(1).orEmpty(), c.getString(2).orEmpty())
+            }
+        }
+        return out
+    }
+
+    /**
+     * The single forward scan (LIKE side): same shape as the FTS5 scan,
+     * but candidates come from a `lemma_lower LIKE 'prefix%'` probe with
+     * definitions concatenated from `senses`.
+     */
+    private fun multiWordLikeCandidates(
+        database: LexiconDatabase,
+        scanPrefix: String,
+        interrupted: AtomicBoolean?,
+    ): List<MultiWordCandidate>? {
+        val escaped = escapeLikeToken(scanPrefix.lowercase(Locale.ROOT))
+        val out = mutableListOf<MultiWordCandidate>()
+        database.rawQuery(
+            """SELECT m.word_id, w.lemma, m.definitions,
+                      MIN(
+                          (CASE WHEN w.lemma = w.lemma_lower THEN 0 ELSE 1 END) * 100000000000000 +
+                          (CASE WHEN w.freq_rank < 0 THEN 0 WHEN w.freq_rank > 9999999 THEN 9999999 ELSE w.freq_rank END) * 10000000 +
+                          w.id
+                      ) AS rank_key
+               FROM (
+                   SELECT w2.id AS word_id, GROUP_CONCAT(s.definition, ' ') AS definitions
+                   FROM words w2 LEFT JOIN senses s ON s.word_id = w2.id
+                   WHERE w2.lemma_lower LIKE ? ESCAPE '\'
+                   GROUP BY w2.id
+                   LIMIT ?
+               ) m
+               JOIN words w ON w.id = m.word_id
+               GROUP BY w.lemma_lower
+               ORDER BY rank_key ASC""",
+            arrayOf("$escaped%", MAX_MULTI_WORD_SEARCH_ROWS.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                if (interrupted?.get() == true) return null
+                out += MultiWordCandidate(WordId(c.getLong(0)), c.getString(1).orEmpty(), c.getString(2).orEmpty())
+            }
+        }
+        return out
+    }
+
+    /**
+     * Buckets the scanned candidates TITLE > ORDERED > BAG_OF_WORDS
+     * (QuickDic's `matches` map, filled in `RowMatchType` order), deduped
+     * by `lemma_lower` with the TITLE hit winning, each bucket
+     * length-ordered, then truncated to [limit].
+     */
+    private fun bucketMultiWordHits(
+        titleHit: MultiWordHit?,
+        candidates: List<MultiWordCandidate>,
+        tokens: List<String>,
+        limit: Int,
+        interrupted: AtomicBoolean?,
+    ): List<MultiWordHit> {
+        val orderedPattern = Pattern.compile(tokens.joinToString("[\\s]*") { Pattern.quote(it) })
+        val seenLemmas = mutableSetOf<String>()
+        titleHit?.let { seenLemmas += it.lemma.lowercase(Locale.ROOT) }
+        val ordered = mutableListOf<MultiWordHit>()
+        val bag = mutableListOf<MultiWordHit>()
+        var matchCount = 0
+        for (candidate in candidates) {
+            if (matchCount >= MAX_MULTI_WORD_SEARCH_ROWS) break
+            if (interrupted?.get() == true) return emptyList()
+            val lemmaLower = candidate.lemma.lowercase(Locale.ROOT)
+            if (lemmaLower in seenLemmas) continue
+            val text = normalizeSearchToken(candidate.lemma) + " " +
+                normalizeSearchToken(candidate.definitions)
+            val type = classifyMultiWordRow(text, tokens, orderedPattern) ?: continue
+            seenLemmas += lemmaLower
+            (if (type == MultiWordMatchType.ORDERED) ordered else bag) +=
+                MultiWordHit(candidate.wordId, candidate.lemma, type)
+            matchCount++
+        }
+        val byLength = compareBy<MultiWordHit>({ it.lemma.length }, { it.lemma }, { it.wordId.value })
+        return (listOfNotNull(titleHit) + ordered.sortedWith(byLength) + bag.sortedWith(byLength)).take(limit)
+    }
+
+    /**
+     * QuickDic `PairEntry.Row.matches()`: every token must appear in the
+     * row text (else NO_MATCH, here null); ORDERED when the tokens appear
+     * in order with only whitespace between them, BAG_OF_WORDS otherwise.
+     */
+    private fun classifyMultiWordRow(
+        text: String,
+        tokens: List<String>,
+        orderedPattern: Pattern,
+    ): MultiWordMatchType? {
+        for (token in tokens) {
+            if (!text.contains(token)) return null
+        }
+        return if (orderedPattern.matcher(text).find()) MultiWordMatchType.ORDERED
+        else MultiWordMatchType.BAG_OF_WORDS
+    }
 }
 
+
+/**
+ * Q4 (REA pass 2, QuickDic `RowMatchType.java`): which bucket a
+ * multi-word hit landed in. TITLE is the headword that IS the whole
+ * query; ORDERED is every token present, in order; BAG_OF_WORDS is
+ * every token present, in any order.
+ */
+enum class MultiWordMatchType { TITLE, ORDERED, BAG_OF_WORDS }
+
+/** One [LexiconRepository.searchMultiWord] hit. */
+data class MultiWordHit(
+    val wordId: WordId,
+    val lemma: String,
+    val matchType: MultiWordMatchType,
+)
+
+/** One scanned candidate row: the word plus the text it is matched against. */
+private data class MultiWordCandidate(
+    val wordId: WordId,
+    val lemma: String,
+    val definitions: String,
+)
+
+/**
+ * Shared search normalizer (Q4; formalized with persisted rules in Q3):
+ * NFKD decomposition with combining marks stripped, then lowercased.
+ * This is the Kotlin-side equivalent of QuickDic's ICU transliterator
+ * normalization (`Index.normalizeToken`): `café` and `cafe` are the same
+ * token for matching purposes. The FTS5 porter tokenizer stems indexed
+ * terms separately; this normalizer is what the Kotlin classifier and
+ * the exact-match checks compare on.
+ */
+private fun normalizeSearchToken(token: String): String {
+    val decomposed = Normalizer.normalize(token, Normalizer.Form.NFKD)
+    val stripped = StringBuilder(decomposed.length)
+    var i = 0
+    while (i < decomposed.length) {
+        val codePoint = decomposed.codePointAt(i)
+        when (Character.getType(codePoint)) {
+            Character.NON_SPACING_MARK.toInt(),
+            Character.COMBINING_SPACING_MARK.toInt(),
+            Character.ENCLOSING_MARK.toInt(),
+                -> { /* combining mark: drop it */ }
+            else -> stripped.appendCodePoint(codePoint)
+        }
+        i += Character.charCount(codePoint)
+    }
+    return stripped.toString().lowercase(Locale.ROOT)
+}
+
+/**
+ * Alphanumeric skeleton of a normalized token for an FTS5
+ * `lemma : tok*` prefix query. FTS5 query syntax has no quoting
+ * escape for a `*` inside a token, so punctuation is dropped from the
+ * prefix (the Kotlin classifier still matches on the full token).
+ */
+private fun ftsPrefixToken(token: String): String =
+    token.filter { it.isLetterOrDigit() }
+
+/** LIKE-wildcard escaping, same shape as `LexiconRepository.reverseSearchLike`. */
+private fun escapeLikeToken(term: String): String =
+    term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
