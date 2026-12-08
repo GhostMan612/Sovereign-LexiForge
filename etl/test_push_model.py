@@ -13,17 +13,26 @@
   size / SHA-256 mismatches and on an unparseable on-device size, fall
   back from `stat` to `ls -l`, and print an explicit WARNING (not silently
   skip) when sha256sum is absent on the device.
+* `install_staged_copy` / `main` (driven by a fake adb runner) must never
+  chmod the staged copy world-readable, must copy it into the app with a
+  shell redirect (run-as cannot read a 0600 shell-owned file), and must
+  remove the staged copy after a successful install.
 
-Device-dependent paths (the real adb push / run-as copy / launch) are not
-exercised here; they are device-verifiable only.
+The real adb push / shell redirect / launch are not exercised here; they
+are device-verifiable only.
 """
 import hashlib
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 import push_model
+
+PACKAGE = "com.sovereign.lexiforge"
+STAGED = "/data/local/tmp/model.gguf"
+REMOTE = "files/models/model.gguf"
 
 
 def make_gguf(path: Path, payload: bytes = b"model bytes" * 100) -> Path:
@@ -168,3 +177,114 @@ def test_validate_on_device_falls_back_to_ls_when_stat_missing(capsys):
         "com.sovereign.lexiforge", "files/models/model.gguf", 1234, "b" * 64,
     )
     assert "validated on device" in capsys.readouterr().out
+
+
+class RecordingRun:
+    """Records adb invocations; returns canned success for every command."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, *command, check=True):
+        self.calls.append(command)
+        return subprocess.CompletedProcess(args=command, returncode=0, stdout="", stderr="")
+
+
+# SW-l2 / LC-m10 remainder: the staged model in /data/local/tmp used to be
+# `chmod 666` so that `run-as` (app UID) could `cp` it — any app on the
+# device could read the staged model during the window. The fix tightens
+# the staged copy to 0600 and copies it into the app with a shell redirect
+# (mirroring push_lexicon.install_staged_copy), then removes the staged
+# copy after a successful install.
+def test_install_staged_copy_never_chmods_world_readable():
+    fake = RecordingRun()
+    push_model.install_staged_copy(fake, PACKAGE, STAGED, REMOTE)
+    assert not any("chmod 666" in " ".join(call) for call in fake.calls)
+    assert ("shell", "chmod", "600", STAGED) in fake.calls
+
+
+def test_install_staged_copy_copies_via_shell_redirect_not_run_as_cp():
+    fake = RecordingRun()
+    push_model.install_staged_copy(fake, PACKAGE, STAGED, REMOTE)
+    # run-as (app UID) can no longer read the 0600 staged file directly:
+    # no `run-as <pkg> cp <staged>` may appear anywhere in the stream.
+    assert not any(
+        call[:4] == ("shell", "run-as", PACKAGE, "cp") for call in fake.calls
+    )
+    redirect = [
+        call for call in fake.calls
+        if len(call) == 4 and call[:3] == ("shell", "sh", "-c")
+    ]
+    assert len(redirect) == 1
+    assert redirect[0][3] == (
+        f"run-as {PACKAGE} sh -c 'cat > {REMOTE}' < {STAGED}"
+    )
+    # The installed file keeps its old mode inside the app-private filesDir.
+    assert ("shell", "run-as", PACKAGE, "chmod", "644", REMOTE) in fake.calls
+
+
+def test_install_staged_copy_refuses_an_unexpected_package_name():
+    fake = RecordingRun()
+    with pytest.raises(SystemExit):
+        push_model.install_staged_copy(fake, "com.evil; rm -rf /", STAGED, REMOTE)
+    with pytest.raises(SystemExit):
+        push_model.install_staged_copy(fake, "com.sovereign.lexiforge' --x", STAGED, REMOTE)
+    assert fake.calls == []
+
+
+def test_install_staged_copy_refuses_shell_unsafe_model_name():
+    # The staged/remote paths are interpolated into one `sh -c` string, so
+    # a name carrying shell metacharacters (space, quote, $, ;) must fail
+    # closed here rather than reach the device shell.
+    fake = RecordingRun()
+    with pytest.raises(SystemExit):
+        push_model.install_staged_copy(
+            fake, PACKAGE, "/data/local/tmp/my model.gguf", "files/models/my model.gguf"
+        )
+    with pytest.raises(SystemExit):
+        push_model.install_staged_copy(
+            fake, PACKAGE, "/data/local/tmp/x';id;.gguf", "files/models/x';id;.gguf"
+        )
+    assert fake.calls == []
+
+
+def test_main_issues_no_666_and_removes_the_staged_copy(tmp_path, monkeypatch):
+    model = make_gguf(tmp_path / "model.gguf")
+    local_size = model.stat().st_size
+    local_sha = hashlib.sha256(model.read_bytes()).hexdigest()
+
+    recorded = []
+
+    def fake_run_checked(cmd, timeout_s=None, check=True, text=None, capture_output=None):
+        recorded.append(tuple(cmd))
+        tail = tuple(cmd[3:])  # strip ["adb", "-s", <serial>]
+        if tail[:4] == ("shell", "run-as", PACKAGE, "stat"):
+            out = f"{local_size}\n"
+        elif tail[:4] == ("shell", "run-as", PACKAGE, "sha256sum"):
+            out = f"{local_sha}  {REMOTE}\n"
+        else:
+            out = ""
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=out, stderr="")
+
+    monkeypatch.setattr(push_model, "run_checked", fake_run_checked)
+    monkeypatch.setattr(
+        sys, "argv",
+        ["push_model.py", str(model), "--serial", "TESTSERIAL", "--package", PACKAGE],
+    )
+    push_model.main()
+
+    flat = [" ".join(call) for call in recorded]
+    assert not any("chmod 666" in call for call in flat)
+    assert ("shell", "chmod", "600", STAGED) in [
+        tuple(call[3:]) for call in recorded
+    ]
+    # The staged copy is removed after the on-device validation succeeds.
+    assert tuple(["adb", "-s", "TESTSERIAL", "shell", "rm", "-f", STAGED]) in recorded
+
+
+def test_no_666_literal_remains_in_push_model_source():
+    # Pins the finding itself: the world-readable chmod must not come back
+    # in a later edit under a different call shape.
+    source = Path(push_model.__file__).read_text()
+    assert '"666"' not in source
+    assert "'666'" not in source

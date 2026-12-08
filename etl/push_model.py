@@ -23,6 +23,7 @@ silently skips validation.
 """
 import argparse
 import hashlib
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -36,6 +37,50 @@ from subprocess_util import main_with_timeout_exit, run_checked
 ADB_TIMEOUT_S = 600
 
 GGUF_MAGIC = b"GGUF"
+
+
+# SW-l2 / LC-m10 remainder: the staged copy in /data/local/tmp must never
+# be world-readable. `adb push` creates it world-readable by default, so
+# the mode is tightened to owner-only (0600, shell UID) immediately after
+# the push — and the copy into the app runs as a shell redirect (`run-as
+# ... sh -c 'cat > files/models/<name>' < staged`), because run-as (app
+# UID) cannot read a 0600 file owned by shell. The staged copy is removed
+# after a successful install so no copy lingers in the world-readable
+# /data/local/tmp dir. The package name and the staged/remote paths are
+# interpolated into that one `sh -c` string, so they are validated against
+# strict patterns first; anything else fails closed.
+_PACKAGE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$")
+_SHELL_SAFE_RE = re.compile(r"^[A-Za-z0-9._/+-]+$")
+
+
+def install_staged_copy(run, package: str, staged: str, remote: str) -> None:
+    """Copy the staged model into the app's files/models without ever making it world-readable.
+
+    `run` is the adb runner (same call signature as in main()). The staged
+    file is owned by the shell UID, so run-as (app UID) cannot read it
+    directly: the shell opens it (0600, owner shell) and redirects it into
+    `run-as <package> sh -c 'cat > <remote>'`, which writes as the app
+    UID. The installed file is then 0644 inside the app-private filesDir
+    (unchanged — the directory itself is app-private).
+    """
+    if not _PACKAGE_RE.fullmatch(package):
+        raise SystemExit(
+            f"Refusing to interpolate unexpected package name into a shell command: {package!r}"
+        )
+    for label, path in (("staged", staged), ("remote", remote)):
+        if not _SHELL_SAFE_RE.fullmatch(path):
+            raise SystemExit(
+                f"Refusing to interpolate unexpected {label} path into a shell command: {path!r} "
+                "(rename the model to letters, digits, '.', '_', '-' or '+' and retry)"
+            )
+    run("shell", "chmod", "600", staged)
+    run(
+        "shell",
+        "sh",
+        "-c",
+        f"run-as {package} sh -c 'cat > {remote}' < {staged}",
+    )
+    run("shell", "run-as", package, "chmod", "644", remote)
 
 
 def sha256_of(path: Path) -> str:
@@ -173,12 +218,20 @@ def main() -> None:
 
     print(f"stopping {package} ...")
     run("shell", "am", "force-stop", package)
+    # SW-l2: pre-create the staged file owner-only so that, if `adb push`
+    # preserves an existing file's mode, the copy is never world-readable
+    # even during the transfer. Whether push preserves the mode is
+    # unverified on-device; install_staged_copy() chmods 0600 again right
+    # after the push either way.
+    run("shell", "touch", staged)
+    run("shell", "chmod", "600", staged)
     print(f"pushing {args.model.stat().st_size / 1e6:.1f} MB to {staged} ...", flush=True)
     run("push", str(args.model), staged)
-    run("shell", "chmod", "666", staged)
     run("shell", "run-as", package, "mkdir", "-p", "files/models")
-    run("shell", "run-as", package, "cp", staged, remote)
-    run("shell", "run-as", package, "chmod", "644", remote)
+    # SW-l2: the staged copy is tightened to 0600 and copied into the app
+    # with a shell redirect (run-as cannot read a 0600 shell-owned file),
+    # mirroring push_lexicon.install_staged_copy.
+    install_staged_copy(run, package, staged, remote)
     # SW-L2: the installed file is re-validated against the local file
     # after the copy, so a truncated push fails here instead of at
     # model-load time inside the app. "done" prints only after this passes.
