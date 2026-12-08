@@ -1205,3 +1205,33 @@ def test_b04_lexicon_indexes_drop_redundant_etym_child():
     # count is pinned by test_shipped_index_inventory_is_fourteen.
     assert len(builder.LEXICON_INDEXES) == 14
     assert not any("idx_etym_child" in ddl for ddl in builder.LEXICON_INDEXES)
+
+
+# ---------------------------------------------------------------- C2-B17
+# SQ-m6 for slim_from_full: the derivation connection opens with
+# isolation_level=None (autocommit) so every write rides an explicit
+# transaction (apply_mobile_slim opens BEGIN IMMEDIATE up front;
+# finalize_db commits its own phases). SQ-m7 for slim was already safe
+# (.tmp + replace, DP-P1) — no change; the seed half is in test_seed_db.py.
+
+
+def test_b17_slim_from_full_uses_explicit_transaction(tmp_path, monkeypatch):
+    import slim_from_full
+
+    seen: list[str] = []
+    opened: dict[str, object] = {}
+    real_connect = sqlite3.connect
+
+    def traced(path, *args, **kwargs):
+        conn = real_connect(path, *args, **kwargs)
+        opened[str(path)] = conn.isolation_level
+        conn.set_trace_callback(seen.append)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", traced)
+    seed = build(pipeline.HERE / "schema.sql", tmp_path / "full.db")
+    out = tmp_path / "slim.db"
+    monkeypatch.setattr(sys, "argv", ["slim_from_full.py", "--full", str(seed), "--out", str(out)])
+    slim_from_full.main()
+    assert opened[str(tmp_path / "slim.db.tmp")] is None
+    assert "BEGIN IMMEDIATE" in seen

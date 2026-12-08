@@ -301,4 +301,17 @@ class StudioDaoJvmTest {
         )
         Unit
     }
+
+    @Test
+    fun `deleting a node removes only its own map's edges`() = runBlocking {
+        dao.pinWord(MapId(22), "alpha")
+        dao.pinWord(MapId(22), "beta")
+        dao.pinWord(MapId(23), "gamma")
+        dao.pinWord(MapId(23), "delta")
+        val beta = dao.getNodeByLabel(MapId(22), "beta")!!
+        dao.deleteNodeWithEdges(beta.id)
+        assertTrue(dao.observeEdges(MapId(22)).first().isEmpty())
+        assertEquals(1, dao.observeEdges(MapId(23)).first().size)
+        Unit
+    }
 }
