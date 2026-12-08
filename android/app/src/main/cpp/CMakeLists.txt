@@ -13,10 +13,12 @@ set(CMAKE_CXX_FLAGS_DEBUG "-O3 -g")
 
 include(FetchContent)
 
-# Pinned llama.cpp release. Fetched at configure time; only the C++ library is built.
+# Pinned llama.cpp release (full commit SHA; resolves tag v1.0.0-b12359-b1b770d,
+# verified live via the GitHub API at apply time). Fetched at configure time;
+# only the C++ library is built.
 FetchContent_Declare(llama_cpp
     GIT_REPOSITORY https://github.com/ggml-org/llama.cpp.git
-    GIT_TAG        v1.0.0-b12359-b1b770d
+    GIT_TAG        b1b770d90d94cad9e9ea5b993bdbc383a522fb28
     GIT_SHALLOW    TRUE
 )
 
