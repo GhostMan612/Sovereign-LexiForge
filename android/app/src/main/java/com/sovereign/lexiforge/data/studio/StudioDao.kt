@@ -82,6 +82,15 @@ interface StudioDao {
     @Query("SELECT * FROM mind_maps WHERE id = :mapId")
     suspend fun getMap(mapId: MapId): MindMapEntity?
 
+    /**
+     * W3 purge step: deletes a collection queued for deletion. The
+     * `ON DELETE CASCADE` foreign keys on map_nodes / map_edges / lyric_lines
+     * remove the word set with the map row, mirroring Wikipedia's
+     * `purgeDeletedPages()` (which deletes QUEUE_FOR_DELETE rows).
+     */
+    @Query("DELETE FROM mind_maps WHERE id = :mapId")
+    suspend fun deleteMap(mapId: MapId)
+
     // Upsert (not REPLACE) so re-saving a map never cascades away its nodes, edges and lyrics.
     @Upsert
     suspend fun upsertMap(map: MindMapEntity)

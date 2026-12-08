@@ -21,6 +21,13 @@ private class FakeStudioDao : StudioDao {
 
     override suspend fun updateBpm(mapId: MapId, bpm: Int) = Unit
     override suspend fun getMap(mapId: MapId): MindMapEntity? = maps.firstOrNull { it.id == mapId }
+    // W3 purge step: mirror the Room FK cascade in the fake.
+    override suspend fun deleteMap(mapId: MapId) {
+        maps.removeAll { it.id == mapId }
+        nodes.removeAll { it.mapId == mapId }
+        edges.removeAll { it.mapId == mapId }
+        lyrics.removeAll { it.mapId == mapId }
+    }
     override suspend fun upsertMap(map: MindMapEntity) {
         maps.removeAll { it.id == map.id }
         maps += map

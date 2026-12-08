@@ -534,4 +534,37 @@ class StudioViewModelTest {
             cancelAndIgnoreRemainingEvents()
         }
     }
+
+    // W3: collection save queue — the map opens SAVED (the row is already
+    // in Room); forced-save / delete / purge drive the state machine.
+    @Test fun `collection opens saved then forced save and markSaved round trip`() = runTest(dispatcher) {
+        val vm = vm()
+        advanceUntilIdle()
+        assertEquals(StudioSaveStatus.SAVED, vm.saveState(MapId(1))?.status)
+        assertFalse(vm.saveState(MapId(1))?.saving ?: true)
+        vm.queueCollectionForForcedSave(MapId(1))
+        assertEquals(StudioSaveStatus.QUEUE_FOR_FORCED_SAVE, vm.saveState(MapId(1))?.status)
+        assertTrue(vm.saveState(MapId(1))?.saving ?: false)
+        vm.markCollectionSaved(MapId(1))
+        assertEquals(StudioSaveStatus.SAVED, vm.saveState(MapId(1))?.status)
+    }
+
+    @Test fun `queueForDelete then purge deletes the map and drops the state`() = runTest(dispatcher) {
+        val vm = vm()
+        advanceUntilIdle()
+        vm.queueCollectionForDelete(MapId(1))
+        assertEquals(StudioSaveStatus.QUEUE_FOR_DELETE, vm.saveState(MapId(1))?.status)
+        vm.purgeDeletedCollections()
+        advanceUntilIdle()
+        coVerify(exactly = 1) { dao.deleteMap(MapId(1)) }
+        assertNull(vm.saveState(MapId(1)))
+    }
+
+    @Test fun `illegal save transition surfaces as an error banner not a crash`() = runTest(dispatcher) {
+        val vm = vm()
+        advanceUntilIdle()
+        // SAVED cannot markSaved again: the state machine refuses it.
+        vm.markCollectionSaved(MapId(1))
+        assertTrue(vm.uiState.value.error?.contains("Only a queued save can complete") == true)
+    }
 }
