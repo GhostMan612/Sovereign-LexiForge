@@ -75,7 +75,7 @@ object DownloadRetryPolicy {
         }
     }
 
-    /** Parse a 416 `Content-Range: bytes */<total>` total, or null. */
+    /** Parse the total out of a 416 `Content-Range` header, or null. */
     fun unsatisfiedRangeTotal(header: String?): Long? =
         UNSATISFIED_RANGE.find(header.orEmpty())?.groupValues?.get(1)?.toLongOrNull()
 
