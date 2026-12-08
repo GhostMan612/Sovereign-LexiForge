@@ -151,7 +151,13 @@ def main() -> None:
         # SW-l7: encode to a temp file in the same directory, validate it,
         # then atomically rename over the target — a failed/partial encode
         # never leaves a corrupt .ogg in res/raw.
-        fd, tmp_name = tempfile.mkstemp(dir=RAW, prefix=f".{cue_id}.", suffix=".ogg.tmp")
+        #
+        # LC-m3: the temp name MUST end in .ogg (suffix ".tmp.ogg"):
+        # ffmpeg 9 (imageio-ffmpeg 0.8.2's binary) picks the muxer from
+        # the output filename, and a ".ogg.tmp" name made it fail with
+        # "Unable to choose an output format" — the generator could not
+        # regenerate the SFX at all until this suffix changed.
+        fd, tmp_name = tempfile.mkstemp(dir=RAW, prefix=f".{cue_id}.", suffix=".tmp.ogg")
         os.close(fd)
         tmp_ogg = Path(tmp_name)
         try:

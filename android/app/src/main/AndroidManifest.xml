@@ -3,8 +3,10 @@
 
     <!-- Voice Orb STT -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <!-- MB-m2: only used when Boost Mode (Cloud API) is toggled on. There is
-         no LAN model-server path in the app — the old comment named one. -->
+    <!-- MB-m2: INTERNET is used by the lexicon/model downloaders (OkHttp)
+         regardless of Boost Mode, and by the Boost Mode Cloud API when it
+         is toggled on. There is no LAN model-server path in the app — the
+         old comment named one. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- LA-P2 (LA-m6): lets the downloader tell a metered connection
          (mobile data) from Wi-Fi so it can prompt before a multi-GB
@@ -14,6 +16,10 @@
          a user-initiated job on API 34+, which requires the foreground
          service permission. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- k5: the mic-capture FGS (MicCaptureService) carries
+         foregroundServiceType="microphone"; the permission is normal
+         (auto-granted at install), no runtime prompt. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
     <application
         android:name=".LexiForgeApp"
@@ -48,6 +54,12 @@
         <service
             android:name=".ai.download.DownloadJobService"
             android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
+        <!-- k5: typed mic-capture FGS — holds the mic while a voice turn
+             is live so capture survives backgrounding; not exported. -->
+        <service
+            android:name=".voice.MicCaptureService"
+            android:foregroundServiceType="microphone"
             android:exported="false" />
     </application>
 </manifest>

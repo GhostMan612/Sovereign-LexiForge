@@ -131,7 +131,10 @@ class DownloadScheduler(
     override suspend fun cancelRunners(downloadId: String) {
         runCatching { work.cancel(downloadId) }
         if (Build.VERSION.SDK_INT >= 34) uidt?.cancel(jobId(downloadId))
-        runs.stop(downloadId)
+        // Turn 4: non-marking stop — schedule() calls cancelRunners before
+        // scheduling the fresh run, and the marking stop() would poison it.
+        // Only a user cancel marks (see DownloadRuns.stop).
+        runs.stopSignals(downloadId)
     }
 
     override suspend fun hasRunner(downloadId: String): Boolean =

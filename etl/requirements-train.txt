@@ -1,0 +1,26 @@
+# QLoRA training requirements (LC-m6 / LC-P11) — etl/train_qlora.py.
+#
+# Pinned 2026-12-08 (C2-B22) by the SW-l14 method's resolve half: each
+# version is the current latest on PyPI, checked mutually compatible
+# against the others' declared ranges (trl 1.19 needs transformers
+# >=4.56.2, datasets >=4.7.0, torch >=2.6.0, accelerate >=1.12.0;
+# bitsandbytes 0.50.2 needs torch <3, >=2.4; peft 0.22.0 needs
+# transformers, torch >=1.13.0, accelerate >=0.21.0). All require
+# Python >=3.11 except datasets/bitsandbytes (>=3.10) — installable on
+# the 3.11 CI Python.
+#
+# NOT install-verified: a full `pip install` dry-run failed on this VM
+# with disk-space errors (torch wheels are ~900 MB) before resolving,
+# so these pins are PyPI-metadata resolution, not a fresh-venv freeze.
+# A training run (laptop/CI, CUDA host) must confirm the install before
+# the pins are relied on; re-pin by the SW-l14 method then.
+#
+# Training-only (CUDA host): no CI job installs this file, and the app
+# never imports these packages.
+torch==2.15.0
+transformers==5.27.0
+peft==0.22.0
+trl==1.19.0
+datasets==5.2.0
+bitsandbytes==0.50.2
+accelerate==1.16.0
