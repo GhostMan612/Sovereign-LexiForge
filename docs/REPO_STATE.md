@@ -2,25 +2,27 @@
 
 Offline Android etymology app (Kotlin, GGUF local-AI engine, ETL-built
 lexicon). State as of 8 Dec 2026, after the fleet-order reconciliation
-Turn 3 (Glenn, 8 Dec ~02:18 CST: "fully reconcile, fix as much
+Turn 4 (Glenn, 8 Dec ~02:18 CST: "fully reconcile, fix as much
 as you can, merge green PRs, spec the rest; code work, not docs-only").
 
 ## Head
-- **Main:** `13974274` — "C2-B09: mic FGS + lyric flush (k5, k8)
-  (#221)" (8 Dec 2026, 13:34:28Z / ~07:34 CST).
+- **Main:** `d60d97ad` — "C2-B22: licensing + multimedia chunk 1 —
+  LC/MC/MM rows (rebase onto main 4331b410) (#208)" (8 Dec 2026,
+  14:46:29Z / ~08:46 CST).
 - **Default branch:** `main`. Main CI (etl-tests + android-unit-tests)
-  green on the head (Turn-3 merge run verified each head green before
-  merging; see the Turn-3 merge table below).
+  green on the head (Turn-4 merge run verified each head green before
+  merging; see the Turn-4 merge table below).
 
 ## Reconciliation runs (6–8 Dec 2026, under the standing mandate)
 Main `b567d13` → `1f78dccf` (6–7 Dec) → `efb3940d` (#178 Python 10-pack
 swap) → `06cd7b06` (Turn 1) → `b6b31158` (Turn 2) → `7c5e9e2c` (#191
 REPO_STATE refresh, Turn 2 end) → `850ed573` (#190 OkHttp pinning,
-merged by the parent between turns) → `13974274` (Turn 3). All merges
+merged by the parent between turns) → `13974274` (Turn 3) →
+`d60d97ad` (Turn 4). All merges
 CI-green on the PR head and MERGEABLE/CLEAN, squash-merged with the
 head pinned, branches pruned after confirmation. Heads below are merge
-commits. The full Turn-3 log was re-verified live against main on
-8 Dec ~07:41 CST; every merge commit below matches the live log.
+commits. The full Turn-4 log was re-verified live against main on
+8 Dec ~08:51 CST; every merge commit below matches the live log.
 
 - **Wave 1 remainder (resume coordinator + W1/W2, 6–7 Dec):** #83 TQ-P10+QVV-P1
   (`6d514f26`), #89 GX-P1+Q1–Q3 (`fcf54f13`), #90 D3 spec (`cbc76240`),
@@ -102,6 +104,23 @@ commits. The full Turn-3 log was re-verified live against main on
   chunk 1 (`abc0a652`); #221 C2-B09 mic FGS + lyric flush
   (`13974274` — mic FGS behaviour is device-gated: CI compiles it,
   backgrounded-capture survival needs a Moto G leg).
+- **Fleet-order Turn 4 (8 Dec) — 8 merges:** #217 documentfile
+  1.0.1→1.1.0 (`27c257d5`); #214 core-splashscreen 1.0.1→1.2.0
+  (`5a128fdb`); #216 coroutines 1.9.0→1.11.0 (`32e05a1e`); #222
+  REPO_STATE refresh to 13974274 (`ffb69e27`); #225 audits #24–#30
+  README corrections — stale claims + FL-P11 cross-refs (`83c5c929`);
+  #226 QV-P4 test-data builders, shared LexiconTestFixtures
+  (`5875695e`); #224 cancel-race fix — Cancelled made terminal,
+  synchronous engine stop on cancel + commit gate (`4331b410`); #208
+  C2-B22 licensing + multimedia chunk 1, rebased onto main 4331b410
+  (`d60d97ad` — rebase resolved one adjacent-line conflict in
+  build_lexicon.py as the verbatim union; CI 48084352529 green first
+  try on the rebased head). Dependabot 3 merged / 9 held / 0
+  blind-merged at Turn-4 end. The cancel race that forced re-runs
+  across Turns 1–3 is FIXED by #224 (see below); residuals for the
+  laptop crew: Lexicon pause() startup race, cancel during the single
+  renameTo syscall, pre-cancel commit via reattach observer, one mark
+  leak.
 - **Turn 3, verified already-closed / no-PR (no PR):** B08 (0 rows
   buildable; 15 closed on live main) and B11 (0 rows buildable; 6
   closed; GX-m15 16 KB gate wiring is B05, workflow-scope). B01
@@ -112,15 +131,16 @@ commits. The full Turn-3 log was re-verified live against main on
   (reversing it is Glenn's call); the model-client callTimeout was
   declined by the W1 worker (interplay with DownloadRetryPolicy stall
   accounting unverifiable from the VM).
-- **C2 bulk backlog — program closed except two PRs:** 342 rows →
+- **C2 bulk backlog — program closed except one PR:** 342 rows →
   17 batch PRs merged, B08/B11 legitimately no-PR, #198 open
-  unbuildable, #208 open flake-red (see Open pull requests).
+  unbuildable, #208 merged in Turn 4 (see Turn-4 table above).
   B05 (ci.yml, 31 rows) is workflow-scope — Glenn's browser/laptop
   apply, not a VM PR.
 
-## Current pins (verified on live main 13974274, 8 Dec ~07:41 CST)
+## Current pins (verified on live main d60d97ad, 8 Dec ~08:51 CST)
 - Room **2.8.5**, Kotlin **2.2.10**, KSP **2.2.10-2.0.2**,
   AGP **8.7.3**, Compose BOM **2025.01.00**, NDK **27.0.12077973**,
+  coroutines **1.11.0** (bumped 1.9.0→1.11.0 by #216, Turn 4),
   `versionName` **0.2.0-alpha**, targetSdk 35, minSdk 26, versionCode 1
   (`android/gradle/libs.versions.toml`, `android/app/build.gradle.kts`).
 - `docs/handbooks/` holds **26 PDFs + README.md** (27 files, verified
@@ -136,7 +156,7 @@ commits. The full Turn-3 log was re-verified live against main on
   Qwen3.5-0.8B + LFM3-1.7B only, no 3B — options: keep catalog +
   clarify §1 / swap catalog (needs verified URLs + SHA pins) / keep
   catalog but never offer PRO; recommendation 1 or 3.
-- **Brain re-check (Turn 3, verified live 8 Dec ~07:35 CST):**
+- **Brain re-check (Turn 4, verified live 8 Dec):**
   NEEDS-UPDATE, zero placements. Drive 65 items = 64 sets + 1 zip,
   byte-identical to Turn 1. 38 Drive sets not on main; none belongs.
   LX-5 pins closed (see above). LX-4a CI half still open (ci.yml has
@@ -149,25 +169,32 @@ commits. The full Turn-3 log was re-verified live against main on
   accumulating `device_results.json`, superseded by D15; no v1.3 on
   Drive). Top recommendations: Drive rebuilds of Local AI and
   Testing/QA, then re-place; LX-4a `check_16kb` CI step via browser.
-- **Top CI blocker (verified, Turn 3):** the
+- **Top CI blocker — RESOLVED in Turn 4:** the
   ModelDownloadManagerTest / LexiconDownloadManagerTest cancel race —
   the post-sleep stability re-check (ModelDownloadManagerTest.kt:791)
   where an arriving response resurrects the download out of
-  Cancelled. It forced re-runs on #174, #186, #187, #190, #194, #197,
-  #200, #203, #205, #218, and #208. Fixing the race itself is the
-  highest-leverage remaining VM code item.
+  Cancelled — is FIXED by #224 (4331b410, merged Turn 4): synchronous
+  engine stop checked in commit() before verify and before renameTo,
+  durable stop marks cleared only by explicit restart, onRowReady
+  callback + cancelPending flag, sleep-free regression test. It had
+  forced re-runs on #174, #186, #187, #190, #194, #197, #200, #203,
+  #205, and #208. Residuals for the laptop crew: Lexicon pause()
+  startup race, cancel during the single renameTo syscall, pre-cancel
+  commit via reattach observer, one mark leak.
 
-## Open pull requests: 16 (heads verified live 8 Dec ~07:41 CST)
+## Open pull requests: 11 (heads verified live 8 Dec ~08:51 CST)
 | PR | What | State |
 |----|------|-------|
-| #208 | C2-B22: licensing + multimedia chunk 1 (LC/MC/MM rows) | Draft, head `9d049269`. CI red 3/3 on the cancel-race flake (run 48063532405; attempt 3: 940 tests, 1 failed, 1 skipped — ModelDownloadManagerTest cancel line 791). Evidence is environmental, not the PR's code (its `installCompressed` change is a no-op for those tests; its two new LC-m9 tests passed in all runs). **Now also CONFLICTING** (mergeable false / dirty, verified live) — main moved past its base `905f917`; a rebase is owed before any merge attempt. Do NOT merge until a run goes green on the head. LC-m12 correction in this PR: imageio-ffmpeg's ffmpeg 9.0.2 is GPL-3.0, not LGPL (verified via `-buildconf`). |
+| #215 | Dependabot: benchmark 1.2.4→1.5.0 | Non-draft, head `bf377aac` (rebased by the parallel Turn-5 worker during this refresh — was `b84dbc54` at 08:51 CST, moved 14:50:45Z; mergeable clean). Turn-5 re-run + merge is that worker's job — **do NOT touch**. If it merges after this refresh is placed, this file is one step stale on that item only; the next refresh catches up. |
+| #223 | Spec: Robolectric-safe approach for X-m16 startup persona I/O off Main (decision-grade) | Draft, head `a0220e9e`. Root cause corrected: file race, not Robolectric incompatibility (sweepStaleTempFiles deletes persona/*.tmp mid-atomicWrite → NoSuchFileException → onCreate throws; also exists on a real device on first launch after install/Clear Data). Options A lazy-after-startup holder, B remove the race + re-apply deferred pattern RECOMMENDED, C measure and close. Glenn's call. NOT merged. |
 | #198 | C2-B07: startup persona/settings I/O off Main (X-m16) | Draft, head `b870be80`, mergeable clean / UNSTABLE. Comment-only documentation; 0 rows built. The P9-deferred pattern was attempted and REVERTED — it broke CI (every Application-touching Robolectric test failed, `NoSuchFileException`; 3/3 behavioral runs red). Do NOT re-attempt the deferred pattern for `PersonaMemoryStore` or the DataStore first read during `Application.onCreate`. X-m16 stays open for a Robolectric-safe approach (laptop/Glenn's call). Do NOT merge. |
-| #165 | docs(state): VM state handoff — REPO_STATE refresh + audit/REA/GGUF state | Draft, do NOT merge (explicit instruction). Head `69055267`, branch `docs/state-handoff-2026-12-07`. **Dormant/stale:** no commits since 01:06 CST 8 Dec, its REPO_STATE names main `1f78dccf` (7 Dec), branch is 46 behind / 1 ahead of live main (diverged). This Turn-4 refresh supersedes only its REPO_STATE portion; #165 itself is untouched and stays open. |
+| #165 | docs(state): VM state handoff — REPO_STATE refresh + audit/REA/GGUF state | Draft, do NOT merge (explicit instruction). Head `69055267`, branch `docs/state-handoff-2026-12-07`. **Dormant/stale:** created_at == updated_at == 2026-12-08T01:09:02Z (zero activity since creation), no commits since 01:06 CST 8 Dec, its REPO_STATE names main `1f78dccf` (7 Dec), branch is 54 behind / 1 ahead of live main (diverged). This Turn-5 refresh supersedes only its REPO_STATE portion; #165 itself is untouched and stays open. |
 | #100 | LV-P1 license & SBOM gate (staging doc) | Draft, head `2714b7df`. CI green on head at last check; gated on Glenn's D3 call (adoption order) + browser/laptop apply of the workflow file. Do not touch. |
-| #206–#217 | Dependabot bumps (12, all non-draft, unevaluated) | #206 setup-python 5→7 (`0ebeb733`); #207 gradle/actions 4→6 (`8f8c2866`); #209 android-actions/setup-android 3→4 (`aa7960e4`); #210 numpy 2.4.6→2.5.5 (`0b91b6d0`); #211 actions/checkout 4→7 (`3b9807e9`); #212 com.android.application 8.7.3→9.5.3 (`4da56f74`) — **major bump touching the deliberate AGP pin; evaluate, don't blind-merge**; #213 setup-java 4→6 (`c18bebed`); #214 core-splashscreen 1.0.1→1.2.0 (`88a8bd5d`); #215 benchmark 1.2.4→1.5.0 (`b84dbc54`); #216 coroutines 1.9.0→1.11.0 (`1607efea`); #217 documentfile 1.0.1→1.1.0 (`ffada4eb`). Check CI on each head; merge the green+clean minor/patch bumps under the standing rule; hold the majors for Glenn's call. |
+| #206–#213 | Dependabot bumps (7 remaining, all non-draft, held) | #206 setup-python 5→7 (`0ebeb733`); #207 gradle/actions 4→6 (`8f8c2866`); #209 android-actions/setup-android 3→4 (`aa7960e4`); #210 numpy 2.4.6→2.5.5 (`caa0ffdc` — needs Python ≥3.12 vs older CI Python; Glenn's call: bump CI Python or pin numpy ≤2.4.6); #211 actions/checkout 4→7 (`3b9807e9`); #212 com.android.application 8.7.3→9.5.3 (`4da56f74`) — **major bump touching the deliberate AGP pin; evaluate, don't blind-merge** (needs Gradle 9.6.0 vs current 8.9; Glenn's call on the PB-M2 cascade); #213 setup-java 4→6 (`c18bebed`). #214, #216, #217 merged in Turn 4. Check CI on each head; merge the green+clean minor/patch bumps under the standing rule; hold the majors for Glenn's call. |
 
 ## Open issues: 0
-No open issues (verified live).
+No open issues (verified live — the issues endpoint returns only the
+open PRs, no non-PR issues).
 
 ## What remains (pointers, not a re-audit)
 - **Glenn's decisions (no recommendation on record unless noted):**
@@ -196,16 +223,16 @@ No open issues (verified live).
   needs key-custody design + migration); PB-P2 release gate +
   PB-D1/PB-D2/PB-D4; Dependabot AGP 9.5.3 major bump (#212 —
   evaluate, don't blind-merge).
-- **Turn 4 queue (VM-doable):** (1) #208 — wait for a quieter CI
-  window, rebase onto current main, re-run once, merge when
-  green+clean (or fix the cancel race first — item 2 — then re-run);
-  (2) fix the ModelDownloadManager/LexiconDownloadManager cancel
-  race itself as its own PR (ModelDownloadManagerTest.kt:791); if no
-  clearly-correct fix exists from the VM, spec it for the laptop crew
-  instead of weakening the test; (3) evaluate Dependabot #206–#217
-  (see table); (4) #198 / X-m16 — needs a Robolectric-safe approach
-  (laptop/Glenn's call; deferred pattern proven broken); (5) sweep
-  audits #24–#30 the way Turn 1 swept #2–#23.
+- **Turn 5 queue (VM-doable):** (1) #215 — benchmark re-run + merge,
+  owned by the parallel Turn-5 worker (do NOT touch); (2) evaluate
+  Dependabot #206–#213 (see table; #210 numpy and #212 AGP are
+  Glenn's calls); (3) #223 / X-m16 — Glenn's call on options A/B/C
+  (deferred pattern proven broken; do NOT re-attempt); (4) #198 —
+  stays open, unbuildable, do NOT merge; (5) final VM-doable sweep
+  (Turn 5). Audits #24–#30 sweep DONE in Turn 4 (#225; #25 BU-M1
+  still open; #29 4 items moot — D15 resolved by #83's Phase 3
+  override, do not relitigate; Tier-3 specs in
+  turn-4/audits-24-30/TRIAGE-24-30.md).
 - **Laptop / local-model spec:** `audit-2026-12-04/laptop-reconciliation-spec-2026-12-05.md`
   §10 (7 Dec 2026 addendum) — device legs, laptop-only builds, and
   workflow applies. Device legs include GGUF D1–D9, #58 §2.1 native
