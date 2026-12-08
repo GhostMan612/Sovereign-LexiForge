@@ -106,6 +106,109 @@ As recorded in audit #12 (GC-P4), the loop rules are:
   no minutes-tripling matrices, no gratuitous re-runs; main CI is
   informational only, PR-head green is the gate.
 
+### GX-P2 — graphics decoders and rule lists (GX-M9 correction, fold of audit #8)
+
+Do not cite the 10-pack's 15-row decoder as the whole graphics reference.
+It is **not** a superset of the 4-pack's 13-row decoder: 7 rows were fully
+dropped, 2 survive only in generalized form, 4 retained, 9 genuinely new.
+**Keep both decoders and both rule lists in-repo** — the tables below are
+the in-repo copies (source: Android Graphics handbook notes §10.2/§10.4/
+§10.7, verified against the Graphics Masterbook; also summarized in
+`docs/handbooks/README.md`). Do not "fix" the book by deleting either
+table, and do not cite the new decoder for a dropped row — cite the
+pack section that still carries the rule instead.
+
+Dropped rows (7, fully gone from the 10-pack decoder): old row 1
+(Filament `.filamat` version mismatch — rebuild with exact SDK `matc`;
+**the single most important Filament survival rule in the whole set**;
+still lives in Pack 1 §1.4's version-lock box — cite that, not the
+decoder), old row 3 (Filament 3D view ignores Compose rounded corners —
+`TextureView` instead of `SurfaceView`; partly covered by Pack 8's
+matrix), old row 4 (mic-RMS glow via
+`MaterialInstance.setParameter("pulse", v)`), old row 5 (raw Lottie
+`.json` bloats APK — export compressed `.lottie`; still in Pack 2 §2.1),
+old row 7 (Lottie vector colors via `LottieDynamicProperties` + `KeyPath`;
+still in Pack 2 §2.4), old row 9 (interactive multi-state Lottie,
+`dotlottie-android` v2 State Machine; still in Pack 2 §2.3), old row 12
+(crisp Canvas labels via `rememberTextMeasurer()` + `drawText()` — **the
+G1-3 row, the Root Map labels fix**; still lives in Pack 3 §3.3 — cite
+§3.3 for G1-3, not the decoder). Generalized survivors: old row 6
+(Lottie lambda scrub) → new row 3; old row 8 (Lottie masks clip wrong on
+one GPU) → new row 9.
+
+#### 10-pack decoder (15 rows, §10.2) — measurement / blur / picking / teardown reference
+
+| # | Symptom or goal | Exact API / term to ask for | Pack |
+|---|---|---|---|
+| 1 | No visibility into live production jank | Wire `JankStats.createAndTrack(window)` + `PerformanceMetricsState` | 4 |
+| 2 | FrameMetrics listener causes jank | Pass a dedicated background `HandlerThread` to `addOnFrameMetricsAvailableListener` | 4 |
+| 3 | Compose animation drops to 30 FPS | Move read into lambda `graphicsLayer { }` or `offset { }` (Draw/Layout only) | 5 |
+| 4 | Custom Canvas triggers GC pauses | Move allocations into `Modifier.drawWithCache { ... onDrawBehind { } }` | 3/5 |
+| 5 | Full-screen blur kills FPS on Moto G | Keep `RenderEffect` blur small/static or use translucent scrims over lists | 5 |
+| 6 | Filament PBR metals render pitch black | Bake HDRI with `cmgen --format=ktx` and load via `KTX1Loader` | 1/6 |
+| 7 | Filament `View.pick()` misses taps | Pass `surfaceView.height - event.y.toInt()` as Y coordinate | 6 |
+| 8 | Crash closing Filament / GL screen | Synchronize/block in `onDestroyed`; destroy Assets/View before Engine | 6/8 |
+| 9 | Lottie animation stutters on scroll | Use `.lottie` (DotLottie), hardware rendering, pause when off-screen | 2 |
+| 10 | `BlendMode.Clear` punches black hole | Set `graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }` | 3/5 |
+| 11 | AGSL `RuntimeShader` crashes Android 11 | Gate with `Build.VERSION.SDK_INT >= 33` and provide `Brush` fallback | 3 |
+| 12 | Tween snaps awkwardly on re-tap | Switch to interruptible `spring()` / `Animatable` with gesture velocity | 7 |
+| 13 | High GPU bandwidth drain (4x red) | Audit with `debug.hwui.overdraw show` and strip redundant backgrounds | 9 |
+| 14 | Profiling numbers look terrible | Always run `dumpsys gfxinfo` and JankStats on Release/Benchmark builds | 9 |
+| 15 | Native 3D/Filament `.so` fails Play | Link with NDK r27+ `-Wl,-z,max-page-size=16384` and verify via `readelf` | 8 |
+
+Row 11's wording is sloppy: `RuntimeShader` does not exist before API 33,
+so on API 31 the failure is a linkage error, not a shader crash — but the
+prescribed guard is correct. New rows 1–2 are the G1-1 measurement rows
+(wire JankStats, tag the Mind Map route, read the overrun); new row 3 is
+the G1-1 fix row in one line; new row 5 is the orb-card blur row; new
+row 15 is the first 16 KB row this set has ever printed.
+
+#### Retained 4-pack decoder (13 rows, §10.7) — Filament / Lottie / `drawText` reference
+
+| # | Symptom or goal | Exact API / term to ask for | Pack |
+|---|---|---|---|
+| 1 | Filament crashes immediately loading `.filamat` | Version mismatch: rebuild with exact SDK `matc` | 1 |
+| 2 | 3D GLB model renders pitch-black with no highlights | Missing `IndirectLight` (IBL `.ktx` via `cmgen`) | 1 |
+| 3 | Filament 3D view ignores Compose rounded corners | Host in `TextureView` instead of `SurfaceView` | 1 |
+| 4 | Need to animate 3D glow intensity from mic RMS | `MaterialInstance.setParameter("pulse", v)` | 1 |
+| 5 | Raw Lottie `.json` bloats APK size by megabytes | Export compressed `.lottie` (DotLottie ZIP) | 2 |
+| 6 | Lottie animation recomposes whole screen at 60fps | Pass `progress = { progress }` lambda | 2 |
+| 7 | Need Lottie vector colors to match Material 3 theme | `LottieDynamicProperties` + `KeyPath` | 2 |
+| 8 | Lottie masks/mattes clip wrong on one GPU | Test `RenderMode.SOFTWARE` or simplify mattes | 2 |
+| 9 | Interactive multi-state Lottie (idle/hover/tap) | `dotlottie-android` v2 State Machine | 2 |
+| 10 | Compose Canvas stutters / triggers GC pauses | Move `Path` / `Brush` to `drawWithCache` + `rewind()` | 3 |
+| 11 | `BlendMode.Clear` draws black instead of transparent | `graphicsLayer { CompositingStrategy.Offscreen }` | 3 |
+| 12 | Need crisp labels drawn directly on a Canvas chart | `rememberTextMeasurer()` + `drawText()` | 3 |
+| 13 | Custom per-pixel neon ripple shader crashes API 31 | Guard `RuntimeShader` with `SDK_INT >= 33` | 3 |
+
+Rows 1–4 are the Filament survival checklist; rows 10–12 are the Canvas
+survival checklist; row 11 is the single most likely "why is my glow
+black" answer in any of Glenn's Canvas code. Row 10 was closed for Mind
+Map edges by PR #18; row 12 is still open for static labels (G1-3).
+Row 4 is the Filament-orb mic-RMS row. Row 6 is the Lottie-orb row.
+
+#### Rule lists — Top 10 Golden Rules (§10.4) plus the three dropped 4-pack rules
+
+1. **Measure live jank:** wire JankStats + `PerformanceMetricsState` on every Android app.
+2. **Off-main metrics:** run `FrameMetrics` listeners on a dedicated `HandlerThread`.
+3. **Defer state reads:** read animation states inside lambda `graphicsLayer { }` / `offset { }`.
+4. **Cache draw objects:** allocate `Path` / `Brush` / `Shader` inside `drawWithCache`.
+5. **Gate API 31/33 FX:** guard `RenderEffect` (API 31+) and AGSL `RuntimeShader` (API 33+).
+6. **Prefer springs:** use velocity-preserving `spring()` over rigid fixed-duration tweens.
+7. **SurfaceView for 3D:** use `AndroidExternalSurface` / `SurfaceView` + block on teardown.
+8. **Bake IBL + free CPU:** load KTX IBL in Filament and call `releaseSourceData()` after upload.
+9. **Audit overdraw:** check `debug.hwui.overdraw` and `dumpsys gfxinfo` on Release builds.
+10. **Automate visuals:** run Paparazzi/Roborazzi screenshot tests + 16 KB ELF gate in CI.
+
+Rules 3–5 are the LexiForge Canvas rules (PR #18 implemented 3–4 for the
+Mind Map; 5 is the blur/AGSL gating work). Rules 1–2 and 9–10 are the
+measurement rules. Rules 7–8 are Filament-only and bind only if the 3D orb
+is adopted. **Dropped from the 4-pack's Top 8 — retained here, do not
+lose them:** the `matc`-to-SDK version-lock rule (old rule 1; still Pack 1
+§1.4's box — keep citing that), the "prefer `.lottie` over `.json`" rule
+(old rule 3), and the "destroy native handles" rule (old rule 8, partly
+covered by new rule 7).
+
 ### Undo: check the merge shape first
 
 History already contains both merge shapes. Merges #1–#7 are true
