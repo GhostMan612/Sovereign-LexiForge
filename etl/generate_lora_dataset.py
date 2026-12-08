@@ -37,6 +37,10 @@ SYSTEM_PROMPT = (
 # LITE budget so the trained shape fits the most constrained device.
 ETYMOLOGY_BUDGET_CHARS = 260
 DEFINITION_BUDGET_CHARS = 160
+# MC-m4: senses shown by runtime lookup_word (first sense heads the
+# payload, senses 2..SENSE_LIMIT number on) — the mirror queries the
+# same senses so QLoRA data shows the runtime shape.
+SENSE_LIMIT = 3
 
 ETYMOLOGY_PROMPTS = [
     "Where does the word '{lemma}' come from?",
@@ -214,6 +218,31 @@ def lookup_word_result(cur, wid, lemma, pos, syl, first_def, etym_summary):
         notes.append("definition shortened")
     syl_text = "syllables unknown" if syl is None else f"{syl} syl"
     parts = [f"{lemma} ({pos}, {syl_text}): {definition}"]
+    # MC-m4: the runtime returns up to SENSE_LIMIT senses (first sense as
+    # the head definition, the rest numbered). The mirror queries the same
+    # senses so QLoRA data shows the runtime shape; a single-sense word
+    # is unchanged.
+    sense_defs = [
+        d[0]
+        for d in cur.execute(
+            "SELECT definition FROM senses WHERE word_id = ? ORDER BY sense_order ASC LIMIT ?",
+            (wid, SENSE_LIMIT),
+        ).fetchall()
+    ]
+    if len(sense_defs) > 1:
+        parts.append(
+            "senses: "
+            + "; ".join(
+                f"{i + 2}. {d[:DEFINITION_BUDGET_CHARS]}" for i, d in enumerate(sense_defs[1:])
+            )
+        )
+        if any(len(d) > DEFINITION_BUDGET_CHARS for d in sense_defs[1:]):
+            notes.append("sense shortened")
+    sense_total = cur.execute(
+        "SELECT COUNT(*) FROM senses WHERE word_id = ?", (wid,)
+    ).fetchone()[0]
+    if sense_total > SENSE_LIMIT:
+        notes.append(f"showing {SENSE_LIMIT} of {sense_total} senses")
     raw_summary = (etym_summary or "").strip()
     summary = raw_summary[:ETYMOLOGY_BUDGET_CHARS]
     if len(raw_summary) > ETYMOLOGY_BUDGET_CHARS:

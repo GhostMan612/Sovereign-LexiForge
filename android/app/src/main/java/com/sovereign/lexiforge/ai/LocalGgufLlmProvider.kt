@@ -323,8 +323,8 @@ class LocalGgufLlmProvider(
                 }
                 ensureActive()
                 onDebugLog?.invoke("model=${resolved.displayName} raw=${raw.take(500)}")
-                val parsed = parseGenerated(raw)
-                onDebugLog?.invoke("model=${resolved.displayName} parsed calls=${parsed.toolCalls.map { it.name }} content=${parsed.content.take(200)}")
+                val parsed = validateParsedCalls(parseGenerated(raw), tools)
+                onDebugLog?.invoke("model=${resolved.displayName} parsed calls=${parsed.toolCalls.map { it.name }} malformed=${parsed.malformedToolCalls.size} content=${parsed.content.take(200)}")
                 parsed
             } finally {
                 thermalGuard?.stop()
@@ -553,10 +553,22 @@ class LocalGgufLlmProvider(
             }
             if (result.startsWith("Prompt exceeds the on-device context window")) throw OnDeviceAiException(result)
             val calls = mutableListOf<ToolCall>()
-            TOOL_CALL.findAll(raw).forEach { match ->
-                val callObject = runCatching { JSONObject(match.groupValues[1]) }.getOrNull() ?: return@forEach
+            // MB-M1: a block that cannot be parsed, or has no name, used to
+            // vanish silently — the model never learned it misfired. Each
+            // one is recorded, so the orchestrator can show the model its
+            // error next hop instead.
+            val malformed = mutableListOf<String>()
+            TOOL_CALL.findAll(raw).forEachIndexed { index, match ->
+                val callObject = runCatching { JSONObject(match.groupValues[1]) }.getOrNull()
+                if (callObject == null) {
+                    malformed += "tool call #${index + 1}: unparseable JSON"
+                    return@forEachIndexed
+                }
                 val name = callObject.optString("name")
-                if (name.isBlank()) return@forEach
+                if (name.isBlank()) {
+                    malformed += "tool call #${index + 1}: missing tool name"
+                    return@forEachIndexed
+                }
                 val arguments = mutableMapOf<String, String>()
                 // Accept the former key too, for existing fine-tunes emitting "arguments".
                 val args = callObject.optJSONObject("args") ?: callObject.optJSONObject("arguments")
@@ -566,7 +578,36 @@ class LocalGgufLlmProvider(
             return LlmResponse(
                 content = TOOL_CALL.replace(raw, "").trim(),
                 toolCalls = calls,
+                malformedToolCalls = malformed,
             )
+        }
+
+        /**
+         * MB-M2: the hardened schemas reach the on-device provider here.
+         * A parsed call whose name is unknown, or whose args fail the
+         * tool schema ([ToolArgValidator]), is not executed — it joins
+         * the malformed list so the orchestrator shows the model its
+         * error next hop (MB-M1). The system prefix keeps its compact
+         * signatures (pinned by test: identical regardless of
+         * parametersJson, no JSON schema in the prefix) — the schemas are
+         * consumed at parse time, not printed into the prefix.
+         */
+        internal fun validateParsedCalls(parsed: LlmResponse, tools: List<ToolSpec>): LlmResponse {
+            if (parsed.toolCalls.isEmpty()) return parsed
+            val specs = tools.associateBy { it.name }
+            val valid = mutableListOf<ToolCall>()
+            val malformed = parsed.malformedToolCalls.toMutableList()
+            for (call in parsed.toolCalls) {
+                val spec = specs[call.name]
+                if (spec == null) {
+                    malformed += "'${call.name}': unknown tool"
+                    continue
+                }
+                val violations = ToolArgValidator.validate(call, spec)
+                if (violations.isEmpty()) valid += call
+                else malformed += "'${call.name}': ${violations.joinToString("; ")}"
+            }
+            return parsed.copy(toolCalls = valid, malformedToolCalls = malformed)
         }
 
         private val nativeAvailable: Boolean = runCatching {

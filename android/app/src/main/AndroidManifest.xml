@@ -3,7 +3,8 @@
 
     <!-- Voice Orb STT -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <!-- Optional: only used when Boost Mode (LAN Ollama / Cloud API) is toggled on -->
+    <!-- MB-m2: only used when Boost Mode (Cloud API) is toggled on. There is
+         no LAN model-server path in the app — the old comment named one. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- LA-P2 (LA-m6): lets the downloader tell a metered connection
          (mobile data) from Wi-Fi so it can prompt before a multi-GB

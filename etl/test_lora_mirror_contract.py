@@ -147,3 +147,22 @@ def test_lookup_word_mirror_matches_runtime():
         " | etym: From Greek melas, black, and khole, bile."
         " | morph: melan- (root) | doublets: melancholia"
     )
+
+
+def test_lookup_word_mirror_lists_extra_senses_like_the_runtime():
+    # MC-m4: the runtime returns up to SENSE_LIMIT senses; the mirror
+    # queries the same senses, so the numbered section must match too.
+    conn = _fixture()
+    cur = conn.cursor()
+    cur.execute("INSERT INTO senses VALUES (1, 1, 'a pensive sadness')")
+    cur.execute("INSERT INTO senses VALUES (1, 2, 'a medieval humour of black bile')")
+    conn.commit()
+    assert gen.lookup_word_result(
+        cur, 1, "melancholy", "adj", 4, "a gloomy mood",
+        "From Greek melas, black, and khole, bile.",
+    ) == (
+        "ok: melancholy (adj, 4 syl): a gloomy mood"
+        " | senses: 2. a pensive sadness; 3. a medieval humour of black bile"
+        " | etym: From Greek melas, black, and khole, bile."
+        " | morph: melan- (root) | doublets: melancholia"
+    )

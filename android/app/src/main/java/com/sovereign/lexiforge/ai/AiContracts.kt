@@ -3,6 +3,8 @@
 
 package com.sovereign.lexiforge.ai
 
+import org.json.JSONObject
+
 enum class AiEngineMode { OFFLINE_FAST_PATH, ONBOARD_GGUF, CLOUD_AI }
 
 data class ToolCall(val name: String, val args: Map<String, String>)
@@ -110,7 +112,168 @@ data class LlmResponse(
     val content: String = "",
     val toolCalls: List<ToolCall> = emptyList(),
     val requiresModelSetup: Boolean = false,
+    /**
+     * MB-M1: model-emitted tool calls that could not be used — unparseable
+     * JSON, a missing name, an unknown tool, or args failing the tool
+     * schema. The orchestrator surfaces these as error markers in the
+     * next hop's context so the model can self-correct, instead of the
+     * calls vanishing silently.
+     */
+    val malformedToolCalls: List<String> = emptyList(),
 )
+
+/**
+ * MB-M2 / MC-m5: schema-driven argument validation against a tool's
+ * [ToolSpec.parametersJson] — the hardened schemas the cloud provider
+ * already sends with every request. The on-device provider validates
+ * what the small model emitted ([LocalGgufLlmProvider]); the registry
+ * enforces the bounds half at execute() entry. Required/enum failures
+ * stay hand-rolled in the registry — their specific error codes
+ * (`missing_arg`, `missing_relation`, `unknown_relation`) are pinned by
+ * tests — so this validator is the single source for the length/range
+ * half and for provider-side validation. Extra args the schema does not
+ * declare are ignored: the registry ignores them too.
+ */
+object ToolArgValidator {
+    data class Violation(val arg: String, val reason: String) {
+        override fun toString(): String = "$arg $reason"
+    }
+
+    /** All schema violations: missing required, wrong type, bad enum, out-of-bounds. */
+    fun validate(call: ToolCall, spec: ToolSpec): List<Violation> {
+        val schema = parseSchema(spec) ?: return emptyList()
+        val violations = mutableListOf<Violation>()
+        val properties = schema.optJSONObject("properties") ?: JSONObject()
+        schema.optJSONArray("required")?.let { required ->
+            for (i in 0 until required.length()) {
+                val name = required.optString(i)
+                if (call.args[name].isNullOrBlank()) {
+                    violations += Violation(name, "is required but missing")
+                }
+            }
+        }
+        for (name in call.args.keys) {
+            val prop = properties.optJSONObject(name) ?: continue
+            val value = call.args.getValue(name)
+            violations += checkBounds(name, value, prop)
+            when (prop.optString("type")) {
+                "integer" -> if (value.toIntOrNull() == null) {
+                    violations += Violation(name, "must be an integer, got '$value'")
+                }
+                else -> Unit
+            }
+            prop.optJSONArray("enum")?.let { enum ->
+                val allowed = (0 until enum.length()).map { enum.optString(it) }
+                if (value !in allowed) {
+                    violations += Violation(name, "must be one of ${allowed.joinToString(", ")}")
+                }
+            }
+        }
+        return violations
+    }
+
+    /**
+     * Bounds only (minLength/maxLength/minimum/maximum) for args that are
+     * present — the half the registry did not already hand-check. A
+     * non-numeric integer arg is left to the caller's own check (the
+     * registry's `find_rhymes` syllable check reports it); a missing arg
+     * is the caller's problem, never this one's.
+     */
+    fun validateBounds(call: ToolCall, spec: ToolSpec): List<Violation> {
+        val schema = parseSchema(spec) ?: return emptyList()
+        val properties = schema.optJSONObject("properties") ?: JSONObject()
+        val violations = mutableListOf<Violation>()
+        for (name in call.args.keys) {
+            val prop = properties.optJSONObject(name) ?: continue
+            violations += checkBounds(name, call.args.getValue(name), prop)
+        }
+        return violations
+    }
+
+    private fun checkBounds(name: String, value: String, prop: JSONObject): List<Violation> {
+        val violations = mutableListOf<Violation>()
+        (prop.opt("maxLength") as? Number)?.let { max ->
+            if (value.length > max.toInt()) {
+                violations += Violation(name, "is ${value.length} chars, over the maxLength of ${max.toInt()}")
+            }
+        }
+        (prop.opt("minLength") as? Number)?.let { min ->
+            if (value.length < min.toInt()) {
+                violations += Violation(name, "is ${value.length} chars, under the minLength of ${min.toInt()}")
+            }
+        }
+        if (prop.optString("type") == "integer") {
+            value.toIntOrNull()?.let { intValue ->
+                (prop.opt("minimum") as? Number)?.let { min ->
+                    if (intValue < min.toInt()) {
+                        violations += Violation(name, "is $intValue, under the minimum of ${min.toInt()}")
+                    }
+                }
+                (prop.opt("maximum") as? Number)?.let { max ->
+                    if (intValue > max.toInt()) {
+                        violations += Violation(name, "is $intValue, over the maximum of ${max.toInt()}")
+                    }
+                }
+            }
+        }
+        return violations
+    }
+
+    private fun parseSchema(spec: ToolSpec): JSONObject? =
+        runCatching { JSONObject(spec.parametersJson) }.getOrNull()
+}
+
+/**
+ * MB-m5: secret scrubber for model-bound prompt assembly. Tool results
+ * and creative context can carry a pasted key — a definition quoting
+ * one, a preference saved before the MC-m14 denylist — so secret-shaped
+ * text is masked before it reaches the model, in either provider's
+ * prompt. Shape-based like [PersonaMemoryStore.SECRET_DENYLIST], but
+ * redaction, not detection: labels are kept ("api-key: [redacted]") so
+ * the model still sees that a credential was present. Deliberately NOT
+ * applied to spoken replies, and hex runs are NOT scrubbed — a SHA-256
+ * is legitimate tool output (download verification) and must survive.
+ */
+object SecretScrubber {
+    private const val REDACTED = "[redacted]"
+
+    private val TOKEN_PATTERNS = listOf(
+        Regex("""sk-[A-Za-z0-9]{20,}"""),
+        Regex("""sk-ant-[A-Za-z0-9\-_]{10,}"""),
+        Regex("""ghp_[A-Za-z0-9]{20,}"""),
+        Regex("""gho_[A-Za-z0-9]{20,}"""),
+        Regex("""github_pat_[A-Za-z0-9_]{20,}"""),
+        Regex("""AKIA[0-9A-Z]{16}"""),
+        Regex("""eyJ[A-Za-z0-9_\-]{10,}"""),
+        // Token-shaped runs (40+ — above the longest ordinary English
+        // word, same bar as the MC-m14 denylist) — but NOT a pure hex
+        // run: a SHA-256 is legitimate tool output (download
+        // verification) and must survive. The negative lookahead keeps
+        // any 32+ hex run followed by a boundary out of this pattern.
+        Regex("""\b(?![0-9a-fA-F]{32,}\b)[A-Za-z0-9_\-]{40,}\b"""),
+    )
+    private val PRIVATE_KEY_PATTERN = Regex(
+        """-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----.*?-----END (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----""",
+        RegexOption.DOT_MATCHES_ALL,
+    )
+    private val BEARER_PATTERN = Regex("""Bearer\s+\S+""")
+    private val LABELLED_PATTERN =
+        Regex("""(?i)\b(password|passwd|api[-_ ]?key|secret|token)\s*[:=]\s*\S+""")
+
+    fun scrub(text: String): String {
+        var out = text
+        out = PRIVATE_KEY_PATTERN.replace(out, REDACTED)
+        TOKEN_PATTERNS.forEach { pattern -> out = pattern.replace(out, REDACTED) }
+        out = BEARER_PATTERN.replace(out, "Bearer $REDACTED")
+        out = LABELLED_PATTERN.replace(out) { match ->
+            "${match.groupValues[1]}: $REDACTED"
+        }
+        return out
+    }
+
+    /** True when the text contains anything [scrub] would mask. */
+    fun containsSecret(text: String): Boolean = scrub(text) != text
+}
 
 data class AssistantTurn(
     val spokenReply: String,

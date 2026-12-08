@@ -246,6 +246,12 @@ class FastPathRouter(
      * phrase (leading "the" stripped) for "word for" phrasings.
      */
     private fun looseReverseQuery(clean: String): String? {
+        // MC-m15: "another word for X" / "other word for X" is a synonym
+        // request, not a reverse search — ontologyIntent claims it, and
+        // the unanchored "word for" pattern below would otherwise steal
+        // it in the prefetch (the strict matchers never see it: the
+        // domain intent falls through to these loose detectors).
+        if (clean.contains("another word for") || clean.contains("other word for")) return null
         Regex("""\bword for\s+(.+)""").find(clean)?.let {
             val query = it.groupValues[1].trim().removePrefix("the ").trim()
             if (query.isNotBlank()) return query
@@ -279,12 +285,18 @@ class FastPathRouter(
     // -- handlers -----------------------------------------------------------
 
     private fun handleRhymes(word: String): AssistantTurn {
+        // MC-m10: the fetch cap stays 12 — pinned by
+        // FastPathRouterTest ("rhymes for this resolves to the on-screen
+        // word"). The registry's RHYME_LIMIT is 20 because the LLM tool
+        // path hands the model a bigger candidate set; the fast path
+        // fills exactly 12 chips, so fetching 20 would over-fetch.
+        // The spoken/chip slices are the shared SPOKEN_TOP/CHIP_TOP.
         val rhymes = lexicon.findRhymes(word, limit = 12)
             .map { it.lemma }
             .distinctBy { it.lowercase(Locale.ROOT) }
         val reply = if (rhymes.isEmpty()) "No rhymes found for $word in lexicon."
-        else "Top rhymes for $word: ${rhymes.take(5).joinToString(", ")}."
-        return AssistantTurn(reply, suggestedWords = rhymes, toolEvents = listOf("find_rhymes($word)"))
+        else "Top rhymes for $word: ${rhymes.take(LexiconToolRegistry.SPOKEN_TOP).joinToString(", ")}."
+        return AssistantTurn(reply, suggestedWords = rhymes.take(LexiconToolRegistry.CHIP_TOP), toolEvents = listOf("find_rhymes($word)"))
     }
 
     private fun handleDefine(word: String): AssistantTurn {
@@ -325,10 +337,10 @@ class FastPathRouter(
     private fun handleOntology(word: String, relation: String): AssistantTurn {
         val dossier = lexicon.lookupDossier(word)
         val lemmas = dossier?.let { lexicon.getOntology(it.id, relation) }
-            ?.map { it.lemma }?.distinctBy { it.lowercase(Locale.ROOT) }?.take(12) ?: emptyList()
+            ?.map { it.lemma }?.distinctBy { it.lowercase(Locale.ROOT) }?.take(LexiconToolRegistry.CHIP_TOP) ?: emptyList()
         val label = if (relation == "SYN") "Synonyms" else "Antonyms"
         val reply = if (lemmas.isEmpty()) "No ${label.lowercase(Locale.ROOT)} found for $word in lexicon."
-        else "$label for $word: ${lemmas.take(5).joinToString(", ")}."
+        else "$label for $word: ${lemmas.take(LexiconToolRegistry.SPOKEN_TOP).joinToString(", ")}."
         return AssistantTurn(
             reply,
             suggestedWords = lemmas.ifEmpty { listOf(word) },
@@ -391,14 +403,17 @@ class FastPathRouter(
      * lexicon-grounded by construction — every hit is a real lemma.
      */
     private fun handleReverseSearch(query: String): AssistantTurn {
-        val hits = lexicon.reverseSearch(query)
+        // MC-m10: the fetch cap is the registry's REVERSE_LIMIT (15) and
+        // the spoken/chip slices are the shared SPOKEN_TOP/CHIP_TOP — the
+        // same slices the LLM tool path and the guard use.
+        val hits = lexicon.reverseSearch(query, limit = LexiconToolRegistry.REVERSE_LIMIT)
             .map { it.second }
             .distinctBy { it.lowercase(Locale.ROOT) }
         val reply = if (hits.isEmpty()) "No words found for \"$query\" in lexicon."
-        else "Top matches for \"$query\": ${hits.take(5).joinToString(", ")}."
+        else "Top matches for \"$query\": ${hits.take(LexiconToolRegistry.SPOKEN_TOP).joinToString(", ")}."
         return AssistantTurn(
             reply,
-            suggestedWords = hits.take(12),
+            suggestedWords = hits.take(LexiconToolRegistry.CHIP_TOP),
             toolEvents = listOf("reverse_search($query)"),
         )
     }

@@ -49,29 +49,31 @@ class LexiconToolRegistry(
     private val personaStore: PersonaMemoryStore? = null,
 ) {
     /** Tool definitions advertised to the LLM in OpenAI function-calling format. */
+    private val specsByName: Map<String, ToolSpec> by lazy { toolSpecs().associateBy { it.name } }
+
     fun toolSpecs(): List<ToolSpec> = listOf(
         ToolSpec("lookup_word", "Look up a word's senses, IPA, syllables, morphemes, doublets and etymology summary. Use for 'what does X mean' questions. For origin questions use get_etymology instead.",
-            """{"type":"object","properties":{"lemma":{"type":"string","minLength":1,"description":"A single dictionary word to look up, e.g. melancholy. One word only: no spaces, phrases or punctuation."}},"required":["lemma"]}"""),
+            """{"type":"object","properties":{"lemma":{"type":"string","minLength":1,"maxLength":64,"description":"A single dictionary word to look up, e.g. melancholy. One word only: no spaces, phrases or punctuation."}},"required":["lemma"]}"""),
         ToolSpec("find_rhymes", "Find rhymes for a word, optionally filtered by syllable count. Returns up to 20 results as 'lemma (TIER)' — PERFECT, TAIL, or SLANT — most similar first.",
-            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"description":"A single dictionary word to find rhymes for, e.g. melancholy. One word only: no spaces, phrases or punctuation."},"syllables":{"type":"integer","minimum":1,"description":"Exact syllable count the rhymes must have, 1 or more, e.g. 2 for two-syllable rhymes. Omit to accept rhymes of any syllable count."}},"required":["word"]}"""),
+            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"maxLength":64,"description":"A single dictionary word to find rhymes for, e.g. melancholy. One word only: no spaces, phrases or punctuation."},"syllables":{"type":"integer","minimum":1,"maximum":12,"description":"Exact syllable count the rhymes must have, 1 to 12, e.g. 2 for two-syllable rhymes. Omit to accept rhymes of any syllable count."}},"required":["word"]}"""),
         ToolSpec("get_ontology", "Get words related to a word by one ontology relation. SYN are synonyms, ANT antonyms, HYPER broader terms, HYPO narrower terms, DERIVED words derived from it, MERO parts of it.",
-            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"description":"A single dictionary word whose neighbours to fetch, e.g. melancholy. One word only: no spaces, phrases or punctuation."},"relation":{"type":"string","enum":["SYN","ANT","HYPER","HYPO","DERIVED","MERO"],"description":"The relation to follow. Required. SYN: synonyms. ANT: antonyms. HYPER: broader terms. HYPO: narrower terms. DERIVED: words derived from the word. MERO: parts of the word. Any other value is an error."}},"required":["word","relation"]}"""),
+            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"maxLength":64,"description":"A single dictionary word whose neighbours to fetch, e.g. melancholy. One word only: no spaces, phrases or punctuation."},"relation":{"type":"string","enum":["SYN","ANT","HYPER","HYPO","DERIVED","MERO"],"description":"The relation to follow. Required. SYN: synonyms. ANT: antonyms. HYPER: broader terms. HYPO: narrower terms. DERIVED: words derived from the word. MERO: parts of the word. Any other value is an error."}},"required":["word","relation"]}"""),
         ToolSpec("trace_etymology", "Trace the recursive ancestor lineage of a word back to PIE, with its etymology summary. Use only when the question is the lineage itself; for the full etymology packet use get_etymology.",
-            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"description":"A single dictionary word whose ancestor chain to trace, e.g. melancholy. One word only: no spaces, phrases or punctuation."}},"required":["word"]}"""),
+            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"maxLength":64,"description":"A single dictionary word whose ancestor chain to trace, e.g. melancholy. One word only: no spaces, phrases or punctuation."}},"required":["word"]}"""),
         ToolSpec("get_etymology", "Get a word's etymology summary, ancestor chain, morphemes and doublets in one result. Use for 'where does X come from' / origin questions — the one-call etymology packet; do not call trace_etymology first.",
-            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"description":"A single dictionary word whose etymology to fetch, e.g. melancholy. One word only: no spaces, phrases or punctuation."}},"required":["word"]}"""),
+            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"maxLength":64,"description":"A single dictionary word whose etymology to fetch, e.g. melancholy. One word only: no spaces, phrases or punctuation."}},"required":["word"]}"""),
         ToolSpec("find_root_cousins", "Find modern English words that share a word's deepest ancestor root. Workflow tool: it runs trace_etymology internally — do not call trace_etymology first.",
-            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"description":"A single dictionary word whose root cousins to find, e.g. melancholy. One word only: no spaces, phrases or punctuation."}},"required":["word"]}"""),
+            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"maxLength":64,"description":"A single dictionary word whose root cousins to find, e.g. melancholy. One word only: no spaces, phrases or punctuation."}},"required":["word"]}"""),
         ToolSpec("reverse_search", "Reverse-dictionary search across definitions using FTS5. Returns up to 15 matching lemmas.",
-            """{"type":"object","properties":{"keywords":{"type":"string","minLength":1,"description":"Free-text description of the meaning sought, e.g. smell of rain for petrichor. Use plain words from the definition, not a lemma; every word must appear in a definition."}},"required":["keywords"]}"""),
+            """{"type":"object","properties":{"keywords":{"type":"string","minLength":1,"maxLength":200,"description":"Free-text description of the meaning sought, e.g. smell of rain for petrichor. Use plain words from the definition, not a lemma; every word must appear in a definition."}},"required":["keywords"]}"""),
         ToolSpec("pin_to_mindmap", "Pin a word onto the active mind map and link it to the seed node.",
-            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"description":"A single dictionary word to pin, e.g. melancholy. One word only: no spaces, phrases or punctuation."},"branch_type":{"type":"string","enum":["rhyme","rhymes","synonyms","root cousins"],"description":"Label stored as the new node's branch type. Default rhyme when omitted. The Mind Map Quick Spawn actions use rhymes, synonyms and root cousins."}},"required":["word"]}"""),
+            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"maxLength":64,"description":"A single dictionary word to pin, e.g. melancholy. One word only: no spaces, phrases or punctuation."},"branch_type":{"type":"string","enum":["rhyme","rhymes","synonyms","root cousins"],"description":"Label stored as the new node's branch type. Default rhyme when omitted. The Mind Map Quick Spawn actions use rhymes, synonyms and root cousins."}},"required":["word"]}"""),
         ToolSpec("speak_word", "Pronounce a word normally or syllable-by-syllable via TTS.",
-            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"description":"A single dictionary word to pronounce, e.g. melancholy. One word only: no spaces, phrases or punctuation."},"mode":{"type":"string","enum":["normal","sound_it_out"],"description":"normal speaks the whole word; sound_it_out speaks it syllable by syllable. Default normal when omitted."}},"required":["word"]}"""),
+            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"maxLength":64,"description":"A single dictionary word to pronounce, e.g. melancholy. One word only: no spaces, phrases or punctuation."},"mode":{"type":"string","enum":["normal","sound_it_out"],"description":"normal speaks the whole word; sound_it_out speaks it syllable by syllable. Default normal when omitted."}},"required":["word"]}"""),
         ToolSpec("open_word", "Navigate to a word's Dossier or Root Map in the UI.",
-            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"description":"A single dictionary word to open, e.g. melancholy. One word only: no spaces, phrases or punctuation."},"target":{"type":"string","enum":["dossier","root_map","root","roots","etymology"],"description":"Where to navigate. dossier opens the word's Dossier; root_map, root, roots and etymology all open its Root Map. Default dossier when omitted."}},"required":["word"]}"""),
+            """{"type":"object","properties":{"word":{"type":"string","minLength":1,"maxLength":64,"description":"A single dictionary word to open, e.g. melancholy. One word only: no spaces, phrases or punctuation."},"target":{"type":"string","enum":["dossier","root_map","root","roots","etymology"],"description":"Where to navigate. dossier opens the word's Dossier; root_map, root, roots and etymology all open its Root Map. Default dossier when omitted."}},"required":["word"]}"""),
         ToolSpec("remember_preference", "Save an explicitly stated creative style preference, never inferred personal facts or secrets.",
-            """{"type":"object","properties":{"fact":{"type":"string","minLength":1,"description":"One creative style preference the user stated outright, e.g. I favor dark Greek roots. Save only what was explicitly stated; never personal facts, secrets, or anything inferred."}},"required":["fact"]}"""),
+            """{"type":"object","properties":{"fact":{"type":"string","minLength":1,"maxLength":500,"description":"One creative style preference the user stated outright, e.g. I favor dark Greek roots. Save only what was explicitly stated; never personal facts, secrets, or anything inferred."}},"required":["fact"]}"""),
     )
 
     /**
@@ -83,6 +85,20 @@ class LexiconToolRegistry(
      * must use [ToolResult.payloadOf] / [ToolResult.listItems].
      */
     suspend fun execute(call: ToolCall, activeMapId: MapId = MapId(1)): String {
+        // MB-m3 / MC-m5: schema bounds first — an over-long or out-of-range
+        // arg is a loud invalid_arg error before any hand-rolled check or
+        // lexicon query runs. Required/enum failures keep their specific
+        // codes in the branches below; this gate covers only the bounds
+        // the branches never checked.
+        specsByName[call.name]?.let { spec ->
+            ToolArgValidator.validateBounds(call, spec).firstOrNull()?.let { violation ->
+                return ToolResult.error(
+                    call.name, "invalid_arg",
+                    "argument '${violation.arg}' ${violation.reason}",
+                    "respect the tool schema bounds",
+                )
+            }
+        }
         return when (call.name) {
         "remember_preference" -> {
             val fact = call.args["fact"].orEmpty()
@@ -310,6 +326,23 @@ class LexiconToolRegistry(
         if (firstDef.length > DEFINITION_BUDGET_CHARS) notes += "definition shortened"
         val syllables = dossier.syllableCount?.let { "$it syl" } ?: "syllables unknown"
         val parts = mutableListOf("${dossier.lemma} (${dossier.pos}, $syllables): $definition")
+        // MC-m4: the model used to see only the first sense — a word with
+        // three senses answered as if it had one. Senses 2..SENSE_LIMIT
+        // ride in a numbered section; the first-sense shape above is
+        // unchanged, so the single-sense payload (and the ETL mirror of
+        // it) is identical.
+        val extraSenses = dossier.senses.drop(1).take(SENSE_LIMIT - 1)
+        if (extraSenses.isNotEmpty()) {
+            parts += "senses: " + extraSenses.mapIndexed { index, sense ->
+                "${index + 2}. ${sense.definition.take(DEFINITION_BUDGET_CHARS)}"
+            }.joinToString("; ")
+            if (extraSenses.any { it.definition.length > DEFINITION_BUDGET_CHARS }) {
+                notes += "sense shortened"
+            }
+        }
+        if (dossier.senses.size > SENSE_LIMIT) {
+            notes += "showing $SENSE_LIMIT of ${dossier.senses.size} senses"
+        }
         val rawSummary = dossier.etymologySummary?.trim().orEmpty()
         val summary = rawSummary.take(etymologyBudgetChars)
         if (rawSummary.length > etymologyBudgetChars) notes += "etymology shortened"
@@ -400,6 +433,15 @@ class LexiconToolRegistry(
         const val DEFINITION_BUDGET_CHARS = 160
         const val MORPHEME_LIMIT = 6
         const val DOUBLET_LIMIT = 4
+
+        /** Senses shown by `lookup_word` (MC-m4): the first sense heads the payload, the rest number on. */
+        const val SENSE_LIMIT = 3
+
+        /** Spoken top-N for deterministic replies and fast-path turns (MC-m10: one slice everywhere). */
+        const val SPOKEN_TOP = 5
+
+        /** Tappable-chip top-N for deterministic replies and fast-path turns (MC-m10). */
+        const val CHIP_TOP = 12
 
         /** Max rhymes shown by `find_rhymes` (ToolSpec promises 20). */
         const val RHYME_LIMIT = 20

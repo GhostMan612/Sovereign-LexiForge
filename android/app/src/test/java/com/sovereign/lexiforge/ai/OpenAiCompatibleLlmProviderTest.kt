@@ -451,4 +451,31 @@ class OpenAiCompatibleLlmProviderTest {
             }
         }
     }
+
+    // C2-B14 (MB-M1): a tool_calls entry that cannot be used is recorded,
+    // not silently dropped — and a non-object entry no longer throws out
+    // of the parse. The good call still executes; the three bad ones are
+    // named in malformedToolCalls for the orchestrator to surface.
+    @Test fun `a malformed tool_calls entry is recorded instead of dropped`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(
+                """{"choices":[{"message":{"content":"","tool_calls":[
+                    {"function":{"name":"lookup_word","arguments":"{\"lemma\":\"rain\"}"}},
+                    {"function":{}},
+                    {"id":"not-a-function-call"},
+                    {"function":{"name":"get_ontology","arguments":"{bad json"}}
+                ]}}]}""",
+            ))
+            server.start()
+            val provider = OpenAiCompatibleLlmProvider(baseUrl = server.url("/v1").toString())
+            val response = provider.complete("Compose a hook", "{}", emptyList())
+            assertEquals(1, response.toolCalls.size)
+            assertEquals("lookup_word", response.toolCalls[0].name)
+            assertEquals("rain", response.toolCalls[0].args["lemma"])
+            assertEquals(3, response.malformedToolCalls.size)
+            assertTrue(response.malformedToolCalls.any { it.contains("missing tool name") })
+            assertTrue(response.malformedToolCalls.any { it.contains("missing function object") })
+            assertTrue(response.malformedToolCalls.any { it.contains("get_ontology") && it.contains("unparseable") })
+        }
+    }
 }
