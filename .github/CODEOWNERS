@@ -1,0 +1,5 @@
+# CODEOWNERS (GC-m7). Single-maintainer repo: Glenn owns everything.
+# GitHub requires review from a code owner on protected branches; main
+# protection itself is GC-M5 (not landed — this file alone does not
+# protect anything until a branch ruleset requires it).
+* @GhostMan612

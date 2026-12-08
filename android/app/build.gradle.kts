@@ -50,7 +50,13 @@ android {
             cmake {
                 cppFlags += "-std=c++17"
                 arguments += "-DANDROID_STL=c++_shared"
-                // NDK r27: align every app/llama shared library, not only bundled SQLite.
+                // NDK r27: 16 KB page-size alignment for the OWN-BUILT lib
+                // only (liblexiforge_llama.so). Prebuilt AAR .so files
+                // (libc++_shared.so, libsqliteJni.so) are NOT aligned by
+                // this flag — PB-m4: the old comment ("align every
+                // app/llama shared library") over-claimed that. The
+                // shipped .so files are proven by the PB-P2 release gate,
+                // not by this flag; the NDK choice is PB-D1 (Glenn's call).
                 arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
             }
         }
