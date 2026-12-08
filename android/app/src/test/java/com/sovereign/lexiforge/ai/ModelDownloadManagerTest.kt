@@ -805,8 +805,10 @@ class ModelDownloadManagerTest {
     // settle out of QUEUED/RUNNING instead of sleeping: the verdict then
     // depends on the ordering, not on a tuned delay. On the old code the row
     // settles COMPLETED and the file is installed; on the fixed code the
-    // synchronous engine stop aborts the run, the row settles PAUSED, the
-    // state stays Cancelled, and the `.part` is kept for resume.
+    // synchronous engine stop aborts the run, the row settles PAUSED, and the
+    // state stays Cancelled with nothing installed. (A `.part` is kept only
+    // if bytes were written before the pause landed; no `.part` assertion —
+    // see the note at the end of the test.)
     // Precondition: the request must provably be in flight (arrived at the
     // interceptor, row RUNNING) before cancel() — cancelling on the
     // synchronously published Downloading state alone races the job's
@@ -860,7 +862,12 @@ class ModelDownloadManagerTest {
         assertEquals(DownloadStatus.PAUSED, settled.single().status)
         assertTrue(manager.state.value is DownloadState.Cancelled)
         assertFalse(File(modelsDir, GgufTier.LITE.fileName).exists())
-        assertTrue(File(modelsDir, "${GgufTier.LITE.fileName}.part").exists())
+        // No `.part` assertion here on purpose: whether a part exists
+        // depends on whether the engine reached write() before the pause
+        // landed the row PAUSED (writeValidators then refuses a non-RUNNING
+        // row and no bytes are ever written — nothing to resume, so no
+        // part). Either outcome is correct; the invariants are the row
+        // PAUSED, the state Cancelled, and nothing installed.
     }
 
     // C2-B19 (LA-m9): cancel() during a held download records the
