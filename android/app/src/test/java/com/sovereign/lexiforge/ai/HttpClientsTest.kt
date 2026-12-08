@@ -4,6 +4,7 @@ package com.sovereign.lexiforge.ai
 
 import java.io.File
 import java.io.FileInputStream
+import java.net.InetAddress
 import java.security.KeyStore
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
@@ -13,6 +14,7 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 import okhttp3.CertificatePinner
 import okhttp3.ConnectionSpec
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
@@ -32,11 +34,16 @@ import org.junit.rules.TemporaryFolder
  * The pinning test trusts the fixture's self-signed cert at the TLS
  * layer (via [TlsFixture]) so the handshake reaches the pin check —
  * and the pin check is what fails, proving the pins are enforced
- * rather than the failure coming from an untrusted CA. The User-Agent
- * tests run the same fixture with pins disabled
- * ([CertificatePinner.DEFAULT]) because a fixture cert can never match
- * the production pins; what they assert is the interceptor that lives
- * on [HttpClients.shared].
+ * rather than the failure coming from an untrusted CA. The fixture
+ * presents a cert for a *pinned* hostname (huggingface.co) and the
+ * client resolves that hostname to loopback, so the request really
+ * goes through the shared client's pinner: a `localhost` fixture
+ * would never exercise the pinner, because OkHttp only enforces pins
+ * for hostnames that have pins configured and is a no-op for every
+ * other host. The User-Agent tests run the same fixture with pins
+ * disabled ([CertificatePinner.DEFAULT]) because a fixture cert can
+ * never match the production pins; what they assert is the
+ * interceptor that lives on [HttpClients.shared].
  */
 class HttpClientsTest {
 
@@ -57,15 +64,29 @@ class HttpClientsTest {
     }
 
     @Test fun `certificate pinning fails closed on a mismatched cert`() {
-        val tls = TlsFixture(temporary.newFolder("tls-keystore"))
+        // The fixture cert is issued for huggingface.co (a pinned
+        // host) but its SPKI matches none of the production pins, so
+        // the shared client's pinner must reject the handshake. The
+        // client resolves huggingface.co to loopback — no real network
+        // is touched — and hostname verification passes because the
+        // fixture cert carries a SAN for huggingface.co.
+        val tls = TlsFixture(temporary.newFolder("tls-keystore"), hostname = "huggingface.co")
         tls.server.use { server ->
             server.enqueue(MockResponse().setBody("ok"))
             server.start()
             val client = HttpClients.shared.newBuilder()
                 .sslSocketFactory(tls.sslSocketFactory, tls.trustManager)
+                .dns { hostname ->
+                    if (hostname == "huggingface.co") {
+                        listOf(InetAddress.getByName("127.0.0.1"))
+                    } else {
+                        Dns.SYSTEM.lookup(hostname)
+                    }
+                }
                 .build()
+            val url = server.url("/").newBuilder().host("huggingface.co").build()
             val failure = assertThrows(SSLPeerUnverifiedException::class.java) {
-                client.newCall(Request.Builder().url(server.url("/")).build())
+                client.newCall(Request.Builder().url(url).build())
                     .execute().close()
             }
             assertTrue(failure.message?.contains("pinning") == true)
@@ -121,15 +142,15 @@ class HttpClientsTest {
 
     /**
      * An https MockWebServer backed by a fresh keytool-generated
-     * self-signed localhost certificate, plus the socket factory and
-     * trust manager that trust it. Copied from
+     * self-signed certificate for [hostname] (default localhost), plus
+     * the socket factory and trust manager that trust it. Copied from
      * OpenAiCompatibleLlmProviderTest (MB-P2): no key material is
      * committed — the keystore is generated per test run in a
      * TemporaryFolder and deleted with it. keytool ships with every JDK
      * (including the CI Temurin build) and is located via `java.home`,
      * falling back to PATH.
      */
-    private class TlsFixture(keystoreDir: File) {
+    private class TlsFixture(keystoreDir: File, hostname: String = "localhost") {
         val server = MockWebServer()
         val sslSocketFactory: SSLSocketFactory
         val trustManager: X509TrustManager
@@ -141,10 +162,10 @@ class HttpClientsTest {
                 .takeIf { it.exists() }?.absolutePath ?: "keytool"
             val process = ProcessBuilder(
                 keytool,
-                "-genkeypair", "-alias", "localhost", "-keyalg", "RSA", "-keysize", "2048",
+                "-genkeypair", "-alias", hostname, "-keyalg", "RSA", "-keysize", "2048",
                 "-validity", "1", "-keystore", keystoreFile.absolutePath, "-storetype", "PKCS12",
                 "-storepass", "lexiforge-test", "-keypass", "lexiforge-test",
-                "-dname", "CN=localhost", "-ext", "SAN=dns:localhost,ip:127.0.0.1",
+                "-dname", "CN=$hostname", "-ext", "SAN=dns:$hostname,ip:127.0.0.1",
                 "-noprompt",
             ).redirectErrorStream(true).start()
             val output = process.inputStream.bufferedReader().readText()
