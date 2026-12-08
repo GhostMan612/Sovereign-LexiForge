@@ -487,10 +487,17 @@ class StudioViewModel internal constructor(
                         lexicon.getOntology(dossier.id, "SYN").map { it.lemma }
                     } ?: emptyList()
                     QuickSpawnAction.ROOT_COUSINS -> lexicon.lookupDossier(source)?.let { dossier ->
-                        lexicon.traceEtymology(dossier.id)
-                            .flatMap { lexicon.findRootCousins(it.id) }
-                            .map { it.lemma }
-                            .distinct()
+                        // PF-M13: one findRootCousins call, on the deepest
+                        // ancestor only — the old flatMap over the whole
+                        // chain issued one query per chain node (N+1) and
+                        // every node but the deepest was discarded: cousins
+                        // are defined by the deepest root. Same shape as
+                        // LexiconToolRegistry.find_root_cousins and
+                        // FastPathRouter.handleEtymology.
+                        lexicon.traceEtymology(dossier.id).maxByOrNull { it.depth }
+                            ?.let { lexicon.findRootCousins(it.id) }
+                            ?.map { it.lemma }
+                            ?.distinct()
                     } ?: emptyList()
                 }
                 words.distinct().filter { it.lowercase(Locale.ROOT) != source }.take(6).forEach {

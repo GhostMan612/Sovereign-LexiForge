@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -527,7 +528,11 @@ private fun WordChips(words: List<String>, color: Color, onClick: (String) -> Un
         return
     }
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(words.take(WORD_CHIP_CAP)) { word ->
+        // PF-m1: chips need stable keys — without them a dossier change
+        // reuses the wrong chip's remembered state (scroll/ripple) for a
+        // different word. The key is index-qualified: chip lemmas are not
+        // guaranteed unique (rhymes/ontology lists can repeat a lemma).
+        itemsIndexed(words.take(WORD_CHIP_CAP), key = { index, word -> "$index:$word" }) { _, word ->
             Surface(
                 color = SlateSurface,
                 shape = RoundedCornerShape(10.dp),

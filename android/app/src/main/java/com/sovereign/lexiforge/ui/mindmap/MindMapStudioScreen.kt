@@ -38,6 +38,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import java.util.Locale
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
@@ -287,7 +288,27 @@ fun MindMapStudioScreen(
                 // Like the Root Map labels, cards stay legible while their board anchors zoom.
                 content.nodes.forEach { node ->
                     key(node.id) {
-                        val position = screenPosition(node)
+                        // PF-m3: the card position derives from pan/scale and
+                        // the drag state — without this, every drag frame
+                        // recomputed every card's position (screenPosition
+                        // reads dragDelta, so the whole screen subscribed to
+                        // it). derivedStateOf scopes the reads per card: a
+                        // non-dragged card's calculation never reads
+                        // dragDelta/dragOrigin, so it does not recompute
+                        // while another card is dragged. The current node is
+                        // resolved from the collected state inside the
+                        // calculation, so a VM move still invalidates it.
+                        val position by remember {
+                            derivedStateOf {
+                                val nodes = when (val s = state) {
+                                    is StudioViewModel.UiState.Loading -> s.content.nodes
+                                    is StudioViewModel.UiState.Ready -> s.nodes
+                                    is StudioViewModel.UiState.Error -> s.content.nodes
+                                }
+                                val current = nodes.firstOrNull { it.id == node.id } ?: node
+                                screenPosition(current)
+                            }
+                        }
                         var widthPx by remember { mutableFloatStateOf(with(density) { 152.dp.toPx() }) }
                         val currentNode by rememberUpdatedState(node)
                         val headerHalfHeight = with(density) { 24.dp.toPx() }

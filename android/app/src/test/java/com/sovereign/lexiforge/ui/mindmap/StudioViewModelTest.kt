@@ -146,6 +146,24 @@ class StudioViewModelTest {
         coVerify { dao.pinWord(MapId(1), "courage", "root cousins") }
     }
 
+    // C2-B15 (PF-M13): the cousins of a word are defined by its deepest
+    // ancestor root — querying every chain node issued one findRootCousins
+    // per node and discarded all but the deepest. A two-node chain must
+    // cost exactly one cousins query, on the deepest node.
+    @Test fun `cousin action queries only the deepest ancestor, not every chain node`() = runTest(dispatcher) {
+        val shallow = EtymologyNode(EtymologyNodeId(10), 1, "derived", "la", "Latin", "cor", "heart", null)
+        val deep = EtymologyNode(EtymologyNodeId(11), 2, "derived", "grc", "Greek", "kardia", "heart", null)
+        every { lexicon.traceEtymology(WordId(1)) } returns listOf(shallow, deep)
+        every { lexicon.findRootCousins(EtymologyNodeId(11), any()) } returns listOf(deep.copy(lemma = "courage"))
+        val vm = vm()
+        advanceUntilIdle()
+        vm.quickSpawn(MapNodeId(1), QuickSpawnAction.ROOT_COUSINS)
+        advanceUntilIdle()
+        verify(exactly = 1) { lexicon.findRootCousins(EtymologyNodeId(11), any()) }
+        verify(exactly = 0) { lexicon.findRootCousins(EtymologyNodeId(10), any()) }
+        coVerify { dao.pinWord(MapId(1), "courage", "root cousins") }
+    }
+
     @Test fun `invalid action target cannot silently spawn from another node`() = runTest(dispatcher) {
         val vm = vm()
         advanceUntilIdle()

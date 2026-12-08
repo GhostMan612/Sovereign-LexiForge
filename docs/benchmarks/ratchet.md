@@ -114,3 +114,45 @@ a different metric and is tracked separately.
   floor first (both above).
 - Device numbers: the `:microbenchmark` module has never run on a device;
   its first Moto G run is Glenn-side.
+
+## Device-only measurements (PF-M10, PF-m7) — procedure, numbers pending
+
+These two cannot be measured from the VM — both need a Moto G Perfetto
+run. The measurement mechanism already exists; this section specifies
+the run so the numbers land here in the same PR that measures them.
+
+### PF-M10 — G1-1/G1-3 draw-cache quantification
+
+- G1-1 is the `drawWithCache` invalidation in
+  `MindMapStudioScreen.kt`: edge paths rebuild only when an input they
+  read (nodes, edges, draggingId) changes; pan/zoom never rebuilds them
+  (Q1 withTransform). The gesture path is sliced in Perfetto:
+  `LexiForge.mindmap.gesture` (pan/zoom) and
+  `LexiForge.mindmap.nodeDrag` (node drag).
+- Run: open a map with ~20 nodes / ~30 edges on the Moto G, record a
+  Perfetto trace while panning, zooming, and dragging one node for
+  ~10 s each. Record per-slice **p50 / p95 frame time** and the
+  **cache-rebuild count** (how often the `drawWithCache` block itself
+  re-runs vs the per-frame `onDrawWithContent`).
+- G1-3 is the live-drag edge rebuild (one hoisted `Path`, `rewind()`,
+  no allocation) — same trace, `nodeDrag` slice.
+- First measured medians become the floor in the table below (same
+  ratchet rule as the ETL baselines above).
+
+| Slice | Gesture | p50 | p95 | Cache rebuilds / 10 s |
+| --- | --- | --- | --- | --- |
+| `LexiForge.mindmap.gesture` | pan/zoom | — | — | — |
+| `LexiForge.mindmap.nodeDrag` | node drag | — | — | — |
+
+### PF-m7 — overdraw
+
+- No overdraw figure exists. Measure on the Moto G with the system
+  **Debug GPU overdraw** developer option (Settings → Developer
+  options → Debug GPU overdraw → Show overdraw areas) on the Mind Map
+  and Dossier screens, plus a Perfetto GPU slice for the same
+  interaction as PF-M10 above.
+- Record: the worst overdraw band per screen (blue 1x / green 2x /
+  light-red 3x / dark-red 4x+) and which layer causes it (dot grid,
+  card surfaces, overlapping chips). A band above 3x on a screen that
+  scrolls or drags is the regression signal; record it here before
+  fixing, per the ratchet rule.
