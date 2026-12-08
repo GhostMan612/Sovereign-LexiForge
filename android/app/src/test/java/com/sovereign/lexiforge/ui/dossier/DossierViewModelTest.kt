@@ -27,6 +27,8 @@ import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.Runs
+import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -806,8 +808,8 @@ class DossierViewModelTest {
         filter: BacklinkFilter? = null,
     ): UserLexiconDao {
         val dao = mockk<UserLexiconDao>()
-        every { dao.getEdgesForTarget(any()) } returns edges
-        every { dao.getFilter(any()) } returns filter
+        coEvery { dao.getEdgesForTarget(any()) } returns edges
+        coEvery { dao.getFilter(any()) } returns filter
         // The write methods (insertEdge / upsertFilter / deleteFilter)
         // are deliberately unstubbed: the VM swallows their failures,
         // and verify() below reads the recorded calls. Stubbing them
@@ -917,7 +919,7 @@ class DossierViewModelTest {
         val repo = backlinkRepo()
         val dao = backlinkUserDao()
         val movedEdge = UserEdge(srcWordId = 3L, dstWordId = 1L, srcLemma = "vigilant", dstLemma = "cordial", relType = "LINK", createdAt = 0L)
-        every { dao.getEdgesForTarget(any()) } returnsMany listOf(emptyList(), listOf(movedEdge))
+        coEvery { dao.getEdgesForTarget(any()) } returnsMany listOf(emptyList(), listOf(movedEdge))
         every { repo.getUnlinkedMentions(any(), any(), any()) } returnsMany listOf(
             listOf(UnlinkedMention(WordId(3), "vigilant", "Keeping careful … cordial … watch.")),
             emptyList(),
@@ -929,7 +931,7 @@ class DossierViewModelTest {
 
         vm.convertMentionToLink(vm.uiState.value.unlinkedMentions.first())
         advanceUntilIdle()
-        verify { dao.insertEdge(match { it.srcWordId == 3L && it.dstWordId == 1L && it.srcLemma == "vigilant" && it.relType == "LINK" }) }
+        coVerify { dao.insertEdge(match { it.srcWordId == 3L && it.dstWordId == 1L && it.srcLemma == "vigilant" && it.relType == "LINK" }) }
         verify(exactly = 2) { repo.lookupDossier("cordial") }
         assertEquals("cordial", vm.uiState.value.dossier?.lemma)
         assertTrue(vm.uiState.value.unlinkedMentions.isEmpty())
@@ -964,7 +966,7 @@ class DossierViewModelTest {
         // Messy input normalises to lemma_lower, deduped, sorted.
         vm.setBacklinkFilter(listOf(" Vigilant ", "VIGILANT"), listOf("Fragile ", "fragile"))
         advanceUntilIdle()
-        verify {
+        coVerify {
             dao.upsertFilter(
                 match { it.wordLemma == "cordial" && it.includeLemmas == "vigilant" && it.excludeLemmas == "fragile" },
             )
@@ -978,7 +980,7 @@ class DossierViewModelTest {
 
         vm.clearBacklinkFilter()
         advanceUntilIdle()
-        verify { dao.deleteFilter("cordial") }
+        coVerify { dao.deleteFilter("cordial") }
         assertTrue(vm.uiState.value.backlinkFilter.include.isEmpty())
         assertTrue(vm.uiState.value.backlinkFilter.exclude.isEmpty())
         assertEquals(FilterState.NONE, vm.uiState.value.backlinkFilter.state)
@@ -1007,7 +1009,7 @@ class DossierViewModelTest {
         )
         val vm = backlinkVm(repo, dao)
         advanceUntilIdle()
-        verify { dao.getFilter("cordial") }
+        coVerify { dao.getFilter("cordial") }
         assertEquals(listOf("vigilant"), vm.uiState.value.backlinkFilter.include)
         assertEquals(FilterState.INCLUDE_ONLY, vm.uiState.value.backlinkFilter.state)
         assertEquals(listOf("fragile"), vm.uiState.value.linkedReferences.map { it.lemma })
