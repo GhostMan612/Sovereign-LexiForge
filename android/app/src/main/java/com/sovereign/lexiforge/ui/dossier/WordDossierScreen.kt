@@ -292,52 +292,62 @@ fun WordDossierScreen(
                 Text("Saved offline · lexicon built $savedAt", color = InkMuted, fontSize = 12.sp)
             }
 
-            Spacer(Modifier.height(16.dp))
-            Section(
-                title = "Etymology",
-                action = {
-                    val readingEtymology = isSpeaking && activeReadSection == "etymology"
-                    SectionListenAction(
-                        isActive = readingEtymology,
-                        enabled = !dossier.etymologySummary.isNullOrBlank(),
-                        onClick = {
-                            if (readingEtymology) {
-                                voiceOutput.stop()
-                            } else {
-                                activeReadSection = "etymology"
-                                voiceOutput.speakCadence(DossierSpeechFormatter.formatEtymology(dossier))
-                            }
+            // W6: the body sections render from the section model
+            // (content.sections) — order, titles and anchors come from
+            // buildDossierPage; the rich per-section content stays here.
+            // The lead section (id 0) is the header card above, not a
+            // body section. The "Read Etymology & Meanings" button sits
+            // between the two listenable sections and the rest, so the
+            // body renders in two passes.
+            content.sections.filter { !it.isLead && it.anchor in setOf(DossierAnchors.ETYMOLOGY, DossierAnchors.MEANINGS) }.forEach { section ->
+                Spacer(Modifier.height(16.dp))
+                when (section.anchor) {
+                    DossierAnchors.ETYMOLOGY -> Section(
+                        title = section.title,
+                        action = {
+                            val readingEtymology = isSpeaking && activeReadSection == "etymology"
+                            SectionListenAction(
+                                isActive = readingEtymology,
+                                enabled = !dossier.etymologySummary.isNullOrBlank(),
+                                onClick = {
+                                    if (readingEtymology) {
+                                        voiceOutput.stop()
+                                    } else {
+                                        activeReadSection = "etymology"
+                                        voiceOutput.speakCadence(DossierSpeechFormatter.formatEtymology(dossier))
+                                    }
+                                },
+                            )
                         },
-                    )
-                },
-            ) {
-                Text(dossier.etymologySummary ?: "No etymology summary in the local lexicon.", color = InkPrimary)
-            }
-
-            Spacer(Modifier.height(16.dp))
-            Section(
-                title = "Meanings",
-                action = {
-                    val readingMeanings = isSpeaking && activeReadSection == "meanings"
-                    SectionListenAction(
-                        isActive = readingMeanings,
-                        enabled = dossier.senses.isNotEmpty(),
-                        onClick = {
-                            if (readingMeanings) {
-                                voiceOutput.stop()
-                            } else {
-                                activeReadSection = "meanings"
-                                voiceOutput.speakCadence(DossierSpeechFormatter.formatMeanings(dossier, maxSenses = 3))
-                            }
+                    ) {
+                        Text(dossier.etymologySummary ?: "No etymology summary in the local lexicon.", color = InkPrimary)
+                    }
+                    DossierAnchors.MEANINGS -> Section(
+                        title = section.title,
+                        action = {
+                            val readingMeanings = isSpeaking && activeReadSection == "meanings"
+                            SectionListenAction(
+                                isActive = readingMeanings,
+                                enabled = dossier.senses.isNotEmpty(),
+                                onClick = {
+                                    if (readingMeanings) {
+                                        voiceOutput.stop()
+                                    } else {
+                                        activeReadSection = "meanings"
+                                        voiceOutput.speakCadence(DossierSpeechFormatter.formatMeanings(dossier, maxSenses = 3))
+                                    }
+                                },
+                            )
                         },
-                    )
-                },
-            ) {
-                dossier.senses.forEachIndexed { idx, sense ->
-                    Text("${idx + 1}. ${sense.definition}", color = InkPrimary)
-                    if (sense.tags.isNotEmpty()) Text(sense.tags.joinToString(" · "), color = InkMuted, fontSize = 12.sp)
-                    sense.example?.let { Text("“$it”", color = InkMuted, fontSize = 12.sp) }
-                    Spacer(Modifier.height(6.dp))
+                    ) {
+                        dossier.senses.forEachIndexed { idx, sense ->
+                            Text("${idx + 1}. ${sense.definition}", color = InkPrimary)
+                            if (sense.tags.isNotEmpty()) Text(sense.tags.joinToString(" · "), color = InkMuted, fontSize = 12.sp)
+                            sense.example?.let { Text("“$it”", color = InkMuted, fontSize = 12.sp) }
+                            Spacer(Modifier.height(6.dp))
+                        }
+                    }
+                    else -> {}
                 }
             }
 
@@ -369,41 +379,42 @@ fun WordDossierScreen(
                 )
             }
 
-            Spacer(Modifier.height(16.dp))
-            Section("Morphemes") {
-                if (dossier.morphemes.isEmpty()) Text("No decomposition indexed.", color = InkMuted)
-                else dossier.morphemes.forEach {
-                    Text("${it.form} · ${it.kind} · ${it.meaning ?: "—"}", color = InkPrimary)
-                }
-            }
-
-            Spacer(Modifier.height(16.dp))
-            Section("Doublets") {
-                WordChips(dossier.doublets, RhymeCyan, vm::selectWord)
-            }
-
-            Spacer(Modifier.height(16.dp))
-            Section("Rhymes") {
-                WordChips(content.rhymes.map { it.lemma }, RhymeCyan, vm::selectWord)
-            }
-
-            Spacer(Modifier.height(16.dp))
-            Section("Ontology") {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    RELATIONS.forEach { relation ->
-                        FilterChip(
-                            selected = content.relation == relation,
-                            onClick = { vm.setRelation(relation) },
-                            label = { Text(relation, maxLines = 1, softWrap = false) },
-                        )
+            // W6: the remaining body sections, same model-driven loop as
+            // above (the Read button above splits the two passes).
+            content.sections.filter { !it.isLead && it.anchor !in setOf(DossierAnchors.ETYMOLOGY, DossierAnchors.MEANINGS) }.forEach { section ->
+                Spacer(Modifier.height(16.dp))
+                when (section.anchor) {
+                    DossierAnchors.MORPHEMES -> Section(section.title) {
+                        if (dossier.morphemes.isEmpty()) Text("No decomposition indexed.", color = InkMuted)
+                        else dossier.morphemes.forEach {
+                            Text("${it.form} · ${it.kind} · ${it.meaning ?: "—"}", color = InkPrimary)
+                        }
                     }
+                    DossierAnchors.DOUBLETS -> Section(section.title) {
+                        WordChips(dossier.doublets, RhymeCyan, vm::selectWord)
+                    }
+                    DossierAnchors.RHYMES -> Section(section.title) {
+                        WordChips(content.rhymes.map { it.lemma }, RhymeCyan, vm::selectWord)
+                    }
+                    DossierAnchors.ONTOLOGY -> Section(section.title) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            RELATIONS.forEach { relation ->
+                                FilterChip(
+                                    selected = content.relation == relation,
+                                    onClick = { vm.setRelation(relation) },
+                                    label = { Text(relation, maxLines = 1, softWrap = false) },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        WordChips(content.ontology.map { it.lemma }, OntologyEmerald, vm::selectWord)
+                    }
+                    else -> {}
                 }
-                Spacer(Modifier.height(8.dp))
-                WordChips(content.ontology.map { it.lemma }, OntologyEmerald, vm::selectWord)
             }
         }
     }
