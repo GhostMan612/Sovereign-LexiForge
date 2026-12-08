@@ -313,6 +313,18 @@ class LexiForgeApp : Application() {
         LexiconDownloadManager.sweepStaleTempFiles(filesDir)
         lexiconRepo = LexiconRepository(this)
         studioDb = StudioDatabase.getInstance(this)
+        // DP-m9: record which SQLite the app is actually running —
+        // FTS5/window-function behaviour is version-dependent, and the
+        // bundled androidx.sqlite version is the only SQLite in the app,
+        // so probing via Room's open helper answers it for the lexicon
+        // path too. Best-effort: a failed probe must never stall startup.
+        runCatching {
+            studioDb.openHelper.readableDatabase.query("SELECT sqlite_version()", null).use { cursor ->
+                if (cursor.moveToFirst()) {
+                    if (BuildConfig.DEBUG) Log.d("LexiForgeStartup", "SQLite ${cursor.getString(0)} (androidx.sqlite bundled)")
+                }
+            }
+        }
         soundscape = SoundscapeManager(this)
         metronome = MetronomeEngine(
             onTick = soundscape::playMetronomeTick,

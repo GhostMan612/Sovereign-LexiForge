@@ -189,6 +189,23 @@ class LexiconRepositoryDedupeTest {
         repo.invalidate()
     }
 
+    @Test fun `lookupDossier keeps NFKC-distinct lemmas distinct (OE-m5)`() {
+        // OE-m5: lookup normalisation is NFC + lowercase only
+        // (normalizeLookupLemma) — NFKC is NOT adopted. The ligature
+        // "ﬁsh" (U+FB01) and plain "fish" are distinct lemmas and must
+        // keep resolving to their own rows; adopting NFKC would merge
+        // them (the audit reports 43 such live collision pairs), so
+        // adoption stays Glenn's call and this test pins the current
+        // behaviour.
+        val repo = buildRepo { st ->
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'ﬁsh', 'ﬁsh', 'noun', 100)")
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (2, 'fish', 'fish', 'noun', 200)")
+        }
+        assertEquals(WordId(1), repo.lookupDossier("ﬁsh")?.id)
+        assertEquals(WordId(2), repo.lookupDossier("fish")?.id)
+        repo.invalidate()
+    }
+
     @Test fun `lookupDossier doublets resolve in both directions (PF-m9)`() {
         val repo = buildRepo { st ->
             st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'fragile', 'fragile', 'adj', 100)")

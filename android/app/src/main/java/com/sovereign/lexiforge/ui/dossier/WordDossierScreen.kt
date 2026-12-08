@@ -322,6 +322,15 @@ fun WordDossierScreen(
                         },
                     ) {
                         Text(dossier.etymologySummary ?: "No etymology summary in the local lexicon.", color = InkPrimary)
+                        // OE-M5: the summary is Wiktionary's recorded
+                        // etymology (via Kaikki) — a sourced claim, not a
+                        // verified fact. Say so under the text instead of
+                        // presenting it as settled.
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Source: English Wiktionary via Kaikki — recorded etymology, not a verified fact.",
+                            color = InkMuted, fontSize = 12.sp,
+                        )
                     }
                     DossierAnchors.MEANINGS -> Section(
                         title = section.title,

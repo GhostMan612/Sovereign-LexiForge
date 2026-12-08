@@ -2368,6 +2368,16 @@ def run_staged_build(
                 lambda: apply_mobile_slim(conn, extra_words=tuple(keep_words)),
             )
         timed_stage(timings, "finalize_db", lambda: finalize_db(conn, min_syllable_coverage_pct))
+        if mobile_slim:
+            # DP-m5: the slim_from_full.py derivation stamps db_meta
+            # profile='mobile-slim'; the staged --mobile-slim build must
+            # stamp the same row, or the two slim paths ship DBs that
+            # differ in db_meta. Written here, after finalize_db, next to
+            # the provenance rows (which also land post-finalize, and
+            # whose commit below covers this row) and before the atomic
+            # promote — the artifact is still only promoted after every
+            # row is in place.
+            conn.execute("INSERT OR REPLACE INTO db_meta VALUES ('profile', 'mobile-slim')")
         record_entry_sources(conn, sources, stoplists)
         all_stoplist = frozenset().union(*stoplists.values()) if stoplists else frozenset()
         top_tokens = most_common_tokens(conn, all_stoplist)
@@ -2624,6 +2634,15 @@ def build(args, freq_fn) -> None:
                 None if args.min_syllable_coverage <= 0 else args.min_syllable_coverage,
             ),
         )
+        if args.mobile_slim:
+            # DP-m5 (same as run_staged_build above): the slim_from_full.py
+            # derivation stamps db_meta profile='mobile-slim'; this legacy
+            # build path — the one fetch_and_build_full.py drives — must
+            # stamp the same row, or the two slim paths ship DBs that
+            # differ in db_meta. Written here, after finalize_db, next to
+            # the provenance rows (whose commit below covers this row) and
+            # before the atomic promote.
+            conn.execute("INSERT OR REPLACE INTO db_meta VALUES ('profile', 'mobile-slim')")
         # OE-M4 / LC-M5: record which inputs built this artifact (the
         # staged pipeline already does this; the legacy build did not).
         record_input_provenance(
