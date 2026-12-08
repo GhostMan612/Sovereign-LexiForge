@@ -1371,7 +1371,7 @@ class LexiconRepository internal constructor(
     //
     // Adaptations, stated plainly:
     // - The "sorted index" is the FTS5 table: a prefix is an FTS5
-    //   `{lemma : tok*}` query, and the row-count upper bound is a
+    //   `lemma : tok*` query, and the row-count upper bound is a
     //   `LIMIT 1001` probe instead of a scan over index entries. The
     //   porter tokenizer stems both indexed terms and the query prefix,
     //   so a prefix count is a superset upper bound (e.g. `sadness*`
@@ -1394,7 +1394,7 @@ class LexiconRepository internal constructor(
     //   long-winded definition outrank a short headword.
     // - FTS5 prefix tokens are reduced to their alphanumeric skeleton
     //   (`ftsPrefixToken`): an apostrophe or other punctuation inside a
-    //   token would otherwise make the `{lemma : ...}` query a syntax
+    //   token would otherwise make the `lemma : ...` query a syntax
     //   error. The exact-match TITLE path still uses the full token, so
     //   `o'clock` is findable exactly even though its prefix scan uses
     //   `oclock*`.
@@ -1523,7 +1523,7 @@ class LexiconRepository internal constructor(
         var count = 0
         database.rawQuery(
             "SELECT word_id FROM lexicon_fts WHERE lexicon_fts MATCH ? LIMIT ?",
-            arrayOf("{lemma : $ftsToken*}", (MAX_MULTI_WORD_SEARCH_ROWS + 1).toString()),
+            arrayOf("lemma : $ftsToken*", (MAX_MULTI_WORD_SEARCH_ROWS + 1).toString()),
         ).use { c ->
             while (c.moveToNext()) {
                 if (interrupted?.get() == true) return -1
@@ -1591,7 +1591,7 @@ class LexiconRepository internal constructor(
                JOIN words w ON w.id = m.word_id
                GROUP BY w.lemma_lower
                ORDER BY rank_key ASC""",
-            arrayOf("{lemma : $ftsToken*}", MAX_MULTI_WORD_SEARCH_ROWS.toString()),
+            arrayOf("lemma : $ftsToken*", MAX_MULTI_WORD_SEARCH_ROWS.toString()),
         ).use { c ->
             while (c.moveToNext()) {
                 if (interrupted?.get() == true) return null
@@ -1746,7 +1746,7 @@ private fun normalizeSearchToken(token: String): String {
 
 /**
  * Alphanumeric skeleton of a normalized token for an FTS5
- * `{lemma : tok*}` prefix query. FTS5 query syntax has no quoting
+ * `lemma : tok*` prefix query. FTS5 query syntax has no quoting
  * escape for a `*` inside a token, so punctuation is dropped from the
  * prefix (the Kotlin classifier still matches on the full token).
  */
