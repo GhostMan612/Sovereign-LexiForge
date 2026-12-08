@@ -10,11 +10,11 @@ kotlin = "2.2.10"
 ksp = "2.2.10-2.0.2"
 compose-bom = "2025.01.00"
 core-ktx = "1.15.0"
-core-splashscreen = "1.0.1"
+core-splashscreen = "1.2.0"
 tracing-ktx = "1.3.0"
 metrics-performance = "1.0.0"
 activity-compose = "1.9.3"
-documentfile = "1.0.1"
+documentfile = "1.1.0"
 lifecycle = "2.8.7"
 # Room 2.8.5 (PB-P1 fallback, CI run 47698306540): Room 2.6.1's KSP compiler
 # fails under KSP 2.2.10 (`:app:kspDebugKotlin`, `unexpected jvm signature V`).
@@ -22,7 +22,7 @@ lifecycle = "2.8.7"
 # to 23, harmless against this app's minSdk 26.
 room = "2.8.5"
 sqlite-bundled = "2.6.2"
-coroutines = "1.9.0"
+coroutines = "1.11.0"
 # P9 DataStore half (T1-10): Preferences DataStore 1.3.0 is the stable
 # release (developer.android.com Jetpack releases, 21 Oct 2026); the
 # SharedPreferencesMigration in AiSettings needs datastore-preferences.
@@ -53,7 +53,7 @@ cmake = "3.22.1"
 # PF-7: Microbenchmark library + Gradle plugin (developer.android.com
 # "Write a Microbenchmark" pins benchmark-junit4:1.2.4; the plugin tracks
 # the library version).
-benchmark = "1.2.4"
+benchmark = "1.5.0"
 # PF-7: androidx.test.ext runner for the @RunWith in :microbenchmark.
 test-ext-junit = "1.2.1"
 # PF-5: Macrobenchmark needs UiAutomator (startActivityAndWait) and the

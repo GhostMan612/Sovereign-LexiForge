@@ -88,7 +88,12 @@ def main() -> None:
         tmp_db.unlink()
     try:
         shutil.copyfile(args.full, tmp_db)
-        conn = sqlite3.connect(tmp_db)
+        # SQ-m6: autocommit connection — every write rides an explicit
+        # transaction (apply_mobile_slim opens BEGIN IMMEDIATE up front;
+        # finalize_db commits its own phases). The default
+        # isolation_level="" would leave the whole derivation riding one
+        # implicit transaction with no explicit boundary.
+        conn = sqlite3.connect(tmp_db, isolation_level=None)
         apply_mobile_slim(conn, extra_words=tuple(args.keep_word))
         finalize_db(conn)
         conn.execute("INSERT OR REPLACE INTO db_meta VALUES ('profile', 'mobile-slim')")

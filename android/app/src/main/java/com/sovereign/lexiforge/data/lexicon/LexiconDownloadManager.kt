@@ -38,6 +38,14 @@ data class LexiconSourceSpec(
     val expectedCompressedBytes: Long,
     val expectedSha256: String?,
     val requiredFreeMb: Long,
+    /**
+     * LC-m9: SHA-256 of the EXPANDED .db (not the .gz). The release
+     * notes publish both hashes; the downloader used to pin only the
+     * gzip hash, so a gzip that unpacked to a different DB passed.
+     * Null means "no expanded-hash pin" — legacy specs and tests that
+     * build specs without it keep working, and the check is skipped.
+     */
+    val expectedExpandedSha256: String? = null,
 )
 
 /** Selectable offline lexicon archives published on GitHub Releases. */
@@ -48,6 +56,8 @@ enum class LexiconTier(
     val expectedCompressedBytes: Long,
     val expectedSha256: String,
     val requiredFreeMb: Long,
+    /** LC-m9: SHA-256 of the expanded .db — see [LexiconSourceSpec.expectedExpandedSha256]. */
+    val expectedExpandedSha256: String,
 ) {
     SLIM(
         displayName = "Slim Lexicon",
@@ -56,6 +66,7 @@ enum class LexiconTier(
         expectedCompressedBytes = LexiconDownloadManager.DEFAULT_SLIM_EXPECTED_BYTES,
         expectedSha256 = LexiconDownloadManager.DEFAULT_SLIM_EXPECTED_SHA256,
         requiredFreeMb = LexiconDownloadManager.SLIM_REQUIRED_FREE_MB,
+        expectedExpandedSha256 = LexiconDownloadManager.DEFAULT_SLIM_EXPECTED_EXPANDED_SHA256,
     ),
     FULL(
         displayName = "Full Lexicon",
@@ -64,6 +75,7 @@ enum class LexiconTier(
         expectedCompressedBytes = LexiconDownloadManager.DEFAULT_FULL_EXPECTED_BYTES,
         expectedSha256 = LexiconDownloadManager.DEFAULT_FULL_EXPECTED_SHA256,
         requiredFreeMb = LexiconDownloadManager.FULL_REQUIRED_FREE_MB,
+        expectedExpandedSha256 = LexiconDownloadManager.DEFAULT_FULL_EXPECTED_EXPANDED_SHA256,
     );
 
     fun toSourceSpec(): LexiconSourceSpec = LexiconSourceSpec(
@@ -71,6 +83,7 @@ enum class LexiconTier(
         expectedCompressedBytes = expectedCompressedBytes,
         expectedSha256 = expectedSha256,
         requiredFreeMb = requiredFreeMb,
+        expectedExpandedSha256 = expectedExpandedSha256,
     )
 }
 
@@ -137,6 +150,9 @@ class LexiconDownloadManager(
         const val DEFAULT_SLIM_EXPECTED_BYTES = 137_961_983L
         const val DEFAULT_SLIM_EXPECTED_SHA256 =
             "dc84583e49f8e084e80bde3c9a791e3b8712c239f4b3ab1fc0d8bfd28fe12c83"
+        /** LC-m9: SHA-256 of the expanded slim DB, as published in docs/releases/v0.2.0-alpha.md. */
+        const val DEFAULT_SLIM_EXPECTED_EXPANDED_SHA256 =
+            "cfc9187f9f336e2746dc741120b4f6e9f59f5dd4f86843dd99f8683ff676cb7b"
         const val SLIM_REQUIRED_FREE_MB = 600L
 
         const val DEFAULT_FULL_ASSET_URL =
@@ -144,6 +160,9 @@ class LexiconDownloadManager(
         const val DEFAULT_FULL_EXPECTED_BYTES = 322_615_004L
         const val DEFAULT_FULL_EXPECTED_SHA256 =
             "a8f56afd452e993c774aa375fce607c479a3293b8b458124d9755ecd88a7ec35"
+        /** LC-m9: SHA-256 of the expanded full DB, as published in docs/releases/v0.2.0-alpha.md. */
+        const val DEFAULT_FULL_EXPECTED_EXPANDED_SHA256 =
+            "4ee76315e40c04def72213233299803b4bac46c6d72da6ca9cd0363c7c8caacd"
         const val FULL_REQUIRED_FREE_MB = 1200L
 
         /**
@@ -193,6 +212,15 @@ class LexiconDownloadManager(
     private var currentJob: Job? = null
     private var currentTier: LexiconTier? = null
     private var currentDownloadId: String? = null
+    /**
+     * Turn 4: a cancel() that lands while the download job is still starting
+     * (row not yet published, so [currentDownloadId] is null) records the
+     * cancel here instead of dropping it. The start callback in
+     * [downloadSpec] honors it as soon as the row exists — before the runner
+     * is scheduled. Guarded by [jobLock]; cleared on every explicit start in
+     * [downloadAsync], so a stale flag can never cancel a fresh download.
+     */
+    private var cancelPending = false
     /** Row ids with a claiming observer. A foreground download may
      * co-observe a row a reattach observer claimed (see
      * [observeUntilTerminal]) — the claim only records who marks a
@@ -209,6 +237,10 @@ class LexiconDownloadManager(
      */
     fun downloadAsync(tier: LexiconTier): Job {
         synchronized(jobLock) {
+            // Turn 4: a new generation starts with no pending cancel (see
+            // [cancelPending] — a cancel recorded for the previous
+            // generation must not cancel this one).
+            cancelPending = false
             currentJob?.takeIf { it.isActive }?.let { return it }
             // LAZY start: the job must be registered as current BEFORE its
             // body runs, or its first publish (via publishIfCurrent) would
@@ -255,6 +287,24 @@ class LexiconDownloadManager(
     }
 
     /**
+     * Turn 4 cancel-race fix: stop the engine runner for [downloadId] SYNCHRONOUSLY, on the calling thread.
+     * [cancel]/[pause] used to only launch the row cancel/pause in a separate coroutine, so a held response
+     * arriving before that coroutine ran copied + committed, and the install then swapped in the new DB even
+     * though the state already read Cancelled (LexiconDownloadManagerTest:1040 failed on the same family as
+     * ModelDownloadManagerTest:791 on #208). [com.sovereign.lexiforge.ai.download.DownloadRuns.stop] sets the
+     * live stop signal immediately, so the engine's copy loop and commit gate abort instead of installing.
+     * The stop is durable: it marks the id, so a runner that registers afterwards starts stopped (a
+     * point-in-time stop alone missed late registrants); the mark is cleared only by an explicit (re)start.
+     * The async row transition still runs afterwards and lands the row in CANCELLED/PAUSED. A no-op when no
+     * runner is registered. Callers only pass a non-null id, which implies the host is already built (the id
+     * is set after [controller.start]).
+     */
+    private fun stopEngineNow(downloadId: String?) {
+        if (downloadId == null) return
+        host.runs.stop(downloadId)
+    }
+
+    /**
      * SW-j5: cancels the in-flight lexicon download, if any.
      * The partials are deleted (the old behaviour — a cancelled lexicon
      * download never resumed) and the row is CANCELLED. The cancelled job
@@ -262,8 +312,20 @@ class LexiconDownloadManager(
      * `CancellationException` surfaces. A no-op when nothing is downloading.
      */
     fun cancel() {
-        val job = synchronized(jobLock) { currentJob } ?: return
-        val id = synchronized(jobLock) { currentDownloadId }
+        // Turn 4: read the id/job and record a pending cancel atomically
+        // under jobLock — the start callback takes the same lock, so either
+        // it runs first (id set, stop below) or this runs first (flag set,
+        // callback honors it). A split read could miss both.
+        val job: Job?
+        val id: String?
+        synchronized(jobLock) {
+            job = currentJob
+            id = currentDownloadId
+            if (id == null && job != null && job.isActive) cancelPending = true
+        }
+        if (job == null) return
+        // Synchronous stop first: the async controller.cancel below may land after a held response arrives.
+        stopEngineNow(id)
         if (id != null) {
             downloadScope.launch { runCatching { controller.cancel(id) } }
             // Synchronous part cleanup: the async controller.cancel above may
@@ -279,6 +341,8 @@ class LexiconDownloadManager(
     fun pause() {
         val job = synchronized(jobLock) { currentJob } ?: return
         val id = synchronized(jobLock) { currentDownloadId }
+        // Synchronous stop first, same race as [cancel].
+        stopEngineNow(id)
         if (id != null) downloadScope.launch { runCatching { controller.pause(id) } }
         if (!job.isActive) return
         job.cancel()
@@ -361,6 +425,19 @@ class LexiconDownloadManager(
                         networkType = DownloadNetworkType.ANY,
                         progressIntervalMs = PROGRESS_INTERVAL_MS,
                     ),
+                    // Turn 4: record the row id as soon as it exists — before
+                    // the runner is scheduled — and honor a cancel that landed
+                    // while the job was still starting (see [cancelPending]).
+                    onRowReady = { rowId ->
+                        synchronized(jobLock) {
+                            currentDownloadId = rowId
+                            if (cancelPending) {
+                                cancelPending = false
+                                stopEngineNow(rowId)
+                                downloadScope.launch { runCatching { controller.cancel(rowId) } }
+                            }
+                        }
+                    },
                 )
                 synchronized(jobLock) { currentDownloadId = id }
                 val row = observeUntilTerminal(id) { downloaded, total ->
@@ -470,6 +547,19 @@ class LexiconDownloadManager(
             maxExpandedBytes = spec.requiredFreeMb * 1024L * 1024L,
         )
         compressedFile.delete()
+        // LC-m9: the gzip hash was already verified by the transport;
+        // verify the EXPANDED bytes too, before validation/swap — a
+        // gzip that unpacks to a different DB must not install. The
+        // temp is deleted on mismatch so a failed install leaves no
+        // uninstallable DB behind (the reattach path has no outer
+        // cleanup for it; the foreground path's own delete is a no-op
+        // after this one). Null pin = no check (legacy specs).
+        spec.expectedExpandedSha256?.let { expected ->
+            runCatching { DownloadIntegrity.requireSha256(temporary, expected) }.onFailure {
+                temporary.delete()
+                throw it
+            }
+        }
         // The repository opens this with the same bundled FTS5 driver used
         // at startup; never validate a release DB with the OEM SQLite.
         repository.validateDatabaseFile(temporary)

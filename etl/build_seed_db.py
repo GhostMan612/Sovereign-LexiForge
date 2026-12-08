@@ -19,6 +19,7 @@ from pathlib import Path
 
 from build_lexicon import (
     ERA_BY_LANG,
+    _begin_immediate,
     finalize_db,
     get_or_create_etym_node,
     get_or_create_morpheme,
@@ -376,10 +377,22 @@ LINEAGES = {
 
 
 def build(schema: Path, out: Path) -> Path:
-    out.unlink(missing_ok=True)
-    conn = sqlite3.connect(out)
+    # SQ-m7: build to a .tmp file and promote by atomic replace — the old
+    # shape unlinked `out` first, so a crash mid-build left a torn seed DB
+    # at the asset path and destroyed the previous good one. A failed build
+    # now leaves the previous artifact untouched (same DP-P1 shape as
+    # build_lexicon.build and slim_from_full.main).
+    # SQ-m6: the connection opens with isolation_level=None (autocommit),
+    # so every write rides an explicit transaction: _begin_immediate for
+    # the insert phase (committed before finalize_db, whose VACUUM cannot
+    # run inside a transaction), then finalize_db's own phased commits.
+    tmp_out = out.with_name(out.name + ".tmp")
+    if tmp_out.exists():
+        tmp_out.unlink()
+    conn = sqlite3.connect(tmp_out, isolation_level=None)
     try:
         conn.executescript(schema.read_text(encoding="utf-8"))
+        _begin_immediate(conn)
         cur = conn.cursor()
         lemma_to_ids: dict[str, list[int]] = {}
         etym_cache: dict[tuple[str, str], int] = {}
@@ -469,9 +482,14 @@ def build(schema: Path, out: Path) -> Path:
                         )
                     child = parent
 
+        conn.commit()
         finalize_db(conn)
+    except BaseException:
+        tmp_out.unlink(missing_ok=True)
+        raise
     finally:
         conn.close()
+    tmp_out.replace(out)
     return out
 
 
