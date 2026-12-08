@@ -156,3 +156,28 @@ the run so the numbers land here in the same PR that measures them.
   card surfaces, overlapping chips). A band above 3x on a screen that
   scrolls or drags is the regression signal; record it here before
   fixing, per the ratchet rule.
+
+### TQ-m8 — Pack 8 load shape (scope correction, 8 Dec 2026, C2-B13)
+
+Pack 8's HTTP load shape has no in-repo target: the app exposes no HTTP
+server (zero `k6` / `locust` hits repo-wide), so there is nothing to load
+with an HTTP load generator. Do not file it as an HTTP load test — the
+scope correction is that the applicable load shape for this app is
+on-device, and it already lives in this doc:
+
+- **Frame time p50 / p95:** PF-M10 above (Perfetto slices
+  `LexiForge.mindmap.gesture` / `LexiForge.mindmap.nodeDrag`, table
+  pending the first Moto G run).
+- **Memory (RSS):** the `LexiForgeMemory` meminfo log line
+  (`LexiForgeApp.onTrimMemory` + `MemoryPressureLog`, PF-4) — one line
+  per trim event, so a before/after-backgrounding comparison is a
+  `adb logcat -s LexiForgeMemory` grep instead of a fresh dumpsys run.
+  Record RSS from the same Moto G session as the PF-M10 trace:
+
+| Session | PSS / RSS after 10 s pan/zoom | RSS after background + trim | Notes |
+| --- | --- | --- | --- |
+| (first Moto G run) | — | — | — |
+
+Until that run, TQ-m8's measurement half is procedure-only, same as
+PF-M10 / PF-m7. The HTTP-load half is closed by this correction, not by
+a measurement.
