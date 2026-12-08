@@ -34,9 +34,9 @@ class MetronomeEngineTest {
 
     @Test fun `absolute deadlines do not accumulate tick callback overhead`() = runTest {
         var overhead = 0L
-        val ticks = mutableListOf<Pair<Long, Boolean>>()
+        val ticks = mutableListOf<Pair<Long, Int>>()
         val engine = MetronomeEngine(
-            onTick = { ticks += (testScheduler.currentTime + overhead) to it; overhead += 17 },
+            onTick = { beat -> ticks += (testScheduler.currentTime + overhead) to beat; overhead += 17 },
             clock = { testScheduler.currentTime + overhead },
             scope = backgroundScope,
         )
@@ -47,7 +47,8 @@ class MetronomeEngineTest {
         advanceTimeBy(4_000)
         runCurrent()
         assertEquals(listOf(0L, 1_000L, 2_000L, 3_000L, 4_000L), ticks.map { it.first })
-        assertEquals(listOf(true, false, false, false, true), ticks.map { it.second })
+        assertEquals(listOf(0, 1, 2, 3, 0), ticks.map { it.second })
+        assertEquals(listOf(true, false, false, false, true), ticks.map { it.second == 0 })
         engine.stop()
         assertFalse(engine.isRunning.value)
         assertEquals(-1, engine.currentBeat.value)
@@ -72,7 +73,10 @@ class MetronomeEngineTest {
         assertEquals(listOf(0L, 1_000L, 2_000L), ticks.map { it.substringAfter(" t=").substringBefore(" ").toLong() })
         assertEquals(listOf(0L, 1L, 2L), ticks.map { it.substringAfter("pulse=").substringBefore(" ").toLong() })
         assertEquals(listOf(0, 1, 2), ticks.map { it.substringAfter("beat=").substringBefore(" ").toInt() })
-        assertTrue(ticks.all { it.endsWith("periodMs=1000") })
+        assertTrue(ticks.all { it.contains("periodMs=1000") })
+        // AU-M5: every tick carries its schedule error vs the audio clock.
+        assertTrue(ticks.all { it.contains("driftMs=") })
+        assertEquals(listOf(0L, 0L, 0L), ticks.map { it.substringAfter("driftMs=").toLong() })
         engine.stop()
     }
 
@@ -81,7 +85,10 @@ class MetronomeEngineTest {
         val beats = mutableListOf<Int>()
         lateinit var engine: MetronomeEngine
         engine = MetronomeEngine(
-            onTick = { beats += engine.currentBeat.value },
+            // AU-M5: the beat arrives with the tick; the test reads it
+            // from the callback, not from currentBeat (which the engine
+            // now sets only after onTick returns).
+            onTick = { beat -> beats += beat },
             clock = { testScheduler.currentTime + offset },
             scope = backgroundScope,
         )

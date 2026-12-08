@@ -99,6 +99,53 @@ class AndroidVoiceOutputEngineTest {
         verify { focus.acquire(); focus.release() }
     }
 
+    @Test fun `flowBarDelayMs waits until the absolute deadline and never goes negative`() {
+        assertEquals(500L, flowBarDelayMs(anchorMs = 1_000, index = 2, periodMs = 500.0, nowMs = 1_500))
+        assertEquals(0L, flowBarDelayMs(anchorMs = 1_000, index = 2, periodMs = 500.0, nowMs = 2_500))
+        assertEquals(0L, flowBarDelayMs(anchorMs = 1_000, index = 0, periodMs = 500.0, nowMs = 1_000))
+    }
+
+    @Test fun `flowBarOverrunMs is zero on time and counts the stretch past the bar end`() {
+        assertEquals(0L, flowBarOverrunMs(anchorMs = 1_000, periodMs = 500.0, endMs = 3_000))
+        assertEquals(400L, flowBarOverrunMs(anchorMs = 1_000, periodMs = 500.0, endMs = 3_400))
+        assertEquals(0L, flowBarOverrunMs(anchorMs = 1_000, periodMs = 500.0, endMs = 2_500))
+    }
+
+    @Test fun `on-time flow bar records zero overrun`() = runTest {
+        val engine = engine()
+        engine.speakFlowBar(List(4) { "word" to 1f }, 60)
+        runCurrent()
+        repeat(4) {
+            progress.captured.onDone(spoken.last().third)
+            runCurrent()
+            advanceTimeBy(1_000)
+            runCurrent()
+        }
+        assertFalse(engine.isSpeaking.value)
+        assertEquals(0L, engine.lastFlowBarOverrunMs.value)
+    }
+
+    @Test fun `late final chunk records the bar overrun instead of hiding it`() = runTest {
+        val engine = engine()
+        engine.speakFlowBar(List(4) { "word" to 1f }, 60)
+        runCurrent()
+        // Chunks 0-2 complete on their deadlines (0/1000/2000 ms).
+        repeat(3) {
+            progress.captured.onDone(spoken.last().third)
+            runCurrent()
+            advanceTimeBy(1_000)
+            runCurrent()
+        }
+        // Chunk 3 speaks at 3000; hold its completion 500 ms past the
+        // 4000 ms bar end, then complete it.
+        advanceTimeBy(1_500)
+        runCurrent()
+        progress.captured.onDone(spoken.last().third)
+        runCurrent()
+        assertFalse(engine.isSpeaking.value)
+        assertEquals(500L, engine.lastFlowBarOverrunMs.value)
+    }
+
     @Test fun `stop cancels pending beats and ignores stale speech callbacks`() = runTest {
         val engine = engine()
         val bar = List(4) { "word" to 1f }

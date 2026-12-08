@@ -3,9 +3,13 @@
 
 package com.sovereign.lexiforge.voice
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Bundle
@@ -30,11 +34,110 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToLong
 
+/**
+ * AU-M6: milliseconds to wait before flow-bar chunk [index] may start,
+ * from the absolute bar anchor. Never negative: a chunk whose deadline
+ * already passed starts immediately instead of accumulating lateness
+ * into the next chunk. Pure function, unit-tested.
+ */
+internal fun flowBarDelayMs(anchorMs: Long, index: Int, periodMs: Double, nowMs: Long): Long =
+    maxOf(0L, (anchorMs + (index * periodMs)).roundToLong() - nowMs)
+
+/**
+ * AU-M6: how far past the 4-beat bar end [endMs] landed; 0 when the bar
+ * ended on time. The bar never truncates words to meet the deadline —
+ * whether a long chunk should be cut short is Glenn's call — so the
+ * stretch is measured here (see [AndroidVoiceOutputEngine.lastFlowBarOverrunMs])
+ * instead of silently absorbed. Pure function, unit-tested.
+ */
+internal fun flowBarOverrunMs(anchorMs: Long, periodMs: Double, endMs: Long): Long =
+    maxOf(0L, endMs - (anchorMs + (4 * periodMs)).roundToLong())
+
+/**
+ * AU-M7: audio route-change handling for the voice engines. Two halves:
+ * - `ACTION_AUDIO_BECOMING_NOISY` (headphones unplugged): the [onBecomingNoisy]
+ *   callback fires — the input engine stops listening and the output
+ *   engine stops speaking, instead of continuing on the speaker.
+ * - [AudioDeviceCallback]: device adds/removes are reported through
+ *   [onDeviceChanged] with the current output set, so a Bluetooth
+ *   connect/disconnect mid-turn is visible in the debug log. Explicit
+ *   routing (`setCommunicationDevice`) is deliberately NOT done here:
+ *   SpeechRecognizer and TTS use the system route, and this app has no
+ *   voice-call mode that would need to steer it.
+ *
+ * Registration is idempotent and every platform call is wrapped in
+ * [runCatching]: under a plain-JVM unit test there is no Looper and the
+ * framework stubs throw, so a failed registration degrades to "no route
+ * monitoring" instead of crashing the engine.
+ */
+internal class AudioRouteMonitor(
+    private val context: Context,
+    private val onBecomingNoisy: () -> Unit,
+    private val onDeviceChanged: (List<AudioDeviceInfo>) -> Unit = {},
+) {
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) onBecomingNoisy()
+        }
+    }
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(devices: Array<out AudioDeviceInfo>) = reportDevices()
+        override fun onAudioDevicesRemoved(devices: Array<out AudioDeviceInfo>) = reportDevices()
+        private fun reportDevices() {
+            runCatching {
+                onDeviceChanged(audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList())
+            }
+        }
+    }
+    private var registered = false
+
+    fun register() {
+        if (registered) return
+        runCatching {
+            context.registerReceiver(
+                noisyReceiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            )
+            // Null handler: the framework delivers device callbacks on the
+            // main thread. No Handler is constructed here — under a plain
+            // JVM unit test Looper.getMainLooper() is null and building one
+            // would throw.
+            audioManager.registerAudioDeviceCallback(deviceCallback, null)
+            registered = true
+        }
+    }
+
+    fun unregister() {
+        if (!registered) return
+        registered = false
+        runCatching { context.unregisterReceiver(noisyReceiver) }
+        runCatching { audioManager.unregisterAudioDeviceCallback(deviceCallback) }
+    }
+}
+
 class AndroidVoiceInputEngine internal constructor(
     private val context: Context,
     private val isRecognitionAvailable: () -> Boolean,
     private val recognizerFactory: () -> SpeechRecognizer,
     private val intentFactory: (preferOffline: Boolean) -> Intent,
+    // AU-M7: route monitor factory, injected for tests. The default builds
+    // the real monitor lazily (creation can throw under a plain-JVM unit
+    // test, where getSystemService is a stub — the runCatching degrades to
+    // "no route monitoring" and existing tests are unaffected).
+    private val routeMonitorFactory: (onBecomingNoisy: () -> Unit) -> AudioRouteMonitor? = { onNoisy ->
+        runCatching {
+            AudioRouteMonitor(
+                context,
+                onBecomingNoisy = onNoisy,
+                onDeviceChanged = { devices ->
+                    if (BuildConfig.DEBUG) {
+                        Log.d("LexiForgeFlow", "audio route changed: ${devices.size} output device(s)")
+                    }
+                },
+            )
+        }.getOrNull()
+    },
 ) : VoiceInputEngine {
     constructor(context: Context) : this(
         context = context,
@@ -112,6 +215,9 @@ class AndroidVoiceInputEngine internal constructor(
 
     private var recognizer: SpeechRecognizer? = null
     private var sessionToken: Int = 0
+    // AU-M7: route monitor for this listening session, created lazily on
+    // the first startListening (see the factory above).
+    private var routeMonitor: AudioRouteMonitor? = null
 
     override fun startListening(onFinalResult: (String) -> Unit, onError: (String) -> Unit) {
         stopListening()
@@ -123,6 +229,11 @@ class AndroidVoiceInputEngine internal constructor(
             onError("Speech recognition is not available on this device.")
             return
         }
+        // AU-M7: headphones unplugged mid-turn stops the mic instead of
+        // continuing on the speaker; device changes are reported to the
+        // debug log by the monitor's onDeviceChanged.
+        if (routeMonitor == null) routeMonitor = routeMonitorFactory { stopListening() }
+        routeMonitor?.register()
         startAttempt(
             preferOffline = true,
             allowOfflineFallback = true,
@@ -221,6 +332,10 @@ class AndroidVoiceInputEngine internal constructor(
 
     private fun tearDownRecognizer() {
         sessionToken++
+        // AU-M7: the session ended (results, error, or explicit stop via
+        // stopListening's own path) — the route monitor goes with it.
+        // Idempotent: unregister is a no-op when not registered.
+        routeMonitor?.unregister()
         val current = recognizer
         recognizer = null
         if (current != null) {
@@ -233,6 +348,9 @@ class AndroidVoiceInputEngine internal constructor(
         _isListening.value = false
         _isReconnecting.value = false
         _audioLevel.value = 0f
+        // AU-M7: see tearDownRecognizer — unregister here too, because
+        // this path tears the recognizer down inline instead of calling it.
+        routeMonitor?.unregister()
         val current = recognizer
         sessionToken++
         recognizer = null
@@ -316,6 +434,11 @@ class AndroidVoiceOutputEngine internal constructor(
     private val onFocusDenied: (String) -> Unit = {},
     private val clock: () -> Long = { SystemClock.elapsedRealtime() },
     scope: CoroutineScope? = null,
+    // AU-M7: app Context (public constructor only) so the engine can own
+    // a route monitor; tests use the internal constructor with no Context
+    // and no monitor. routeMonitor is injectable for tests.
+    private val context: Context? = null,
+    routeMonitor: AudioRouteMonitor? = null,
 ) : VoiceOutputEngine {
     constructor(
         context: Context,
@@ -329,6 +452,7 @@ class AndroidVoiceOutputEngine internal constructor(
         paramsFactory = { volume -> Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume) } },
         onFlowStart = onFlowStart,
         onFocusDenied = onFocusDenied,
+        context = context,
     )
 
     private val ownsScope = scope == null
@@ -341,6 +465,18 @@ class AndroidVoiceOutputEngine internal constructor(
     override val isSpeaking: StateFlow<Boolean> = _isSpeaking
     private val _ttsError = MutableStateFlow<String?>(null)
     override val ttsError: StateFlow<String?> = _ttsError
+    /**
+     * AU-M6: how far past the 4-beat bar end the last completed flow bar
+     * landed, in ms; 0 when it ended on time. The bar never truncates
+     * words to meet the deadline (that cut is Glenn's call), so the
+     * stretch is measured, not hidden. 0 before any bar completes.
+     */
+    private val _lastFlowBarOverrunMs = MutableStateFlow(0L)
+    val lastFlowBarOverrunMs: StateFlow<Long> = _lastFlowBarOverrunMs
+    // AU-M7: route monitor (app-scoped: registered in init, unregistered
+    // in release). Created lazily here when a Context is available; tests
+    // construct without one and get no monitor.
+    private var audioRouteMonitor: AudioRouteMonitor? = routeMonitor
     private val pending = ArrayDeque<() -> Unit>()
     private var ttsReady = false
     private var initializationFailed = false
@@ -372,6 +508,29 @@ class AndroidVoiceOutputEngine internal constructor(
         focus.onTransientLoss = { engineScope.launch { soundscape.setExternalAudioActive(true); pauseForTransientLoss() } }
         focus.onGain = { engineScope.launch { soundscape.setExternalAudioActive(false); resumeAfterGain() } }
         focus.onDuckChanged = { engineScope.launch { reapplyVolumeForDuck() } }
+        // AU-M7: headphones unplugged mid-speech stops playback instead
+        // of continuing on the speaker; Bluetooth connect/disconnect is
+        // reported to the debug log. The monitor is app-scoped (this
+        // engine is created once in LexiForgeApp), so it registers here
+        // and unregisters in release().
+        val ctx = context
+        if (audioRouteMonitor == null && ctx != null) {
+            audioRouteMonitor = runCatching {
+                AudioRouteMonitor(
+                    ctx,
+                    onBecomingNoisy = { stop() },
+                    onDeviceChanged = { devices ->
+                        if (BuildConfig.DEBUG) {
+                            Log.d(
+                                "LexiForgeFlow",
+                                "audio route changed: ${devices.joinToString { "${it.type}:${it.productName}" }}",
+                            )
+                        }
+                    },
+                )
+            }.getOrNull()
+        }
+        audioRouteMonitor?.register()
         tts = ttsFactory { status ->
             if (status == TextToSpeech.SUCCESS && ::tts.isInitialized) {
                 val available = runCatching { tts.availableLanguages }
@@ -635,8 +794,10 @@ class AndroidVoiceOutputEngine internal constructor(
                 try {
                     val period = 60_000.0 / tempo
                     chunks.forEachIndexed { index, (text, rate) ->
-                        val remaining = anchor + (index * period).roundToLong() - clock()
-                        if (remaining > 0) delay(remaining)
+                        // AU-M6: absolute-deadline pacing via the pure
+                        // flowBarDelayMs — a late chunk starts immediately
+                        // instead of pushing lateness into the next slot.
+                        delay(flowBarDelayMs(anchor, index, period, clock()))
                         _activeBeatIndex.value = index
                         if (text.isNotBlank()) {
                             val completion = CompletableDeferred<Unit>()
@@ -649,8 +810,14 @@ class AndroidVoiceOutputEngine internal constructor(
                             flowCompletion = null
                         }
                     }
-                    val remaining = anchor + (4 * period).roundToLong() - clock()
-                    if (remaining > 0) delay(remaining)
+                    delay(flowBarDelayMs(anchor, 4, period, clock()))
+                    // AU-M6: measure the stretch — a long final chunk can
+                    // land past the bar end. Recorded, never truncated.
+                    val overrunMs = flowBarOverrunMs(anchor, period, clock())
+                    _lastFlowBarOverrunMs.value = overrunMs
+                    if (overrunMs > 0 && BuildConfig.DEBUG) {
+                        Log.d("LexiForgeFlow", "flow bar overran by ${overrunMs}ms (bar end anchor+4*period)")
+                    }
                 } finally {
                     if (session == token) finish()
                 }
@@ -693,6 +860,8 @@ class AndroidVoiceOutputEngine internal constructor(
 
     override fun release() {
         stop()
+        // AU-M7: app-scoped route monitor goes with the engine.
+        audioRouteMonitor?.unregister()
         ttsReady = false
         initializationFailed = true
         if (::tts.isInitialized) tts.shutdown()
