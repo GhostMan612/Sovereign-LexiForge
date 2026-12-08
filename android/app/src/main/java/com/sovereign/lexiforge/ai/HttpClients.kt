@@ -50,6 +50,8 @@
 package com.sovereign.lexiforge.ai
 
 import kotlinx.coroutines.runBlocking
+import okhttp3.CertificatePinner
+import okhttp3.ConnectionSpec
 import okhttp3.Headers
 import okhttp3.Interceptor
 import okhttp3.MediaType
@@ -91,8 +93,97 @@ import java.util.concurrent.TimeUnit
  * the derived clients, not on the shared instance.
  */
 object HttpClients {
-    /** The single shared instance: one connection pool for the whole app. */
-    val shared: OkHttpClient by lazy { OkHttpClient.Builder().build() }
+    /**
+     * Product User-Agent (T1-8 / OE-m9). Sent on every request that does
+     * not already carry one; the download engine's per-request token
+     * ([com.sovereign.lexiforge.ai.download.ResumableDownloadEngine.DEFAULT_USER_AGENT])
+     * is preserved. Must track `versionName` in android/app/build.gradle.kts.
+     */
+    const val USER_AGENT = "Sovereign-LexiForge-ETL/0.2.0-alpha"
+
+    /**
+     * T1-1 (LX-1 / SE-m1): SPKI pins for the two TLS hosts the app talks
+     * to — huggingface.co (all three GGUF tiers, resolve/main) and
+     * api.openai.com (cloud chat completions). Pins are the issuing
+     * *intermediates*, not the leaves: leaves rotate (90 days for
+     * OpenAI, ~6 months for HF) and an intermediate pin survives a leaf
+     * rotation, while a leaf pin would go stale on the next renewal.
+     *
+     * Verified live 8 Dec 2026 from Certificate Transparency
+     * (CertSpotter + crt.sh), each intermediate fetched from its leaf's
+     * AIA CA-Issuers URL with its SHA-256 SPKI computed locally; the
+     * computation was cross-checked 8/8 against CertSpotter's
+     * independent pubkey_sha256 values. Direct `openssl s_client`
+     * verification was impossible from this VM (egress MITMs TLS and
+     * direct TCP/443 is blocked) — re-verify from a non-MITM network
+     * before release. Fail-closed: an unpinned chain throws
+     * SSLPeerUnverifiedException ("Certificate pinning failure!").
+     *
+     * huggingface.co serves leaves under two Amazon intermediates, so
+     * both are pinned. api.openai.com (Cloudflare edge) serves leaves
+     * under four live intermediates — two CAs (Let's Encrypt, Google
+     * Trust Services) x RSA/ECDSA — so all four are pinned; pinning
+     * only two would be a coin-flip on which edge cert is served. A
+     * re-issue under a *new* intermediate fails closed until the pins
+     * are refreshed — that is the intended cost of pinning, and it is
+     * loud (handshake failure), never silent.
+     */
+    private val certificatePinner: CertificatePinner = CertificatePinner.Builder()
+        .add(
+            "huggingface.co",
+            // Amazon RSA 2048 M01.
+            "sha256/DxH4tt40L+eduF6szpY6TONlxhZhBd+pJ9wbHlQ2fuw=",
+            // Amazon RSA 2048 M04.
+            "sha256/G9LNNAql897egYsabashkzUCTEJkWBzgoEtk8X/678c=",
+        )
+        .add(
+            "api.openai.com",
+            // Let's Encrypt YR2 (RSA leaf).
+            "sha256/nWN7PSep5XDQdge5zK24CnCRXHr3KvzhKEGxsdqCX9E=",
+            // Let's Encrypt YE2 (ECDSA leaf).
+            "sha256/s/tdAOmUzd8syaTuqfgGvFcn6DzA5Cmb+Vby1ST+U3Y=",
+            // Google Trust Services WR1 (RSA leaf).
+            "sha256/yDu9og255NN5GEf+Bwa9rTrqFQ0EydZ0r1FCh9TdAW4=",
+            // Google Trust Services WE1 (ECDSA leaf).
+            "sha256/kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=",
+        )
+        .build()
+
+    /**
+     * T1-8 (OE-m9): adds [USER_AGENT] when the request carries no
+     * User-Agent yet. Application interceptor on [shared], so every
+     * derived client inherits it via `newBuilder()`.
+     */
+    private val userAgentInterceptor = Interceptor { chain ->
+        val request = chain.request()
+        if (request.header("User-Agent") == null) {
+            chain.proceed(
+                request.newBuilder().header("User-Agent", USER_AGENT).build(),
+            )
+        } else {
+            chain.proceed(request)
+        }
+    }
+
+    /**
+     * The single shared instance: one connection pool for the whole app.
+     *
+     * T1-1: TLS is restricted to [ConnectionSpec.MODERN_TLS] (TLS 1.2+
+     * with modern ciphers; no SSLv3/TLS 1.0/1.1, no RC4/3DES) and the
+     * hosts above are certificate-pinned. [ConnectionSpec.CLEARTEXT]
+     * stays in the list only so JVM unit tests can drive derived clients
+     * against plain-HTTP MockWebServer; on-device cleartext is already
+     * impossible — the manifest sets `usesCleartextTraffic="false"` and
+     * the network security config forbids it with no exceptions — so
+     * this does not open a cleartext path in production.
+     */
+    val shared: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.CLEARTEXT))
+            .certificatePinner(certificatePinner)
+            .addInterceptor(userAgentInterceptor)
+            .build()
+    }
 
     /** Cloud chat-completions client: 30 s connect, 120 s read/write, 180 s call. */
     fun cloud(shared: OkHttpClient = HttpClients.shared): OkHttpClient =
