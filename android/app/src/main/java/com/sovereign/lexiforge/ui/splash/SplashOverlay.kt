@@ -6,7 +6,7 @@ package com.sovereign.lexiforge.ui.splash
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -198,6 +198,9 @@ fun SplashOverlay(
     // before the Ready fade below, so the overlay's own transition stays
     // visible instead of playing behind the system splash.
     onSplashGateEvaluated: () -> Unit,
+    // GX-m10: system reduce-motion (ANIMATOR_DURATION_SCALE == 0) — the
+    // Ready fade below is skipped outright.
+    reduceMotion: Boolean = false,
 ) {
     var alpha by remember { mutableFloatStateOf(1f) }
     var ready by rememberSaveable { mutableStateOf(false) }
@@ -247,15 +250,25 @@ fun SplashOverlay(
                 ready = true
                 checking = false
                 delay(450L)
-                // PF-6: measure the fade itself (420 ms tween) — the TTFD
-                // log in MainActivity fires when the splash is gone; this
-                // line separates fade cost from readiness-gate cost.
-                val fadeStartMs = SystemClock.uptimeMillis()
-                Animatable(1f).animateTo(0f, animationSpec = tween(420)) { alpha = value }
-                Log.d(
-                    "LexiForgeStartup",
-                    "Splash fade: ${StartupTiming.elapsedMs(fadeStartMs, SystemClock.uptimeMillis())}ms (420ms tween)",
-                )
+                // PF-6: measure the fade itself — the TTFD log in
+                // MainActivity fires when the splash is gone; this line
+                // separates fade cost from readiness-gate cost. GX-m13:
+                // the fade is a critically-damped spring (no overshoot
+                // past alpha 0), not the old fixed 420 ms tween. GX-m10:
+                // with reduce-motion on there is no fade at all.
+                if (reduceMotion) {
+                    Log.d("LexiForgeStartup", "Splash fade: skipped (reduce motion)")
+                } else {
+                    val fadeStartMs = SystemClock.uptimeMillis()
+                    Animatable(1f).animateTo(
+                        0f,
+                        animationSpec = spring(stiffness = 120f, dampingRatio = 1f),
+                    ) { alpha = value }
+                    Log.d(
+                        "LexiForgeStartup",
+                        "Splash fade: ${StartupTiming.elapsedMs(fadeStartMs, SystemClock.uptimeMillis())}ms (spring fade)",
+                    )
+                }
                 onDone()
             }
             is SplashReadiness.Failed -> {

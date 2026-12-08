@@ -16,12 +16,11 @@ import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -81,6 +80,7 @@ import com.sovereign.lexiforge.ui.theme.SovereignLexiForgeTheme
 import com.sovereign.lexiforge.ui.voice.VoiceOrbHalo
 import com.sovereign.lexiforge.ui.voice.VoiceOrbOverlay
 import com.sovereign.lexiforge.util.JankStatsTracker
+import com.sovereign.lexiforge.util.isReduceMotionEnabled
 import kotlinx.coroutines.flow.MutableStateFlow
 
 enum class LexiTab(val label: String) {
@@ -253,19 +253,14 @@ fun LexiForgeRoot(
     val speaking by app.voiceOutput.isSpeaking.collectAsStateWithLifecycle()
     val ttsError by app.voiceOutput.ttsError.collectAsStateWithLifecycle()
 
-    val orbTransition = rememberInfiniteTransition(label = "voice-orb")
-    val halo by orbTransition.animateFloat(
-        initialValue = 0.55f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "idle-halo",
-    )
-    val ring by orbTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Restart),
-        label = "active-ring",
-    )
+    // GX-m10: honour the system reduce-motion setting
+    // (ANIMATOR_DURATION_SCALE == 0): the orb's decorative infinite
+    // transitions stay static. Read once — a change needs an activity
+    // restart to take effect. The flag is passed down to SplashOverlay
+    // and EtymologyMapScreen so their decorative motion is gated too.
+    val appContext = LocalContext.current
+    val reduceMotion = remember(appContext) { appContext.isReduceMotionEnabled() }
+    val (halo, ring) = rememberOrbMotion(reduceMotion)
 
     // GX-P1: tag JankStats frames with the active tab (fires on first
     // composition too, so the initial DOSSIER tab is tagged).
@@ -307,15 +302,23 @@ fun LexiForgeRoot(
         onDispose { app.voiceTurnCanceller = null }
     }
 
+    val activity = LocalContext.current as? Activity
+
     // P4: after process death showSplash restores as false, so the overlay
     // never composes and its gate verdict never fires — release the system
     // splash here instead, or the installSplashScreen keep-condition would
     // hold it forever. Idempotent: onSplashGateEvaluated only sets a boolean.
     LaunchedEffect(showSplash) {
-        if (!showSplash) onSplashGateEvaluated()
+        if (!showSplash) {
+            onSplashGateEvaluated()
+            // GX-m1: the Compose content is up (opaque Scaffold) and the
+            // splash is gone, so the opaque #0B0D12 windowBackground is a
+            // redundant full-screen layer every frame. Clear it; the splash
+            // theme's windowBackground still covers cold start.
+            activity?.window?.setBackgroundDrawable(null)
+        }
     }
 
-    val activity = LocalContext.current as? Activity
     LaunchedEffect(Unit) {
         if (BuildConfig.DEBUG) {
             activity?.intent?.getStringExtra("ai_prompt")?.takeIf { it.isNotBlank() }?.let { prompt ->
@@ -394,8 +397,8 @@ fun LexiForgeRoot(
                 // lambdas read inside Draw only — no recomposition per frame.
                 VoiceOrbHalo(
                     level = { voiceState.audioLevel },
-                    halo = { halo },
-                    ring = { ring },
+                    halo = halo,
+                    ring = ring,
                     isActive = { voiceState.isListening || speaking },
                     modifier = Modifier.size(78.dp),
                 )
@@ -442,6 +445,7 @@ fun LexiForgeRoot(
                         activeTab = LexiTab.DOSSIER
                     },
                     onGestureActive = onGestureActive,
+                    reduceMotion = reduceMotion,
                 )
                 LexiTab.MINDMAP -> MindMapStudioScreen(
                     vm = studioVm,
@@ -497,8 +501,45 @@ fun LexiForgeRoot(
                         settingsOpen = true
                     },
                     onSplashGateEvaluated = onSplashGateEvaluated,
+                    reduceMotion = reduceMotion,
                 )
             }
         }
     }
+}
+
+/**
+ * GX-m13 + GX-m10: the orb's idle halo pulse and active ring, as lambdas
+ * read inside Draw only (see VoiceOrbHalo) so the motion never
+ * recomposes. Springs, not the fixed 1600/900 ms tweens — the third
+ * spring site in the app (the etymology bloom pulse was the first). The
+ * ring is critically damped (dampingRatio 1f): a spring overshoot would
+ * push its alpha negative. With reduce-motion on, both values are static
+ * and no infinite transition is created at all. The branch is stable:
+ * reduceMotion is read once in the caller and never changes during the
+ * activity lifetime.
+ */
+@Composable
+private fun rememberOrbMotion(reduceMotion: Boolean): Pair<() -> Float, () -> Float> {
+    if (reduceMotion) return { 1f } to { 0f }
+    val orbTransition = rememberInfiniteTransition(label = "voice-orb")
+    val halo by orbTransition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            spring(stiffness = 120f, dampingRatio = 0.7f),
+            RepeatMode.Reverse,
+        ),
+        label = "idle-halo",
+    )
+    val ring by orbTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            spring(stiffness = 300f, dampingRatio = 1f),
+            RepeatMode.Restart,
+        ),
+        label = "active-ring",
+    )
+    return { halo } to { ring }
 }

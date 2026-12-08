@@ -93,10 +93,10 @@ class SoundscapeManager(private val context: Context) {
     fun playNodeBloom(depth: Int) = playRaw("sfx_node_bloom", rate = (0.95f + depth * 0.08f).coerceAtMost(1.4f))
     fun playPinSnap() = playRaw("sfx_pin_snap")
     fun playSyllableTick() = playRaw("sfx_syllable_tick", volume = 0.45f)
-    fun playMetronomeTick(isDownbeat: Boolean) = playRaw(
+    fun playMetronomeTick(beat: Int) = playRaw(
         "sfx_syllable_tick",
-        rate = if (isDownbeat) 1.35f else 1.0f,
-        volume = if (isDownbeat) 0.65f else 0.45f,
+        rate = if (beat == 0) 1.35f else 1.0f,
+        volume = if (beat == 0) 0.65f else 0.45f,
         // A late loaded tick is no longer on the beat (and could arrive after Pause).
         queueIfLoading = false,
     )

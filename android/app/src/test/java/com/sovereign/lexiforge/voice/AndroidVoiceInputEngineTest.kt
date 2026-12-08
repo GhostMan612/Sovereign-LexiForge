@@ -3,8 +3,12 @@
 
 package com.sovereign.lexiforge.voice
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
@@ -14,6 +18,7 @@ import io.mockk.slot
 import io.mockk.verify
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -397,5 +402,72 @@ class AndroidVoiceInputEngineTest {
         assertEquals(0f, engine.audioLevel.value, 0f)
         engine.release()
         assertFalse(engine.isListening.value)
+    }
+
+    // AU-M7: headphones unplugged mid-turn stops the mic instead of
+    // continuing on the speaker.
+    @Test fun `becoming noisy stops listening and unregisters the route monitor`() {
+        val context = mockk<Context>(relaxed = true)
+        val monitor = mockk<AudioRouteMonitor>(relaxed = true)
+        var noisyCallback: (() -> Unit)? = null
+        val listeners = mutableListOf<RecognitionListener>()
+        val engine = AndroidVoiceInputEngine(
+            context = context,
+            isRecognitionAvailable = { true },
+            recognizerFactory = {
+                val sr = mockk<SpeechRecognizer>(relaxed = true)
+                val listenerSlot = slot<RecognitionListener>()
+                every { sr.setRecognitionListener(capture(listenerSlot)) } answers {
+                    listeners += listenerSlot.captured
+                }
+                sr
+            },
+            intentFactory = { mockk<Intent>(relaxed = true) },
+            routeMonitorFactory = { cb -> noisyCallback = cb; monitor },
+        )
+        engine.startListening({}, {})
+        assertNotNull(noisyCallback)
+        verify { monitor.register() }
+        listeners.single().onReadyForSpeech(null)
+        assertTrue(engine.isListening.value)
+        noisyCallback?.invoke()
+        assertFalse(engine.isListening.value)
+        verify { monitor.unregister() }
+    }
+
+    // AU-M7: the monitor itself — noisy broadcast fires, other broadcasts
+    // do not, and device add/remove reports the current output set.
+    @Test fun `route monitor reports becoming noisy and device changes`() {
+        val context = mockk<Context>(relaxed = true)
+        val audioManager = mockk<AudioManager>(relaxed = true)
+        every { context.getSystemService(Context.AUDIO_SERVICE) } returns audioManager
+        val receiverSlot = slot<BroadcastReceiver>()
+        every { context.registerReceiver(capture(receiverSlot), any()) } returns null
+        val callbackSlot = slot<AudioDeviceCallback>()
+        every { audioManager.registerAudioDeviceCallback(capture(callbackSlot), null) } just Runs
+        var noisy = false
+        val changed = mutableListOf<List<AudioDeviceInfo>>()
+        val monitor = AudioRouteMonitor(
+            context,
+            onBecomingNoisy = { noisy = true },
+            onDeviceChanged = { changed += it },
+        )
+        monitor.register()
+        verify { context.registerReceiver(any(), any()) }
+        verify { audioManager.registerAudioDeviceCallback(any(), null) }
+        val other = mockk<Intent>()
+        every { other.action } returns Intent.ACTION_HEADSET_PLUG
+        receiverSlot.captured.onReceive(context, other)
+        assertFalse(noisy)
+        val noisyIntent = mockk<Intent>()
+        every { noisyIntent.action } returns AudioManager.ACTION_AUDIO_BECOMING_NOISY
+        receiverSlot.captured.onReceive(context, noisyIntent)
+        assertTrue(noisy)
+        callbackSlot.captured.onAudioDevicesAdded(emptyArray())
+        callbackSlot.captured.onAudioDevicesRemoved(emptyArray())
+        assertEquals(listOf(emptyList<AudioDeviceInfo>(), emptyList()), changed)
+        monitor.unregister()
+        verify { context.unregisterReceiver(receiverSlot.captured) }
+        verify { audioManager.unregisterAudioDeviceCallback(callbackSlot.captured) }
     }
 }

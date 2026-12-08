@@ -176,6 +176,9 @@ fun EtymologyMapScreen(
     onOpenDossier: (String) -> Unit,
     // GX-P1: transform gestures tag JankStats frames "Gesture=active".
     onGestureActive: () -> Unit = {},
+    // GX-m10: system reduce-motion (ANIMATOR_DURATION_SCALE == 0) — the
+    // bloom pulse below is skipped outright.
+    reduceMotion: Boolean = false,
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
     // P5: the sealed UiState is resolved exhaustively here — Loading shows
@@ -198,7 +201,9 @@ fun EtymologyMapScreen(
     val pulse = remember { Animatable(1f) }
 
     LaunchedEffect(content.bloomedCousins.size) {
-        if (content.bloomedCousins.isNotEmpty()) {
+        // GX-m10: no decorative pulse when the system reduce-motion
+        // setting is on.
+        if (!reduceMotion && content.bloomedCousins.isNotEmpty()) {
             pulse.animateTo(1.28f, spring(stiffness = 420f, dampingRatio = 0.45f))
             pulse.animateTo(1f, spring(stiffness = 260f, dampingRatio = 0.7f))
         }
