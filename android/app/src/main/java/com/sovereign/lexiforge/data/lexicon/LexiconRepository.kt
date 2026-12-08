@@ -1859,7 +1859,7 @@ class LexiconRepository internal constructor(
                              WHERE d.word_id_a IN ($placeholders) OR d.word_id_b IN ($placeholders))
                          ${excludedClause(excludedWordIds, "lexicon_fts.word_id")}
                        LIMIT 40""",
-                    (arrayOf(phrase, wordId.value.toString(), normalizeLookupLemma(lemma)) + unionArgs + excludedArgs).toTypedArray(),
+                    (listOf(phrase, wordId.value.toString(), normalizeLookupLemma(lemma)) + unionArgs + excludedArgs).toTypedArray(),
                 ).use { c ->
                     while (c.moveToNext()) {
                         out += UnlinkedMention(WordId(c.getLong(0)), c.getString(1).orEmpty(), c.getString(2).orEmpty())

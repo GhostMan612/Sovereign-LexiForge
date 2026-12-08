@@ -895,8 +895,8 @@ class DossierViewModel internal constructor(
      */
     private suspend fun refreshBacklinks(dossier: WordDossier, filter: BacklinkFilterUiState) {
         _uiState.update { it.withContent { copy(backlinksLoading = true) } }
-        val loaded: BacklinkLoad?
-        val failure: Exception?
+        var loaded: BacklinkLoad?
+        var failure: Exception?
         try {
             loaded = withContext(ioDispatcher) { loadBacklinks(dossier, filter) }
             failure = null
