@@ -485,6 +485,10 @@ def build(schema: Path, out: Path) -> Path:
         conn.commit()
         finalize_db(conn)
     except BaseException:
+        # Windows cannot unlink a DB held by an open connection (WinError 32);
+        # close before removing the partial build (the finally close below
+        # is then a no-op).
+        conn.close()
         tmp_out.unlink(missing_ok=True)
         raise
     finally:

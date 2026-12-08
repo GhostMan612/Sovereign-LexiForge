@@ -2383,6 +2383,7 @@ def run_staged_build(
     # the try so the failure path can always close/unlink it.
     dead_letter_path = out.with_name(out.name + ".dead-letter.jsonl")
     dead_letter: DeadLetter | None = None
+    conn: sqlite3.Connection | None = None
     try:
         conn = sqlite3.connect(build_path)
         # SQ-m7: synchronous=OFF + journal_mode=MEMORY is safe ONLY on this
@@ -2454,6 +2455,13 @@ def run_staged_build(
         if dead_letter is not None:
             try:
                 dead_letter.close()
+            except Exception:
+                pass
+        # Windows cannot unlink a DB held by an open connection (WinError 32);
+        # close before removing the partial build.
+        if conn is not None:
+            try:
+                conn.close()
             except Exception:
                 pass
         dead_letter_path.unlink(missing_ok=True)
@@ -2654,6 +2662,7 @@ def build(args, freq_fn) -> None:
     # try so the failure path can always close/unlink it.
     dead_letter_path = args.out.with_name(args.out.name + ".dead-letter.jsonl")
     dead_letter: DeadLetter | None = None
+    conn: sqlite3.Connection | None = None
     try:
         # LC-M5: verify pinned input hashes before ingesting anything.
         pinned: dict[str, str] = {}
@@ -2722,6 +2731,13 @@ def build(args, freq_fn) -> None:
         if dead_letter is not None:
             try:
                 dead_letter.close()
+            except Exception:
+                pass
+        # Windows cannot unlink a DB held by an open connection (WinError 32);
+        # close before removing the partial build.
+        if conn is not None:
+            try:
+                conn.close()
             except Exception:
                 pass
         dead_letter_path.unlink(missing_ok=True)

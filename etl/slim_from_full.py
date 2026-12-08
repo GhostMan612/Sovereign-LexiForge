@@ -86,6 +86,7 @@ def main() -> None:
     tmp_db = args.out.with_name(args.out.name + ".tmp")
     if tmp_db.exists():
         tmp_db.unlink()
+    conn: sqlite3.Connection | None = None
     try:
         shutil.copyfile(args.full, tmp_db)
         # SQ-m6: autocommit connection — every write rides an explicit
@@ -101,6 +102,13 @@ def main() -> None:
         conn.close()
         tmp_db.replace(args.out)
     except BaseException:
+        # Windows cannot unlink a DB held by an open connection (WinError 32);
+        # close before removing the partial derivation.
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
         tmp_db.unlink(missing_ok=True)
         raise
 
