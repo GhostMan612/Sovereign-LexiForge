@@ -157,6 +157,9 @@ fun WordDossierScreen(
 
         Spacer(Modifier.height(12.dp))
         if (showLoading) Text("Loading…", color = InkMuted, fontSize = 13.sp)
+        // W5 summary-first: the dossier header is already on screen while
+        // rhymes/ontology finish loading.
+        if (content.companionsLoading) Text("Loading rhymes & related words…", color = InkMuted, fontSize = 13.sp)
         errorMessage?.let { Text(it, color = DoubletCoral, fontSize = 13.sp) }
         content.companionNote?.let { Text(it, color = LivingGold, fontSize = 13.sp) }
         content.ttsError?.let { Text(it, color = DoubletCoral, fontSize = 13.sp) }
@@ -278,6 +281,15 @@ fun WordDossierScreen(
             if (content.query.isBlank()) {
                 Spacer(Modifier.height(14.dp))
                 ExploreSection(excludeWord = dossier.lemma, onSelect = vm::selectWord)
+            }
+
+            // W5 offline badge (Wikipedia's offline Toast, adapted):
+            // LexiForge dossiers are always served from the local lexicon,
+            // so the badge names the lexicon build date instead of a
+            // per-page save date.
+            content.offlineSavedAt?.let { savedAt ->
+                Spacer(Modifier.height(10.dp))
+                Text("Saved offline · lexicon built $savedAt", color = InkMuted, fontSize = 12.sp)
             }
 
             Spacer(Modifier.height(16.dp))

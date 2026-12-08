@@ -10,6 +10,9 @@ import androidx.lifecycle.SavedStateHandle
 import com.sovereign.lexiforge.data.lexicon.LexiconCursor
 import com.sovereign.lexiforge.data.lexicon.LexiconDatabase
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
+import com.sovereign.lexiforge.data.lexicon.OntologyNeighbor
+import com.sovereign.lexiforge.data.lexicon.RhymeMatch
+import com.sovereign.lexiforge.data.lexicon.RhymeTier
 import com.sovereign.lexiforge.data.lexicon.WordDossier
 import com.sovereign.lexiforge.data.lexicon.WordSense
 import com.sovereign.lexiforge.data.lexicon.WordId
@@ -447,7 +450,8 @@ class DossierViewModelTest {
 
     // S2: Turbine adoption — the cold-launch UiState sequence as an ordered
     // emission stream, not three separate `value` snapshots: initial
-    // (empty, not loading) -> loading -> Word of the Day loaded.
+    // (empty, not loading) -> loading -> summary-first Word of the Day
+    // (dossier present, companions still loading) -> final Word of the Day.
     @Test fun `cold launch emits initial then loading then Word of the Day via Turbine`() = runTest(testDispatcher) {
         val repo = buildRepository()
         try {
@@ -461,8 +465,13 @@ class DossierViewModelTest {
                 testScheduler.advanceUntilIdle()
                 val loading = awaitItem()
                 assertTrue(loading.isLoading)
+                val summary = awaitItem()
+                assertFalse(summary.isLoading)
+                assertTrue(summary.companionsLoading)
+                assertEquals("cordial", summary.dossier?.lemma)
                 val loaded = awaitItem()
                 assertFalse(loaded.isLoading)
+                assertFalse(loaded.companionsLoading)
                 assertEquals("cordial", loaded.dossier?.lemma)
                 assertEquals(8, loaded.starterSeedWords)
                 cancelAndIgnoreRemainingEvents()
@@ -474,7 +483,8 @@ class DossierViewModelTest {
 
     // S2: the selectWord transition as an ordered stream: the synchronous
     // query/word update (dossier still the old word, not loading) -> the
-    // loading state -> the new dossier. The 200 ms debounce collector
+    // loading state -> the summary-first publish (new dossier, companions
+    // still loading) -> the final dossier. The 200 ms debounce collector
     // fires during the advance but reloads nothing (word already matches,
     // dossier loaded), so no extra emission appears.
     @Test fun `selectWord emits query update then loading then the new dossier via Turbine`() = runTest(testDispatcher) {
@@ -486,7 +496,11 @@ class DossierViewModelTest {
                 awaitItem() // initial
                 testScheduler.advanceUntilIdle()
                 awaitItem() // loading (Word of the Day)
-                val wotd = awaitItem()
+                val wotdSummary = awaitItem() // summary-first Word of the Day
+                assertTrue(wotdSummary.companionsLoading)
+                assertEquals("cordial", wotdSummary.dossier?.lemma)
+                val wotd = awaitItem() // final Word of the Day
+                assertFalse(wotd.companionsLoading)
                 assertEquals("cordial", wotd.dossier?.lemma)
                 vm.selectWord("petrichor")
                 val picked = awaitItem()
@@ -496,8 +510,13 @@ class DossierViewModelTest {
                 testScheduler.advanceUntilIdle()
                 val loading = awaitItem()
                 assertTrue(loading.isLoading)
+                val summary = awaitItem() // summary-first: new dossier, companions pending
+                assertFalse(summary.isLoading)
+                assertTrue(summary.companionsLoading)
+                assertEquals("petrichor", summary.dossier?.lemma)
                 val loaded = awaitItem()
                 assertFalse(loaded.isLoading)
+                assertFalse(loaded.companionsLoading)
                 assertEquals("petrichor", loaded.dossier?.lemma)
                 cancelAndIgnoreRemainingEvents()
             }
@@ -538,5 +557,65 @@ class DossierViewModelTest {
         advanceUntilIdle()
         assertEquals("Changed definition.", vm.uiState.value.dossier?.senses?.firstOrNull()?.definition)
         verify(exactly = 2) { repo.lookupDossier("cordial") }
+    }
+
+    // W5: the offline-badge date formatter — ISO instants (with Z or an
+    // offset) become a short local date; null/blank/garbage yields null.
+    @Test fun `formatOfflineSavedDate parses ISO instants and rejects bad input`() {
+        val utc = java.time.ZoneId.of("UTC")
+        assertEquals("7 Dec 2026", formatOfflineSavedDate("2026-12-07T12:00:00Z", utc))
+        assertEquals("7 Dec 2026", formatOfflineSavedDate("2026-12-07T12:00:00+00:00", utc))
+        assertEquals("7 Dec 2026", formatOfflineSavedDate("2026-12-07T05:12:33.123456+00:00", utc))
+        assertNull(formatOfflineSavedDate(null, utc))
+        assertNull(formatOfflineSavedDate("", utc))
+        assertNull(formatOfflineSavedDate("not a date", utc))
+    }
+
+    // W5 summary-first: the cold-launch stream publishes the dossier
+    // header with companionsLoading=true and empty companions before the
+    // final publish fills rhymes/ontology and clears the flag; both
+    // publishes carry the offline save date from db_meta built_at.
+    @Test fun `summary-first publish shows dossier while companions load, then clears the flag`() = runTest(testDispatcher) {
+        val repo = mockk<LexiconRepository>()
+        every { repo.generation } returns MutableStateFlow(0L)
+        val dossier = WordDossier(
+            id = WordId(1), lemma = "cordial", pos = "adj", ipa = null, syllableText = "cor·dial",
+            syllableCount = 2, stressPattern = "10", firstEra = null, etymologySummary = null,
+            senses = listOf(WordSense(0, "Warm and friendly.", emptyList(), null)),
+            morphemes = emptyList(), doublets = emptyList(),
+        )
+        every { repo.wordOfTheDay(any()) } returns "cordial"
+        every { repo.lookupDossier(any()) } returns dossier
+        every { repo.findRhymes(any(), any(), any()) } returns
+            listOf(RhymeMatch(WordId(2), "fragile", 2, "10", RhymeTier.PERFECT))
+        every { repo.getOntology(any(), any()) } returns
+            listOf(OntologyNeighbor(WordId(3), "vigilant", "SYN"))
+        every { repo.starterSeedWordCount() } returns null
+        every { repo.peekQuarantineNotice() } returns null
+        every { repo.readMeta() } returns mapOf("built_at" to "2026-12-07T12:00:00Z")
+        val app = mockk<Application>(relaxed = true)
+        val vm = DossierViewModel(app, repo, testDispatcher, epochDayProvider = { 20_001L })
+        vm.uiState.test {
+            val initial = awaitItem()
+            assertNull(initial.dossier)
+            assertFalse(initial.isLoading)
+            testScheduler.advanceUntilIdle()
+            val loading = awaitItem()
+            assertTrue(loading.isLoading)
+            val summary = awaitItem()
+            assertFalse(summary.isLoading)
+            assertTrue(summary.companionsLoading)
+            assertEquals("cordial", summary.dossier?.lemma)
+            assertTrue(summary.rhymes.isEmpty())
+            assertTrue(summary.ontology.isEmpty())
+            assertEquals(formatOfflineSavedDate("2026-12-07T12:00:00Z"), summary.offlineSavedAt)
+            assertNotNull(summary.offlineSavedAt)
+            val loaded = awaitItem()
+            assertFalse(loaded.companionsLoading)
+            assertEquals(listOf("fragile"), loaded.rhymes.map { it.lemma })
+            assertEquals(listOf("vigilant"), loaded.ontology.map { it.lemma })
+            assertEquals(summary.offlineSavedAt, loaded.offlineSavedAt)
+            cancelAndIgnoreRemainingEvents()
+        }
     }
 }
