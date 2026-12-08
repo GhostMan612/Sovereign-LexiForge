@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -52,10 +53,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sovereign.lexiforge.R
+import com.sovereign.lexiforge.data.lexicon.UnlinkedMention
 import com.sovereign.lexiforge.ui.theme.DoubletCoral
 import com.sovereign.lexiforge.ui.theme.HairlineBorder
 import com.sovereign.lexiforge.ui.theme.InkMuted
@@ -98,6 +102,9 @@ fun WordDossierScreen(
     }
     val isSpeaking by voiceOutput.isSpeaking.collectAsStateWithLifecycle()
     var activeReadSection by remember(content.dossier?.lemma) { mutableStateOf<String?>(null) }
+    // L3: the backlink filter dialog opens from the Linked references
+    // section's filter button; dismissed state drops with the dialog.
+    var showBacklinkFilterDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(isSpeaking) {
         if (!isSpeaking) activeReadSection = null
@@ -391,7 +398,16 @@ fun WordDossierScreen(
 
             // W6: the remaining body sections, same model-driven loop as
             // above (the Read button above splits the two passes).
-            content.sections.filter { !it.isLead && it.anchor !in setOf(DossierAnchors.ETYMOLOGY, DossierAnchors.MEANINGS) }.forEach { section ->
+            // L3: the two backlink slots are count-gated here, not in
+            // buildDossierPage — the model always carries all nine fixed
+            // slots, and this filter drops the backlink sections (and
+            // their spacer) entirely when their list is empty, so a
+            // zero-count word pays no section at all (§1.5).
+            content.sections.filter { section ->
+                !section.isLead && section.anchor !in setOf(DossierAnchors.ETYMOLOGY, DossierAnchors.MEANINGS) &&
+                    !(section.anchor == DossierAnchors.LINKED_REFERENCES && content.linkedReferences.isEmpty()) &&
+                    !(section.anchor == DossierAnchors.UNLINKED_MENTIONS && content.unlinkedMentions.isEmpty())
+            }.forEach { section ->
                 Spacer(Modifier.height(16.dp))
                 when (section.anchor) {
                     DossierAnchors.MORPHEMES -> Section(section.title) {
@@ -423,8 +439,46 @@ fun WordDossierScreen(
                         Spacer(Modifier.height(8.dp))
                         WordChips(content.ontology.map { it.lemma }, OntologyEmerald, vm::selectWord)
                     }
+                    DossierAnchors.LINKED_REFERENCES -> Section(
+                        title = section.title,
+                        action = {
+                            BacklinkFilterAction(
+                                state = content.backlinkFilter.state,
+                                onClick = { showBacklinkFilterDialog = true },
+                            )
+                        },
+                    ) {
+                        WordChips(content.linkedReferences.map { it.lemma }, OntologyEmerald, vm::selectWord)
+                    }
+                    DossierAnchors.UNLINKED_MENTIONS -> Section(section.title) {
+                        content.unlinkedMentions.forEach { mention ->
+                            UnlinkedMentionRow(
+                                mention = mention,
+                                onLink = { vm.convertMentionToLink(mention) },
+                            )
+                        }
+                    }
                     else -> {}
                 }
+            }
+
+            // L3: the per-word backlink filter dialog, opened from the
+            // Linked references filter button. Save wires to
+            // vm.setBacklinkFilter, Clear to vm.clearBacklinkFilter.
+            if (showBacklinkFilterDialog) {
+                BacklinkFilterDialog(
+                    initialInclude = content.backlinkFilter.include.joinToString(", "),
+                    initialExclude = content.backlinkFilter.exclude.joinToString(", "),
+                    onDismiss = { showBacklinkFilterDialog = false },
+                    onSave = { include, exclude ->
+                        showBacklinkFilterDialog = false
+                        vm.setBacklinkFilter(include, exclude)
+                    },
+                    onClear = {
+                        showBacklinkFilterDialog = false
+                        vm.clearBacklinkFilter()
+                    },
+                )
             }
         }
     }
@@ -569,4 +623,177 @@ private fun WordChips(words: List<String>, color: Color, onClick: (String) -> Un
             }
         }
     }
+}
+
+/**
+ * L3: the colour-coded backlink filter button in the Linked references
+ * header — same pill shape as [SectionListenAction]. NONE is the
+ * default muted state; INCLUDE_ONLY / EXCLUDE_ONLY / BOTH each get a
+ * distinct accent, so an active filter is visible at a glance (§1.4).
+ */
+@Composable
+private fun BacklinkFilterAction(
+    state: FilterState,
+    onClick: () -> Unit,
+) {
+    val accent = when (state) {
+        FilterState.NONE -> InkMuted
+        FilterState.INCLUDE_ONLY -> RhymeCyan
+        FilterState.EXCLUDE_ONLY -> DoubletCoral
+        FilterState.BOTH -> LivingGold
+    }
+    OutlinedButton(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        border = BorderStroke(1.dp, accent),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+        modifier = Modifier.height(30.dp),
+    ) {
+        Text(
+            text = when (state) {
+                FilterState.NONE -> "Filter"
+                FilterState.INCLUDE_ONLY -> "Include"
+                FilterState.EXCLUDE_ONLY -> "Exclude"
+                FilterState.BOTH -> "Filtered"
+            },
+            color = accent,
+            fontSize = 12.sp,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+/**
+ * L3: the per-word backlink filter dialog — include/exclude text
+ * fields taking comma-separated lemmas, Save persisting via
+ * [DossierViewModel.setBacklinkFilter] and Clear via
+ * [DossierViewModel.clearBacklinkFilter]. The VM normalises the
+ * lemmas (lowercase, dedupe, sort), so the fields take raw text.
+ */
+@Composable
+private fun BacklinkFilterDialog(
+    initialInclude: String,
+    initialExclude: String,
+    onDismiss: () -> Unit,
+    onSave: (List<String>, List<String>) -> Unit,
+    onClear: () -> Unit,
+) {
+    // Entered fresh each time the dialog opens (it leaves the
+    // composition on dismiss, so remembered text never goes stale).
+    var includeText by remember { mutableStateOf(initialInclude) }
+    var excludeText by remember { mutableStateOf(initialExclude) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Filter linked references", color = InkPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Only referrers whose references include every include lemma, and none of the exclude lemmas, are shown. Comma-separated lemmas.",
+                    color = InkMuted,
+                    fontSize = 12.sp,
+                )
+                OutlinedTextField(
+                    value = includeText,
+                    onValueChange = { includeText = it },
+                    label = { Text("Include lemmas") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = excludeText,
+                    onValueChange = { excludeText = it },
+                    label = { Text("Exclude lemmas") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        includeText.split(",").map { it.trim() }.filter { it.isNotEmpty() },
+                        excludeText.split(",").map { it.trim() }.filter { it.isNotEmpty() },
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = LivingGold, contentColor = ObsidianBg),
+            ) { Text("Save") }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onClear) { Text("Clear", color = DoubletCoral) }
+                OutlinedButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
+    )
+}
+
+/**
+ * L3: one unlinked mention — the source lemma, the FTS5 snippet with
+ * its `<b>…</b>` match markers rendered bold, and a one-tap Link
+ * button that converts the mention into a user edge.
+ */
+@Composable
+private fun UnlinkedMentionRow(
+    mention: UnlinkedMention,
+    onLink: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                mention.sourceLemma,
+                color = InkPrimary,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp,
+            )
+            Text(
+                snippetToAnnotated(mention.snippet),
+                color = InkMuted,
+                fontSize = 12.sp,
+            )
+        }
+        OutlinedButton(
+            onClick = onLink,
+            shape = RoundedCornerShape(50),
+            border = BorderStroke(1.dp, OntologyEmerald),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+            modifier = Modifier.height(30.dp),
+        ) {
+            Text("Link", color = OntologyEmerald, fontSize = 12.sp, maxLines = 1, softWrap = false)
+        }
+    }
+}
+
+/**
+ * L3: renders an FTS5 `snippet()` string, turning its `<b>…</b>` match
+ * markers into bold spans and dropping the tags. Unbalanced input
+ * degrades to plain text, never a crash — the snippet comes from the
+ * database, so a stray marker must not break the row.
+ */
+private fun snippetToAnnotated(snippet: String): AnnotatedString {
+    val builder = AnnotatedString.Builder()
+    var rest = snippet
+    while (true) {
+        val open = rest.indexOf("<b>")
+        if (open < 0) {
+            builder.append(rest)
+            break
+        }
+        builder.append(rest.substring(0, open))
+        val close = rest.indexOf("</b>", open + 3)
+        if (close < 0) {
+            builder.append(rest.substring(open + 3))
+            break
+        }
+        builder.pushStyle(SpanStyle(fontWeight = FontWeight.Bold, color = InkPrimary))
+        builder.append(rest.substring(open + 3, close))
+        builder.pop()
+        rest = rest.substring(close + 4)
+    }
+    return builder.toAnnotatedString()
 }

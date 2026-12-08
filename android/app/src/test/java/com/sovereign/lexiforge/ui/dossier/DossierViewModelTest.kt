@@ -7,12 +7,17 @@ import app.cash.turbine.test
 import android.app.Application
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
+import com.sovereign.lexiforge.data.lexicon.BacklinkFilter
+import com.sovereign.lexiforge.data.lexicon.BacklinkReferrer
 import com.sovereign.lexiforge.data.lexicon.LexiconCursor
 import com.sovereign.lexiforge.data.lexicon.LexiconDatabase
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.lexicon.OntologyNeighbor
 import com.sovereign.lexiforge.data.lexicon.RhymeMatch
 import com.sovereign.lexiforge.data.lexicon.RhymeTier
+import com.sovereign.lexiforge.data.lexicon.UnlinkedMention
+import com.sovereign.lexiforge.data.lexicon.UserEdge
+import com.sovereign.lexiforge.data.lexicon.UserLexiconDao
 import com.sovereign.lexiforge.data.lexicon.WordDossier
 import com.sovereign.lexiforge.data.lexicon.WordSense
 import com.sovereign.lexiforge.data.lexicon.WordId
@@ -22,6 +27,7 @@ import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.Runs
+import io.mockk.match
 import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -745,5 +751,315 @@ class DossierViewModelTest {
             assertEquals(summary.offlineSavedAt, loaded.offlineSavedAt)
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    // ---- L3 backlinks (criteria 4, 5, 8, 9) ----
+    //
+    // The backlink tests stub the repository + user DAO with MockK,
+    // exactly like the quarantine / SW-j3 tests above — no real DB.
+    // The pure filter function (matchesBacklinkFilter) runs for real:
+    // it is a top-level function, not a repository member, so it cannot
+    // be stubbed on the mock and its semantics are exercised here
+    // through the VM's per-referrer application (criterion 5).
+
+    private fun backlinkDossier(
+        id: WordId = WordId(1),
+        lemma: String = "cordial",
+        definition: String = "Warm and friendly.",
+    ) = WordDossier(
+        id = id, lemma = lemma, pos = "adj", ipa = null, syllableText = "cor·dial",
+        syllableCount = 2, stressPattern = "10", firstEra = null, etymologySummary = null,
+        senses = listOf(WordSense(0, definition, emptyList(), null)),
+        morphemes = emptyList(), doublets = emptyList(),
+    )
+
+    private fun backlinkRepo(
+        backlinkCount: Int = 1,
+        backlinks: List<BacklinkReferrer> = listOf(BacklinkReferrer(WordId(2), "fragile", "SYN", 2)),
+        mentions: List<UnlinkedMention> = listOf(
+            UnlinkedMention(WordId(3), "vigilant", "Keeping careful … cordial … watch."),
+        ),
+        effectiveRefs: Map<WordId, Set<WordId>> = emptyMap(),
+        dossier: WordDossier = backlinkDossier(),
+    ): LexiconRepository {
+        val repo = mockk<LexiconRepository>()
+        every { repo.generation } returns MutableStateFlow(0L)
+        every { repo.wordOfTheDay(any()) } returns "cordial"
+        every { repo.lookupDossier("cordial") } returns dossier
+        every { repo.findRhymes(any(), any(), any()) } returns emptyList()
+        every { repo.getOntology(any(), any()) } returns emptyList()
+        every { repo.starterSeedWordCount() } returns null
+        every { repo.peekQuarantineNotice() } returns null
+        every { repo.readMeta() } returns emptyMap()
+        every { repo.offlineBytesForWord(any()) } returns 0L
+        every { repo.isAvailableOffline(any(), any()) } returns false
+        every { repo.getBacklinkCount(any()) } returns backlinkCount
+        every { repo.getBacklinks(any(), any()) } returns backlinks
+        every { repo.getUnlinkedMentions(any(), any(), any()) } returns mentions
+        every { repo.getEffectiveReferences(any(), any()) } answers {
+            effectiveRefs[firstArg<WordId>()] ?: emptySet()
+        }
+        return repo
+    }
+
+    private fun backlinkUserDao(
+        edges: List<UserEdge> = emptyList(),
+        filter: BacklinkFilter? = null,
+    ): UserLexiconDao {
+        val dao = mockk<UserLexiconDao>()
+        every { dao.getEdgesForTarget(any()) } returns edges
+        every { dao.getFilter(any()) } returns filter
+        // The write methods (insertEdge / upsertFilter / deleteFilter)
+        // are deliberately unstubbed: the VM swallows their failures,
+        // and verify() below reads the recorded calls. Stubbing them
+        // would pin their return types, which the contract does not.
+        return dao
+    }
+
+    private fun backlinkVm(
+        repo: LexiconRepository,
+        dao: UserLexiconDao,
+    ): DossierViewModel {
+        val app = mockk<Application>(relaxed = true)
+        return DossierViewModel(
+            app, repo, testDispatcher,
+            epochDayProvider = { 20_001L },
+            userLexiconDao = dao,
+        )
+    }
+
+    // L3 (criterion 8): backlink lists publish into UiState, the
+    // loading flag clears on the final publish, and the nine-slot page
+    // carries the backlink text.
+    @Test fun `backlink lists publish into UiState with the loading flag cleared`() = runTest(testDispatcher) {
+        val vm = backlinkVm(backlinkRepo(), backlinkUserDao())
+        advanceUntilIdle()
+        assertEquals("cordial", vm.uiState.value.dossier?.lemma)
+        assertEquals(listOf("fragile"), vm.uiState.value.linkedReferences.map { it.lemma })
+        assertEquals(2, vm.uiState.value.linkedReferences.first().edgeCount)
+        assertEquals("SYN", vm.uiState.value.linkedReferences.first().relation)
+        assertEquals(listOf("vigilant"), vm.uiState.value.unlinkedMentions.map { it.sourceLemma })
+        assertFalse(vm.uiState.value.backlinksLoading)
+        assertEquals(FilterState.NONE, vm.uiState.value.backlinkFilter.state)
+        assertEquals("fragile", vm.uiState.value.sections.first { it.anchor == DossierAnchors.LINKED_REFERENCES }.text)
+        assertEquals("vigilant", vm.uiState.value.sections.first { it.anchor == DossierAnchors.UNLINKED_MENTIONS }.text)
+    }
+
+    // L3 (criterion 8): a zero backlink count loads no backlink list —
+    // the backlink list stays empty (so the screen renders no Linked
+    // references section) and the backlink query never runs. Unlinked
+    // mentions still load (DQ8 correction): a zero-backlink word is
+    // exactly the word most likely to have mentions to convert.
+    @Test fun `zero backlink count loads no backlink list but still loads mentions`() = runTest(testDispatcher) {
+        val repo = backlinkRepo(backlinkCount = 0, backlinks = emptyList(), mentions = emptyList())
+        val vm = backlinkVm(repo, backlinkUserDao())
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.linkedReferences.isEmpty())
+        assertTrue(vm.uiState.value.unlinkedMentions.isEmpty())
+        assertFalse(vm.uiState.value.backlinksLoading)
+        verify(exactly = 1) { repo.getBacklinkCount(any()) }
+        verify(exactly = 0) { repo.getBacklinks(any(), any()) }
+        verify(exactly = 1) { repo.getUnlinkedMentions(any(), any(), any()) }
+    }
+
+    // L3 (DQ8): user edges merge in even when the lexicon count is zero
+    // — the count covers lexicon edges only, the VM owns the merge.
+    @Test fun `user edges merge into linked references when the lexicon count is zero`() = runTest(testDispatcher) {
+        val repo = backlinkRepo(backlinkCount = 0, backlinks = emptyList(), mentions = emptyList())
+        val dao = backlinkUserDao(
+            edges = listOf(
+                UserEdge(srcWordId = 2L, dstWordId = 1L, srcLemma = "fragile", dstLemma = "cordial", relType = "LINK", createdAt = 0L),
+            ),
+        )
+        val vm = backlinkVm(repo, dao)
+        advanceUntilIdle()
+        assertEquals(listOf("fragile"), vm.uiState.value.linkedReferences.map { it.lemma })
+        assertEquals("LINK", vm.uiState.value.linkedReferences.first().relation)
+        assertEquals(1, vm.uiState.value.linkedReferences.first().edgeCount)
+        assertTrue(vm.uiState.value.unlinkedMentions.isEmpty())
+        verify(exactly = 0) { repo.getBacklinks(any(), any()) }
+    }
+
+    // L3: a user edge to a source that already links in the lexicon
+    // dedupes by word id, summing counts, keeping the lexicon relation.
+    @Test fun `user edge dedupes against a lexicon backlink summing counts`() = runTest(testDispatcher) {
+        val dao = backlinkUserDao(
+            edges = listOf(
+                UserEdge(srcWordId = 2L, dstWordId = 1L, srcLemma = "fragile", dstLemma = "cordial", relType = "LINK", createdAt = 0L),
+            ),
+        )
+        val vm = backlinkVm(backlinkRepo(), dao)
+        advanceUntilIdle()
+        assertEquals(1, vm.uiState.value.linkedReferences.size)
+        assertEquals("fragile", vm.uiState.value.linkedReferences.first().lemma)
+        assertEquals(3, vm.uiState.value.linkedReferences.first().edgeCount)
+        assertEquals("SYN", vm.uiState.value.linkedReferences.first().relation)
+    }
+
+    // L3 (criterion 3): a source the user already linked leaves the
+    // unlinked list — the two lists are disjoint by construction.
+    @Test fun `user-linked sources are filtered out of unlinked mentions`() = runTest(testDispatcher) {
+        val dao = backlinkUserDao(
+            edges = listOf(
+                UserEdge(srcWordId = 3L, dstWordId = 1L, srcLemma = "vigilant", dstLemma = "cordial", relType = "LINK", createdAt = 0L),
+            ),
+        )
+        val vm = backlinkVm(backlinkRepo(), dao)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.unlinkedMentions.isEmpty())
+        assertEquals(listOf("fragile", "vigilant"), vm.uiState.value.linkedReferences.map { it.lemma }.sorted())
+    }
+
+    // L3 (criterion 4): converting a mention inserts the user edge and
+    // reloads the word; on the reload the mention has moved from the
+    // unlinked list to the linked list (the second answers below model
+    // the post-convert store state).
+    @Test fun `convertMentionToLink inserts the edge and the mention moves on reload`() = runTest(testDispatcher) {
+        val repo = backlinkRepo()
+        val dao = backlinkUserDao()
+        val movedEdge = UserEdge(srcWordId = 3L, dstWordId = 1L, srcLemma = "vigilant", dstLemma = "cordial", relType = "LINK", createdAt = 0L)
+        every { dao.getEdgesForTarget(any()) } returnsMany listOf(emptyList(), listOf(movedEdge))
+        every { repo.getUnlinkedMentions(any(), any(), any()) } returnsMany listOf(
+            listOf(UnlinkedMention(WordId(3), "vigilant", "Keeping careful … cordial … watch.")),
+            emptyList(),
+        )
+        val vm = backlinkVm(repo, dao)
+        advanceUntilIdle()
+        assertEquals(listOf("vigilant"), vm.uiState.value.unlinkedMentions.map { it.sourceLemma })
+        assertEquals(listOf("fragile"), vm.uiState.value.linkedReferences.map { it.lemma })
+
+        vm.convertMentionToLink(vm.uiState.value.unlinkedMentions.first())
+        advanceUntilIdle()
+        verify { dao.insertEdge(match { it.srcWordId == 3L && it.dstWordId == 1L && it.srcLemma == "vigilant" && it.relType == "LINK" }) }
+        verify(exactly = 2) { repo.lookupDossier("cordial") }
+        assertEquals("cordial", vm.uiState.value.dossier?.lemma)
+        assertTrue(vm.uiState.value.unlinkedMentions.isEmpty())
+        assertEquals(listOf("fragile", "vigilant"), vm.uiState.value.linkedReferences.map { it.lemma }.sorted())
+    }
+
+    // L3 (criterion 5 + 9): setting a filter persists it (normalised),
+    // updates state, and re-applies it to the lists without a full
+    // dossier reload; clearing it deletes the persisted filter and
+    // restores the full lists. Effective references here: fragile
+    // references vigilant, vigilant references nothing — so
+    // include={vigilant} keeps fragile and drops vigilant.
+    @Test fun `filter set and clear persist, update state, and re-apply without a dossier reload`() = runTest(testDispatcher) {
+        val repo = backlinkRepo(
+            backlinks = listOf(
+                BacklinkReferrer(WordId(2), "fragile", "SYN", 2),
+                BacklinkReferrer(WordId(3), "vigilant", "SYN", 1),
+            ),
+            effectiveRefs = mapOf(
+                WordId(2) to setOf(WordId(3)),
+                WordId(3) to emptySet(),
+            ),
+        )
+        every { repo.lookupDossier("vigilant") } returns backlinkDossier(id = WordId(3), lemma = "vigilant", definition = "Keeping careful watch.")
+        every { repo.lookupDossier("fragile") } returns backlinkDossier(id = WordId(2), lemma = "fragile", definition = "Easily broken or damaged.")
+        val dao = backlinkUserDao()
+        val vm = backlinkVm(repo, dao)
+        advanceUntilIdle()
+        assertEquals(listOf("fragile", "vigilant"), vm.uiState.value.linkedReferences.map { it.lemma }.sorted())
+        assertEquals(FilterState.NONE, vm.uiState.value.backlinkFilter.state)
+
+        // Messy input normalises to lemma_lower, deduped, sorted.
+        vm.setBacklinkFilter(listOf(" Vigilant ", "VIGILANT"), listOf("Fragile ", "fragile"))
+        advanceUntilIdle()
+        verify {
+            dao.upsertFilter(
+                match { it.wordLemma == "cordial" && it.includeLemmas == "vigilant" && it.excludeLemmas == "fragile" },
+            )
+        }
+        assertEquals(listOf("vigilant"), vm.uiState.value.backlinkFilter.include)
+        assertEquals(listOf("fragile"), vm.uiState.value.backlinkFilter.exclude)
+        assertEquals(FilterState.BOTH, vm.uiState.value.backlinkFilter.state)
+        assertEquals(listOf("fragile"), vm.uiState.value.linkedReferences.map { it.lemma })
+        // No full reload: the dossier lookup ran once, for the initial load.
+        verify(exactly = 1) { repo.lookupDossier("cordial") }
+
+        vm.clearBacklinkFilter()
+        advanceUntilIdle()
+        verify { dao.deleteFilter("cordial") }
+        assertTrue(vm.uiState.value.backlinkFilter.include.isEmpty())
+        assertTrue(vm.uiState.value.backlinkFilter.exclude.isEmpty())
+        assertEquals(FilterState.NONE, vm.uiState.value.backlinkFilter.state)
+        assertEquals(listOf("fragile", "vigilant"), vm.uiState.value.linkedReferences.map { it.lemma }.sorted())
+        verify(exactly = 1) { repo.lookupDossier("cordial") }
+    }
+
+    // L3 (criterion 9, VM half): a persisted filter restores on load
+    // and applies to the lists. The Room round-trip itself (insert →
+    // new DAO instance → read back; other word reads empty) is covered
+    // by UserLexiconDatabaseTest, not here.
+    @Test fun `persisted filter restores on load and applies to the lists`() = runTest(testDispatcher) {
+        val repo = backlinkRepo(
+            backlinks = listOf(
+                BacklinkReferrer(WordId(2), "fragile", "SYN", 2),
+                BacklinkReferrer(WordId(3), "vigilant", "SYN", 1),
+            ),
+            effectiveRefs = mapOf(
+                WordId(2) to setOf(WordId(3)),
+                WordId(3) to emptySet(),
+            ),
+        )
+        every { repo.lookupDossier("vigilant") } returns backlinkDossier(id = WordId(3), lemma = "vigilant", definition = "Keeping careful watch.")
+        val dao = backlinkUserDao(
+            filter = BacklinkFilter(wordLemma = "cordial", includeLemmas = "vigilant", excludeLemmas = "", updatedAt = 0L),
+        )
+        val vm = backlinkVm(repo, dao)
+        advanceUntilIdle()
+        verify { dao.getFilter("cordial") }
+        assertEquals(listOf("vigilant"), vm.uiState.value.backlinkFilter.include)
+        assertEquals(FilterState.INCLUDE_ONLY, vm.uiState.value.backlinkFilter.state)
+        assertEquals(listOf("fragile"), vm.uiState.value.linkedReferences.map { it.lemma })
+    }
+
+    // L3: an include lemma with no dossier row matches nothing — it
+    // cannot appear in any referrer's effective references.
+    @Test fun `unresolvable include lemma matches no referrer`() = runTest(testDispatcher) {
+        val repo = backlinkRepo()
+        every { repo.lookupDossier("zzzzqqq") } returns null
+        val vm = backlinkVm(repo, backlinkUserDao())
+        advanceUntilIdle()
+        assertEquals(listOf("fragile"), vm.uiState.value.linkedReferences.map { it.lemma })
+
+        vm.setBacklinkFilter(listOf("zzzzqqq"), emptyList())
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.linkedReferences.isEmpty())
+        assertEquals(FilterState.INCLUDE_ONLY, vm.uiState.value.backlinkFilter.state)
+    }
+
+    // L3: a backlink-leg failure is non-fatal — the dossier still loads
+    // and the note names linked references.
+    @Test fun `backlink leg failure is a non-fatal companion note`() = runTest(testDispatcher) {
+        val repo = backlinkRepo()
+        every { repo.getBacklinkCount(any()) } throws RuntimeException("no such table: ontology_edges")
+        val vm = backlinkVm(repo, backlinkUserDao())
+        advanceUntilIdle()
+        assertEquals("cordial", vm.uiState.value.dossier?.lemma)
+        assertNull(vm.uiState.value.error)
+        assertTrue(vm.uiState.value.linkedReferences.isEmpty())
+        assertTrue(vm.uiState.value.unlinkedMentions.isEmpty())
+        assertFalse(vm.uiState.value.backlinksLoading)
+        val note = vm.uiState.value.companionNote.orEmpty()
+        assertTrue(note.contains("Linked references"))
+        assertTrue(note.contains("couldn't be loaded"))
+    }
+
+    // L3: combined companion failures name each failed leg, in display
+    // order, with the pre-L3 single/two-leg strings unchanged.
+    @Test fun `combined companion failures name each failed leg`() = runTest(testDispatcher) {
+        val repo = backlinkRepo()
+        every { repo.findRhymes(any(), any(), any()) } throws RuntimeException("no such table: phonetics")
+        every { repo.getBacklinkCount(any()) } throws RuntimeException("no such table: ontology_edges")
+        val vm = backlinkVm(repo, backlinkUserDao())
+        advanceUntilIdle()
+        assertEquals("cordial", vm.uiState.value.dossier?.lemma)
+        assertNull(vm.uiState.value.error)
+        val note = vm.uiState.value.companionNote.orEmpty()
+        assertTrue(note.contains("Rhymes"))
+        assertTrue(note.contains("linked references"))
+        assertTrue(note.contains("couldn't be loaded"))
+        assertEquals("Rhymes and linked references couldn't be loaded.", note)
     }
 }

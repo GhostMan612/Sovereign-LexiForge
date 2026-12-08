@@ -109,6 +109,15 @@ class LexiconRepository internal constructor(
         const val DEFAULT_COUSIN_LIMIT = 100
 
         /**
+         * L3 (DQ5): bound on the nodes [getEffectiveReferences] visits.
+         * The traversal stops here so a hub word with a huge reachable
+         * set cannot stall the dossier load; past the bound the
+         * effective set is a breadth-first prefix of the full closure,
+         * not the whole of it.
+         */
+        const val MAX_EFFECTIVE_REFERENCE_NODES = 500
+
+        /**
          * Q4 (REA pass 2, QuickDic `Index.MAX_SEARCH_ROWS`): cap on the
          * rows a multi-word search scans and on the matches it keeps. The
          * prefix row-count probe is capped at this value too (the probe
@@ -1578,6 +1587,343 @@ class LexiconRepository internal constructor(
         }
     }
 
+    // ------------------------------------------------------------------
+    // L3 (backlinks): the inverse of the forward links above. Backlinks
+    // cover the stored edges only — ontology + etymology + doublet
+    // (DQ6). Rhyme is deliberately NOT a leg: rhymes are computed by
+    // phonetics key equality, not stored edges, and phonetic similarity
+    // is not a reference — the dossier already has its own Rhymes
+    // section. Every function below mirrors the getOntology shape
+    // (timedRead, ensureOpen() null -> empty, arrayOf(...) text binds,
+    // .use { } cursor).
+    // ------------------------------------------------------------------
+
+    /**
+     * L3: the word ids a backlink to [wordId] may target. There is no
+     * alias table in the lexicon schema, so the alias set is the only
+     * alias-like data that exists (DQ3): every word id sharing the
+     * word's `lemma_lower` (multi-POS spellings of the same lemma) plus
+     * the word's SYN neighbours in both directions. Callers feed the
+     * returned set into the inverse join in [getBacklinks] /
+     * [getUnlinkedMentions] / [getBacklinkCount] instead of the single id.
+     */
+    fun resolveBacklinkTargetIds(wordId: WordId): Set<WordId> {
+        return timedRead("resolveBacklinkTargetIds") {
+            val database = ensureOpen() ?: return emptySet()
+            resolveBacklinkTargetIdsLocked(database, wordId)
+        }
+    }
+
+    /**
+     * [resolveBacklinkTargetIds] without the [timedRead] wrapper: the
+     * backlink queries call this inside their own timedRead (each source
+     * manages its own locking; timedRead never nests — see
+     * [searchCascade]).
+     */
+    private fun resolveBacklinkTargetIdsLocked(database: LexiconDatabase, wordId: WordId): Set<WordId> {
+        return sameLemmaWordIdsLocked(database, wordId) + synNeighbourIdsLocked(database, wordId)
+    }
+
+    /** The word's SYN neighbours in both directions (the alias half of DQ3). */
+    private fun synNeighbourIdsLocked(database: LexiconDatabase, wordId: WordId): Set<WordId> {
+        val out = mutableSetOf<WordId>()
+        val idArg = wordId.value.toString()
+        database.rawQuery(
+            """SELECT dst_word_id FROM ontology_edges WHERE src_word_id = ? AND rel_type = 'SYN'
+               UNION
+               SELECT src_word_id FROM ontology_edges WHERE dst_word_id = ? AND rel_type = 'SYN'""",
+            arrayOf(idArg, idArg),
+        ).use { c ->
+            while (c.moveToNext()) out += WordId(c.getLong(0))
+        }
+        return out
+    }
+
+    /**
+     * The word's own ids: every `words.id` sharing its `lemma_lower`
+     * (multi-POS spellings of one lemma). This is the self set for the
+     * backlink queries — an edge from one spelling/POS of the word to
+     * another is still the word referring to itself. SYN neighbours are
+     * NOT self: they are distinct words that merely count as alias
+     * targets for incoming edges, so they stay eligible referrers (a
+     * SYN neighbour that links to the word is a genuine backlink).
+     */
+    private fun sameLemmaWordIdsLocked(database: LexiconDatabase, wordId: WordId): Set<WordId> {
+        val out = mutableSetOf<WordId>()
+        database.rawQuery(
+            """SELECT id FROM words
+               WHERE lemma_lower = (SELECT lemma_lower FROM words WHERE id = ?)""",
+            arrayOf(wordId.value.toString()),
+        ).use { c ->
+            while (c.moveToNext()) out += WordId(c.getLong(0))
+        }
+        return out
+    }
+
+    /** Sorted target ids as `?, ?, ...` placeholders plus their bound args. */
+    private fun backlinkTargetBinds(targets: Set<WordId>): Pair<String, List<String>> {
+        val sorted = targets.sortedBy { it.value }
+        return sorted.joinToString(",") { "?" } to sorted.map { it.value.toString() }
+    }
+
+    /** ` AND <column> NOT IN (?, ...)` for a non-empty exclusion set, else "". */
+    private fun excludedClause(excluded: Set<WordId>, column: String): String =
+        if (excluded.isEmpty()) "" else " AND $column NOT IN (${excluded.joinToString(",") { "?" }})"
+
+    /**
+     * L3: the stored forward edges pointing at a target id, as
+     * (referrer id, rel_type) rows. Three legs, one per stored edge
+     * kind — ontology (any rel_type), etymology (a child node of one of
+     * the target's nodes; `etymology_edges` point child -> parent, so
+     * the referrer is the child node's word), and doublet (the other
+     * side of the pair, rel_type 'DOUBLET' — `doublet_pairs` carries no
+     * rel_type of its own). [targetPlaceholders] is interpolated five
+     * times (once per IN list); callers pass the matching args five
+     * times, in order.
+     */
+    private fun backlinkEdgeUnionSql(targetPlaceholders: String): String = """
+        SELECT o.src_word_id AS src_id, o.rel_type AS rel_type
+        FROM ontology_edges o
+        WHERE o.dst_word_id IN ($targetPlaceholders)
+        UNION ALL
+        SELECT n.word_id AS src_id, e.rel_type AS rel_type
+        FROM etymology_edges e
+        JOIN etymology_nodes p ON p.id = e.parent_id
+        JOIN etymology_nodes n ON n.id = e.child_id
+        WHERE p.word_id IN ($targetPlaceholders) AND n.word_id IS NOT NULL
+        UNION ALL
+        SELECT CASE WHEN d.word_id_a IN ($targetPlaceholders) THEN d.word_id_b ELSE d.word_id_a END AS src_id, 'DOUBLET' AS rel_type
+        FROM doublet_pairs d
+        WHERE d.word_id_a IN ($targetPlaceholders) OR d.word_id_b IN ($targetPlaceholders)
+    """
+
+    /**
+     * L3: direct backlinks to [wordId] — one [BacklinkReferrer] per
+     * referring word, `edgeCount` = its total stored edges into any
+     * alias target, `relation` = the rel_type with the highest edge
+     * count for that referrer (ties broken by rel_type ascending, so
+     * the choice is deterministic). Ordered by edgeCount descending,
+     * lemma ascending, at most 40 rows — the same bound as
+     * [getOntology].
+     *
+     * Self-links are excluded against the word's own ids (see
+     * [sameLemmaWordIdsLocked]), not against the whole expanded target
+     * set. No hidden/deleted flag exists on any lexicon table, so the
+     * stored hidden set is empty in v1 and "no hidden entry" holds
+     * vacuously (DQ4); [excludedWordIds] is the caller-supplied
+     * exclusion (per-word filter exclude list).
+     *
+     * Two queries, not one: the first takes the top 40 referrers by
+     * total edge count with the LIMIT applied after GROUP BY so the
+     * counts are exact, and the second resolves the most frequent
+     * rel_type for exactly those referrers. A single query would have
+     * to materialize every (referrer, rel_type) pair unbounded to get
+     * exact totals, and the window-function shape for it is not worth
+     * the driver-version risk.
+     */
+    fun getBacklinks(wordId: WordId, excludedWordIds: Set<WordId> = emptySet()): List<BacklinkReferrer> {
+        return timedRead("getBacklinks") {
+            val database = ensureOpen() ?: return emptyList()
+            val selfIds = sameLemmaWordIdsLocked(database, wordId)
+            if (selfIds.isEmpty()) return emptyList()
+            val targets = selfIds + synNeighbourIdsLocked(database, wordId)
+            val (placeholders, targetArgs) = backlinkTargetBinds(targets)
+            val unionArgs = targetArgs + targetArgs + targetArgs + targetArgs + targetArgs
+            val selfArgs = selfIds.map { it.value.toString() }
+            val selfPlaceholders = selfArgs.joinToString(",") { "?" }
+            val excludedArgs = excludedWordIds.map { it.value.toString() }
+            // (1) Top 40 referrers by total edge count.
+            val top = mutableListOf<Triple<WordId, String, Int>>()
+            database.rawQuery(
+                """SELECT u.src_id, w.lemma, COUNT(*) AS edge_count
+                   FROM (${backlinkEdgeUnionSql(placeholders)}) u
+                   JOIN words w ON w.id = u.src_id
+                   WHERE u.src_id NOT IN ($selfPlaceholders)${excludedClause(excludedWordIds, "u.src_id")}
+                   GROUP BY u.src_id, w.lemma
+                   ORDER BY edge_count DESC, w.lemma ASC
+                   LIMIT 40""",
+                (unionArgs + selfArgs + excludedArgs).toTypedArray(),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    top += Triple(WordId(c.getLong(0)), c.getString(1).orEmpty(), c.getInt(2))
+                }
+            }
+            if (top.isEmpty()) return emptyList()
+            // (2) The most frequent rel_type per top referrer. Rows arrive
+            // cnt DESC, rel_type ASC, so the first row per referrer wins.
+            val topIds = top.map { it.first }
+            val topPlaceholders = topIds.joinToString(",") { "?" }
+            val topArgs = topIds.map { it.value.toString() }
+            val relationById = mutableMapOf<WordId, String>()
+            database.rawQuery(
+                """SELECT u.src_id, u.rel_type, COUNT(*) AS cnt
+                   FROM (${backlinkEdgeUnionSql(placeholders)}) u
+                   WHERE u.src_id IN ($topPlaceholders)
+                   GROUP BY u.src_id, u.rel_type
+                   ORDER BY cnt DESC, u.rel_type ASC""",
+                (unionArgs + topArgs).toTypedArray(),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val id = WordId(c.getLong(0))
+                    if (id !in relationById) relationById[id] = c.getString(1).orEmpty()
+                }
+            }
+            top.map { (id, lemma, edgeCount) ->
+                BacklinkReferrer(id, lemma, relationById[id].orEmpty(), edgeCount)
+            }
+        }
+    }
+
+    /**
+     * L3: cheap count-gate for the backlink sections — the number of
+     * distinct words referring to [wordId] (lexicon stored edges only;
+     * user edges are merged in the ViewModel). The sections render only
+     * when this is positive, so a zero-count word pays no list-build
+     * cost (DQ8).
+     */
+    fun getBacklinkCount(wordId: WordId): Int {
+        return timedRead("getBacklinkCount") {
+            val database = ensureOpen() ?: return 0
+            val selfIds = sameLemmaWordIdsLocked(database, wordId)
+            if (selfIds.isEmpty()) return 0
+            val targets = selfIds + synNeighbourIdsLocked(database, wordId)
+            val (placeholders, targetArgs) = backlinkTargetBinds(targets)
+            val unionArgs = targetArgs + targetArgs + targetArgs + targetArgs + targetArgs
+            val selfArgs = selfIds.map { it.value.toString() }
+            val selfPlaceholders = selfArgs.joinToString(",") { "?" }
+            var count = 0
+            database.rawQuery(
+                """SELECT COUNT(DISTINCT u.src_id)
+                   FROM (${backlinkEdgeUnionSql(placeholders)}) u
+                   WHERE u.src_id NOT IN ($selfPlaceholders)""",
+                (unionArgs + selfArgs).toTypedArray(),
+            ).use { c ->
+                if (c.moveToFirst()) count = c.getInt(0)
+            }
+            count
+        }
+    }
+
+    /**
+     * L3: plain-text occurrences of [lemma] in other entries'
+     * definitions that are not links yet. Found via the FTS5 index
+     * (`lexicon_fts` covers lemma + definitions only), so mentions
+     * inside examples are invisible to this query — a recorded
+     * limitation, not widened with a LIKE scan (BUILD-NOTES §4). The
+     * two lists are disjoint by construction: a source that already
+     * links to the word (any stored edge kind, into any alias target)
+     * is excluded here, as are the word itself, same-lemma other-POS
+     * rows, and [excludedWordIds]. `snippet` is the FTS5
+     * definitions-column snippet around the match (column 2: word_id
+     * is 0, lemma is 1, definitions is 2).
+     *
+     * An FTS5 failure (e.g. a lemma that tokenizes to nothing) returns
+     * an empty list with a warning, never a LIKE fallback: the
+     * definitions-only scope above is the contract, and a text scan
+     * would silently widen it.
+     */
+    fun getUnlinkedMentions(wordId: WordId, lemma: String, excludedWordIds: Set<WordId> = emptySet()): List<UnlinkedMention> {
+        if (lemma.isBlank()) return emptyList()
+        return timedRead("getUnlinkedMentions") {
+            val database = ensureOpen() ?: return emptyList()
+            val targets = resolveBacklinkTargetIdsLocked(database, wordId)
+            if (targets.isEmpty()) return emptyList()
+            val (placeholders, targetArgs) = backlinkTargetBinds(targets)
+            val unionArgs = targetArgs + targetArgs + targetArgs + targetArgs + targetArgs
+            val excludedArgs = excludedWordIds.map { it.value.toString() }
+            // Quote the lemma as one FTS5 phrase (embedded quotes doubled,
+            // same escape as reverseSearch's token quoting) so FTS5
+            // operators in a lemma can never change the query shape.
+            val phrase = "\"${normalizeLookupLemma(lemma).replace("\"", "\"\"")}\""
+            val out = mutableListOf<UnlinkedMention>()
+            runCatching {
+                database.rawQuery(
+                    """SELECT lexicon_fts.word_id, w.lemma,
+                              snippet(lexicon_fts, 2, '<b>', '</b>', '…', 20)
+                       FROM lexicon_fts
+                       JOIN words w ON w.id = lexicon_fts.word_id
+                       WHERE lexicon_fts MATCH ?
+                         AND lexicon_fts.word_id <> ?
+                         AND w.lemma_lower <> ?
+                         AND lexicon_fts.word_id NOT IN (
+                             SELECT src_word_id FROM ontology_edges WHERE dst_word_id IN ($placeholders))
+                         AND lexicon_fts.word_id NOT IN (
+                             SELECT n.word_id
+                             FROM etymology_edges e
+                             JOIN etymology_nodes p ON p.id = e.parent_id
+                             JOIN etymology_nodes n ON n.id = e.child_id
+                             WHERE p.word_id IN ($placeholders) AND n.word_id IS NOT NULL)
+                         AND lexicon_fts.word_id NOT IN (
+                             SELECT CASE WHEN d.word_id_a IN ($placeholders) THEN d.word_id_b ELSE d.word_id_a END
+                             FROM doublet_pairs d
+                             WHERE d.word_id_a IN ($placeholders) OR d.word_id_b IN ($placeholders))
+                         ${excludedClause(excludedWordIds, "lexicon_fts.word_id")}
+                       LIMIT 40""",
+                    (arrayOf(phrase, wordId.value.toString(), normalizeLookupLemma(lemma)) + unionArgs + excludedArgs).toTypedArray(),
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        out += UnlinkedMention(WordId(c.getLong(0)), c.getString(1).orEmpty(), c.getString(2).orEmpty())
+                    }
+                }
+            }.onFailure { logWarn("Unlinked-mention FTS query failed for lemma \"$lemma\"", it) }
+            out
+        }
+    }
+
+    /**
+     * L3: the effective references of [wordId] (DQ5) — the transitive
+     * closure of its forward stored edges (ontology out-edges,
+     * etymology parent words via its nodes, doublet partners on either
+     * side; NOT rhyme) plus, through the same closure, the effective
+     * references of each etymology-ancestor word: an ancestor word is
+     * itself reached by a forward etymology edge, so one breadth-first
+     * walk over the combined forward relation computes the union
+     * directly. Traversal never includes, and never expands through, an
+     * [excludedWordIds] word — so references under an excluded unit do
+     * not satisfy includes for ancestors — and stops at
+     * [MAX_EFFECTIVE_REFERENCE_NODES] visited nodes. The word itself is
+     * the traversal root, never one of its own references. The visited
+     * set is also the cycle guard: a cyclic edge set terminates because
+     * a visited id is never queued twice.
+     */
+    fun getEffectiveReferences(wordId: WordId, excludedWordIds: Set<WordId> = emptySet()): Set<WordId> {
+        return timedRead("getEffectiveReferences") {
+            val database = ensureOpen() ?: return emptySet()
+            val visited = mutableSetOf(wordId)
+            val out = mutableSetOf<WordId>()
+            val frontier = ArrayDeque<WordId>()
+            frontier += wordId
+            while (frontier.isNotEmpty() && visited.size < MAX_EFFECTIVE_REFERENCE_NODES) {
+                val current = frontier.removeFirst()
+                val arg = current.value.toString()
+                database.rawQuery(
+                    """SELECT dst_word_id FROM ontology_edges WHERE src_word_id = ?
+                       UNION ALL
+                       SELECT pn.word_id
+                       FROM etymology_nodes n
+                       JOIN etymology_edges e ON e.child_id = n.id
+                       JOIN etymology_nodes pn ON pn.id = e.parent_id
+                       WHERE n.word_id = ? AND pn.word_id IS NOT NULL
+                       UNION ALL
+                       SELECT CASE WHEN word_id_a = ? THEN word_id_b ELSE word_id_a END
+                       FROM doublet_pairs
+                       WHERE word_id_a = ? OR word_id_b = ?""",
+                    arrayOf(arg, arg, arg, arg, arg),
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val next = WordId(c.getLong(0))
+                        if (next in visited || next in excludedWordIds) continue
+                        if (visited.size >= MAX_EFFECTIVE_REFERENCE_NODES) break
+                        visited += next
+                        out += next
+                        frontier += next
+                    }
+                }
+            }
+            out
+        }
+    }
+
     /**
      * Walks DOWNWARD from any ancestor/PIE node to all linked modern English words.
      * etymology_edges point child -> parent, so descendants are joined on parent_id.
@@ -2816,3 +3162,18 @@ data class CascadeResults(
     val results: List<CascadeHit>,
     val countsPerLanguageCode: List<Pair<String, Int>>,
 )
+
+/**
+ * L3 (DQ5): pure filter test over a referrer's effective references.
+ * Include is AND — every include term must be present; exclude is
+ * NONE — no exclude term may be present. The traversal in
+ * [LexiconRepository.getEffectiveReferences] already never descends
+ * through an excluded word, so the exclude half is automatic there;
+ * it is kept explicit here so the function is a complete statement of
+ * the semantics and unit-testable without a database.
+ */
+internal fun matchesBacklinkFilter(
+    effectiveReferences: Set<WordId>,
+    include: Set<WordId>,
+    exclude: Set<WordId>,
+): Boolean = include.all { it in effectiveReferences } && exclude.none { it in effectiveReferences }

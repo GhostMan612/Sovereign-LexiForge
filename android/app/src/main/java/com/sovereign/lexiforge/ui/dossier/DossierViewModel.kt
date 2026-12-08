@@ -24,6 +24,19 @@
 // bridge to. Sections are fixed slots (lead + etymology / meanings /
 // morphemes / doublets / rhymes / ontology), all level 1 — the dossier
 // is flat, Wikipedia's nesting levels do not apply.
+//
+// L3 (REA auto-copy — behaviour adapted from Logseq, AGPL-3.0,
+// ideas-only; no Logseq code, identifiers, or verbatim text is used):
+// the dossier gains Linked references (the inverse join over the stored
+// ontology / etymology / doublet edges, plus user-created LINK edges
+// from the fresh user lexicon store) and Unlinked mentions (FTS5
+// occurrences of the lemma that do not link yet), with a per-word
+// include/exclude filter persisted in that store. Backlinks are
+// per-word-id with SYN-alias expansion (see LexiconRepository);
+// rhymes are phonetic similarity, not references, and stay in the
+// Rhymes section. The backlink legs are companion legs in the same
+// coroutineScope shape as rhymes/ontology, and a failure in one is
+// non-fatal via the companionNote pattern.
 
 package com.sovereign.lexiforge.ui.dossier
 
@@ -34,11 +47,18 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.sovereign.lexiforge.LexiForgeApp
+import com.sovereign.lexiforge.data.lexicon.BacklinkFilter
+import com.sovereign.lexiforge.data.lexicon.BacklinkReferrer
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.lexicon.OntologyNeighbor
 import com.sovereign.lexiforge.data.lexicon.RhymeMatch
+import com.sovereign.lexiforge.data.lexicon.UnlinkedMention
+import com.sovereign.lexiforge.data.lexicon.UserEdge
+import com.sovereign.lexiforge.data.lexicon.UserLexiconDao
+import com.sovereign.lexiforge.data.lexicon.UserLexiconDatabase
 import com.sovereign.lexiforge.data.lexicon.WordDossier
 import com.sovereign.lexiforge.data.lexicon.WordId
+import com.sovereign.lexiforge.data.lexicon.matchesBacklinkFilter
 import com.sovereign.lexiforge.util.PerfTrace
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
 import kotlinx.coroutines.CoroutineDispatcher
@@ -122,20 +142,71 @@ object DossierAnchors {
     const val DOUBLETS = "doublets"
     const val RHYMES = "rhymes"
     const val ONTOLOGY = "ontology"
+    const val LINKED_REFERENCES = "linked-references"
+    const val UNLINKED_MENTIONS = "unlinked-mentions"
 }
+
+/**
+ * L3: the colour-coded state of the per-word backlink filter, for the
+ * filter button in the Linked references section — NONE is the default
+ * (no filter), the other three are distinct accents.
+ */
+enum class FilterState {
+    NONE,
+    INCLUDE_ONLY,
+    EXCLUDE_ONLY,
+    BOTH,
+}
+
+/**
+ * L3: per-word backlink filter state, persisted in the user lexicon
+ * store keyed by `lemma_lower`. [include]/[exclude] are normalised
+ * `lemma_lower` lists (see [normaliseFilterLemmas]); [state] is the
+ * colour-coded summary the screen renders.
+ */
+data class BacklinkFilterUiState(
+    val include: List<String> = emptyList(),
+    val exclude: List<String> = emptyList(),
+) {
+    val state: FilterState
+        get() = when {
+            include.isNotEmpty() && exclude.isNotEmpty() -> FilterState.BOTH
+            include.isNotEmpty() -> FilterState.INCLUDE_ONLY
+            exclude.isNotEmpty() -> FilterState.EXCLUDE_ONLY
+            else -> FilterState.NONE
+        }
+}
+
+/**
+ * L3: normalises raw filter lemmas to stored form — trimmed,
+ * lowercased (`lemma_lower`), blank-dropped, deduplicated, sorted —
+ * so " Vigilant ", "VIGILANT" and "vigilant" persist as one entry.
+ */
+internal fun normaliseFilterLemmas(lemmas: List<String>): List<String> =
+    lemmas.map { it.trim().lowercase(Locale.ROOT) }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .sorted()
+
+/** L3: the unit separator joining stored filter lemmas in one column. */
+internal const val BACKLINK_FILTER_LEMMA_SEPARATOR = '\u001F'
 
 /**
  * W6: builds the dossier page model from a loaded dossier and its
  * companion data. Pure function — no Android, no I/O — so it is unit
- * tested directly. All seven slots are always present with fixed ids
+ * tested directly. All nine slots are always present with fixed ids
  * (lead 0, etymology 1, meanings 2, morphemes 3, doublets 4, rhymes 5,
- * ontology 6); an empty slot carries empty text and the screen renders
- * its usual empty state, exactly as before.
+ * ontology 6, linked references 7, unlinked mentions 8); an empty slot
+ * carries empty text and the screen renders its usual empty state,
+ * exactly as before — except the two backlink slots, which the screen
+ * count-gates (it renders them only when their list is non-empty).
  */
 fun buildDossierPage(
     dossier: WordDossier,
     rhymes: List<RhymeMatch>,
     ontology: List<OntologyNeighbor>,
+    linkedReferences: List<BacklinkReferrer> = emptyList(),
+    unlinkedMentions: List<UnlinkedMention> = emptyList(),
 ): DossierPage {
     val summary = dossier.senses.firstOrNull()?.definition
         ?: dossier.etymologySummary
@@ -182,6 +253,16 @@ fun buildDossierPage(
             anchor = DossierAnchors.ONTOLOGY,
             text = ontology.joinToString(", ") { it.lemma },
         ),
+        DossierSection(
+            id = 7, level = 1, title = "Linked references",
+            anchor = DossierAnchors.LINKED_REFERENCES,
+            text = linkedReferences.joinToString(", ") { it.lemma },
+        ),
+        DossierSection(
+            id = 8, level = 1, title = "Unlinked mentions",
+            anchor = DossierAnchors.UNLINKED_MENTIONS,
+            text = unlinkedMentions.joinToString(", ") { it.sourceLemma },
+        ),
     )
     return DossierPage(word = dossier.lemma, summary = summary, sections = sections)
 }
@@ -205,6 +286,11 @@ class DossierViewModel internal constructor(
     // P4: restores the last viewed word after process death. Null in unit
     // tests that construct the VM directly (defaults to WOTD).
     private val savedStateHandle: SavedStateHandle? = null,
+    // L3: the user lexicon store (fresh v1 Room DB) holding user-created
+    // LINK edges and per-word backlink filters. Null in unit tests that
+    // construct the VM directly — the backlink legs then skip the user
+    // merge, and filter persistence degrades to in-memory only.
+    private val userLexiconDao: UserLexiconDao? = null,
 ) : AndroidViewModel(application) {
     constructor(application: Application) : this(
         application = application,
@@ -213,6 +299,7 @@ class DossierViewModel internal constructor(
         epochDayProvider = { LocalDate.now().toEpochDay() },
         voiceOutput = (application as LexiForgeApp).voiceOutput,
         isAutoReadEnabled = { (application as LexiForgeApp).settings.isAutoReadAfterSearchEnabled() },
+        userLexiconDao = UserLexiconDatabase.getInstance(application).userLexiconDao(),
     )
 
     // P4: SavedStateViewModelFactory prefers the (Application,
@@ -225,6 +312,7 @@ class DossierViewModel internal constructor(
         voiceOutput = (application as LexiForgeApp).voiceOutput,
         isAutoReadEnabled = { (application as LexiForgeApp).settings.isAutoReadAfterSearchEnabled() },
         savedStateHandle = savedStateHandle,
+        userLexiconDao = UserLexiconDatabase.getInstance(application).userLexiconDao(),
     )
 
     companion object {
@@ -296,7 +384,22 @@ class DossierViewModel internal constructor(
          * derived from [dossier]/[rhymes]/[ontology] — empty when there
          * is no dossier. The screen renders its sections from this list. */
         val sections: List<DossierSection>
-            get() = dossier?.let { buildDossierPage(it, rhymes, ontology).sections }.orEmpty()
+            get() = dossier?.let {
+                buildDossierPage(it, rhymes, ontology, linkedReferences, unlinkedMentions).sections
+            }.orEmpty()
+        /** L3: direct backlinks to this word (lexicon edges ∪ user LINK
+         * edges, deduped by word id), in edge-count order. Empty when
+         * the word has no referrers — the screen renders no section. */
+        val linkedReferences: List<BacklinkReferrer>
+        /** L3: FTS5 occurrences of this word's lemma in entries that do
+         * not link to it yet. Empty when there are none — the screen
+         * renders no section. */
+        val unlinkedMentions: List<UnlinkedMention>
+        /** L3: true while the backlink legs are still loading. */
+        val backlinksLoading: Boolean
+        /** L3: the per-word backlink filter (persisted in the user lexicon
+         * store, restored on load); empty include/exclude means unfiltered. */
+        val backlinkFilter: BacklinkFilterUiState
 
         /** A load is in flight; [content] is the last settled state, still shown. */
         data class Loading(val content: Ready) : UiState {
@@ -318,6 +421,10 @@ class DossierViewModel internal constructor(
             override val offlineSavedAt get() = content.offlineSavedAt
             override val offlineBytes get() = content.offlineBytes
             override val isAvailableOffline get() = content.isAvailableOffline
+            override val linkedReferences get() = content.linkedReferences
+            override val unlinkedMentions get() = content.unlinkedMentions
+            override val backlinksLoading get() = content.backlinksLoading
+            override val backlinkFilter get() = content.backlinkFilter
         }
 
         data class Ready(
@@ -327,6 +434,10 @@ class DossierViewModel internal constructor(
             override val dossier: WordDossier? = null,
             override val rhymes: List<RhymeMatch> = emptyList(),
             override val ontology: List<OntologyNeighbor> = emptyList(),
+            override val linkedReferences: List<BacklinkReferrer> = emptyList(),
+            override val unlinkedMentions: List<UnlinkedMention> = emptyList(),
+            override val backlinksLoading: Boolean = false,
+            override val backlinkFilter: BacklinkFilterUiState = BacklinkFilterUiState(),
             override val reverseMatches: List<String> = emptyList(),
             override val relation: String = "SYN",
             override val companionNote: String? = null,
@@ -362,6 +473,10 @@ class DossierViewModel internal constructor(
             override val offlineSavedAt get() = content.offlineSavedAt
             override val offlineBytes get() = content.offlineBytes
             override val isAvailableOffline get() = content.isAvailableOffline
+            override val linkedReferences get() = content.linkedReferences
+            override val unlinkedMentions get() = content.unlinkedMentions
+            override val backlinksLoading get() = content.backlinksLoading
+            override val backlinkFilter get() = content.backlinkFilter
         }
     }
 
@@ -553,6 +668,261 @@ class DossierViewModel internal constructor(
         _uiState.update { it.withContent { copy(quarantineNotice = null) } }
     }
 
+    /**
+     * L3: the persisted per-word backlink filter for [lemmaLower], read
+     * from the user lexicon store. A plain guarded read like
+     * [currentOfflineBytes]: no DAO, no stored filter, or any failure
+     * yields the empty (unfiltered) state rather than failing the load.
+     * The stored lemmas are unit-separator-joined (see
+     * [BACKLINK_FILTER_LEMMA_SEPARATOR]).
+     */
+    private suspend fun currentBacklinkFilter(lemmaLower: String): BacklinkFilterUiState {
+        val dao = userLexiconDao ?: return BacklinkFilterUiState()
+        return try {
+            val stored = withContext(ioDispatcher) { dao.getFilter(lemmaLower) }
+                ?: return BacklinkFilterUiState()
+            BacklinkFilterUiState(
+                include = stored.includeLemmas.split(BACKLINK_FILTER_LEMMA_SEPARATOR)
+                    .map { it.trim() }.filter { it.isNotEmpty() },
+                exclude = stored.excludeLemmas.split(BACKLINK_FILTER_LEMMA_SEPARATOR)
+                    .map { it.trim() }.filter { it.isNotEmpty() },
+            )
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            BacklinkFilterUiState()
+        }
+    }
+
+    /**
+     * L3: resolves filter lemmas to word ids for the include side. Null
+     * when any include lemma has no dossier row — a lemma that is not in
+     * the lexicon cannot appear in any referrer's effective references,
+     * so such an include matches nothing (rather than vacuously
+     * matching everything, which dropping the term would do).
+     */
+    private fun resolveIncludeWordIds(lemmas: List<String>): Set<WordId>? {
+        val ids = mutableSetOf<WordId>()
+        for (lemma in lemmas) {
+            ids += lexicon.lookupDossier(lemma)?.id ?: return null
+        }
+        return ids
+    }
+
+    /**
+     * L3: resolves filter lemmas to word ids for the exclude side. An
+     * unresolvable exclude lemma simply excludes nothing — unlike the
+     * include side it cannot turn the whole filter empty.
+     */
+    private fun resolveExcludeWordIds(lemmas: List<String>): Set<WordId> =
+        lemmas.mapNotNull { lexicon.lookupDossier(it)?.id }.toSet()
+
+    /** L3: the merged result of one backlink-leg run for a dossier. */
+    private data class BacklinkLoad(
+        val linked: List<BacklinkReferrer> = emptyList(),
+        val unlinked: List<UnlinkedMention> = emptyList(),
+    )
+
+    /**
+     * L3: loads the backlink companion data for [dossier] under [filter].
+     * Runs on [ioDispatcher] (called from an `async(ioDispatcher)` leg
+     * or [refreshBacklinks]); the repository calls are blocking, exactly
+     * like the rhymes/ontology legs.
+     *
+     * Order: count first via [LexiconRepository.getBacklinkCount] — a
+     * zero count loads no backlink list (DQ8); the lexicon backlink list
+     * loads only when the count is positive. Unlinked mentions load
+     * independently of the backlink count (DQ8 correction): a word with
+     * zero backlinks is exactly the word most likely to have unlinked
+     * mentions to convert, so gating mentions on the backlink count
+     * would hide the convert action where it matters most. The FTS5
+     * mention query is bounded (LIMIT 40) and is itself the cheap
+     * probe; the section still renders only when the list is non-empty.
+     * User edges merge in regardless (the
+     * count covers lexicon edges only): lexicon backlinks ∪ user edges
+     * from [UserLexiconDao.getEdgesForTarget], deduped by word id with
+     * counts summed, the lexicon relation winning over "LINK" when a
+     * source links both ways, re-sorted edge-count desc, lemma asc.
+     * User-linked sources are filtered out of the unlinked list (the
+     * repository query already excludes lexicon-linked sources; this is
+     * the VM's half for user edges). The §1.4 filter applies per
+     * referrer via [matchesBacklinkFilter] ONLY when a filter is active;
+     * with no filter active no effective-reference query runs (DQ7).
+     * The exclude lemmas feed the queries' `excludedWordIds` (DQ4) and
+     * the traversal pruning inside `getEffectiveReferences` (DQ5).
+     */
+    private suspend fun loadBacklinks(
+        dossier: WordDossier,
+        filter: BacklinkFilterUiState,
+    ): BacklinkLoad {
+        val includeIds = if (filter.include.isEmpty()) emptySet() else resolveIncludeWordIds(filter.include)
+        val excludeIds = if (filter.exclude.isEmpty()) emptySet() else resolveExcludeWordIds(filter.exclude)
+        val userEdges = userLexiconDao?.getEdgesForTarget(dossier.id.value).orEmpty()
+        val userReferrers = userEdges.map { edge ->
+            BacklinkReferrer(WordId(edge.srcWordId), edge.srcLemma, "LINK", 1)
+        }
+        val userSourceIds = userEdges.map { WordId(it.srcWordId) }.toSet()
+        val count = lexicon.getBacklinkCount(dossier.id)
+        val lexiconLinked = if (count > 0) {
+            lexicon.getBacklinks(dossier.id, excludeIds)
+        } else {
+            emptyList()
+        }
+        // DQ8 correction: unlinked mentions are NOT gated on the backlink count.
+        val lexiconUnlinked = lexicon.getUnlinkedMentions(dossier.id, dossier.lemma, excludeIds)
+        val merged = (lexiconLinked + userReferrers)
+            .groupBy { it.wordId }
+            .map { (wordId, rows) ->
+                BacklinkReferrer(
+                    wordId = wordId,
+                    lemma = rows.first().lemma,
+                    relation = rows.firstOrNull { it.relation != "LINK" }?.relation ?: "LINK",
+                    edgeCount = rows.sumOf { it.edgeCount },
+                )
+            }
+            .sortedWith(compareByDescending<BacklinkReferrer> { it.edgeCount }.thenBy { it.lemma })
+        val unlinked = lexiconUnlinked.filterNot { it.sourceWordId in userSourceIds }
+        val linked = when {
+            filter.include.isEmpty() && filter.exclude.isEmpty() -> merged
+            includeIds == null -> emptyList()
+            else -> merged.filter { referrer ->
+                val effective = lexicon.getEffectiveReferences(referrer.wordId, excludeIds)
+                matchesBacklinkFilter(effective, includeIds, excludeIds)
+            }
+        }
+        return BacklinkLoad(linked = linked, unlinked = unlinked)
+    }
+
+    /**
+     * L3: converts one unlinked mention into a link. Inserts the user
+     * edge (source = the mentioning word, target = the current word,
+     * `relType = "LINK"`) on [ioDispatcher], then reloads the current
+     * word — the mention then appears under Linked references because
+     * the reload re-merges lexicon backlinks ∪ user edges and filters
+     * user-linked sources out of the unlinked list (DQ9). The reload
+     * runs even when there is no DAO or the insert fails; it shows the
+     * truth either way. Never auto-reads.
+     */
+    fun convertMentionToLink(mention: UnlinkedMention) {
+        val dossier = _uiState.value.dossier ?: return
+        viewModelScope.launch {
+            try {
+                withContext(ioDispatcher) {
+                    userLexiconDao?.insertEdge(
+                        UserEdge(
+                            srcWordId = mention.sourceWordId.value,
+                            dstWordId = dossier.id.value,
+                            srcLemma = mention.sourceLemma,
+                            dstLemma = dossier.lemma,
+                            relType = "LINK",
+                            createdAt = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Non-fatal: the reload below shows whether the edge landed.
+            }
+            load(dossier.lemma, isWordOfTheDay = _uiState.value.isWordOfTheDay, triggerAutoRead = false)
+        }
+    }
+
+    /**
+     * L3: sets the per-word backlink filter. Normalises the lemmas
+     * (`lemma_lower`, deduped, sorted), persists them via DAO
+     * `upsertFilter`, updates state, then re-runs only the backlink leg
+     * for the current word — no full dossier reload. The leg re-runs
+     * (rather than filtering the already-loaded lists in place) so a
+     * narrowed exclude list restores referrers the query-level
+     * exclusion (DQ4) had removed; the dossier, rhymes, and ontology
+     * are never re-fetched. A persist failure still applies the filter
+     * in memory for this session.
+     */
+    fun setBacklinkFilter(include: List<String>, exclude: List<String>) {
+        val filter = BacklinkFilterUiState(
+            include = normaliseFilterLemmas(include),
+            exclude = normaliseFilterLemmas(exclude),
+        )
+        val dossier = _uiState.value.dossier ?: return
+        viewModelScope.launch {
+            try {
+                withContext(ioDispatcher) {
+                    userLexiconDao?.upsertFilter(
+                        BacklinkFilter(
+                            wordLemma = dossier.lemma.lowercase(Locale.ROOT),
+                            includeLemmas = filter.include.joinToString(BACKLINK_FILTER_LEMMA_SEPARATOR.toString()),
+                            excludeLemmas = filter.exclude.joinToString(BACKLINK_FILTER_LEMMA_SEPARATOR.toString()),
+                            updatedAt = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Non-fatal: the in-memory filter still applies below.
+            }
+            _uiState.update { it.withContent { copy(backlinkFilter = filter) } }
+            refreshBacklinks(dossier, filter)
+        }
+    }
+
+    /** L3: deletes the persisted filter, clears state, re-runs only the backlink leg (see [setBacklinkFilter]). */
+    fun clearBacklinkFilter() {
+        val dossier = _uiState.value.dossier ?: return
+        val filter = BacklinkFilterUiState()
+        viewModelScope.launch {
+            try {
+                withContext(ioDispatcher) {
+                    userLexiconDao?.deleteFilter(dossier.lemma.lowercase(Locale.ROOT))
+                }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Non-fatal: the in-memory filter still clears below.
+            }
+            _uiState.update { it.withContent { copy(backlinkFilter = filter) } }
+            refreshBacklinks(dossier, filter)
+        }
+    }
+
+    /**
+     * L3: re-runs only the backlink leg for [dossier] under [filter] and
+     * publishes the result. A leg failure keeps the previous lists and
+     * notes it (non-fatal, same pattern as the main load). Drops the
+     * result if the dossier changed while the leg ran — a newer load
+     * owns the state then.
+     */
+    private suspend fun refreshBacklinks(dossier: WordDossier, filter: BacklinkFilterUiState) {
+        _uiState.update { it.withContent { copy(backlinksLoading = true) } }
+        val loaded: BacklinkLoad?
+        val failure: Exception?
+        try {
+            loaded = withContext(ioDispatcher) { loadBacklinks(dossier, filter) }
+            failure = null
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            loaded = null
+            failure = error
+        }
+        if (_uiState.value.dossier?.id != dossier.id) return
+        _uiState.update { state ->
+            val ready = state.asReady()
+            ready.copy(
+                linkedReferences = loaded?.linked ?: ready.linkedReferences,
+                unlinkedMentions = loaded?.unlinked ?: ready.unlinkedMentions,
+                backlinksLoading = false,
+                backlinkFilter = filter,
+                companionNote = if (failure != null) {
+                    "Linked references couldn't be loaded."
+                } else {
+                    ready.companionNote
+                },
+            )
+        }
+    }
+
     private fun loadWordOfTheDay() {
         // P4: WOTD is the default view — drop any saved word so the next
         // cold start (or a clearQuery) shows the new Word of the Day.
@@ -575,6 +945,9 @@ class DossierViewModel internal constructor(
                             dossier = null,
                             rhymes = emptyList(),
                             ontology = emptyList(),
+                            linkedReferences = emptyList(),
+                            unlinkedMentions = emptyList(),
+                            backlinksLoading = false,
                             reverseMatches = emptyList(),
                             starterSeedWords = seedWords,
                             quarantineNotice = currentQuarantineNotice(),
@@ -592,6 +965,9 @@ class DossierViewModel internal constructor(
                         dossier = null,
                         rhymes = emptyList(),
                         ontology = emptyList(),
+                        linkedReferences = emptyList(),
+                        unlinkedMentions = emptyList(),
+                        backlinksLoading = false,
                         reverseMatches = emptyList(),
                         starterSeedWords = seedWords,
                         quarantineNotice = currentQuarantineNotice(),
@@ -650,6 +1026,9 @@ class DossierViewModel internal constructor(
                         dossier = null,
                         rhymes = emptyList(),
                         ontology = emptyList(),
+                        linkedReferences = emptyList(),
+                        unlinkedMentions = emptyList(),
+                        backlinksLoading = false,
                         reverseMatches = emptyList(),
                         starterSeedWords = seedWords,
                         quarantineNotice = currentQuarantineNotice(),
@@ -703,6 +1082,9 @@ class DossierViewModel internal constructor(
                     dossier = null,
                     rhymes = emptyList(),
                     ontology = emptyList(),
+                    linkedReferences = emptyList(),
+                    unlinkedMentions = emptyList(),
+                    backlinksLoading = false,
                     starterSeedWords = seedWords,
                     quarantineNotice = currentQuarantineNotice(),
                     reverseMatches = matches.map { it.second },
@@ -728,6 +1110,10 @@ class DossierViewModel internal constructor(
         val offlineSavedAt = currentOfflineSavedDate()
         val offlineBytes = currentOfflineBytes(dossier.id)
         val isAvailableOffline = currentOfflineAvailability(dossier.lemma)
+        // L3: the persisted per-word filter restores here so the screen
+        // shows the filter state while the backlink leg runs, and the
+        // leg below applies it.
+        val backlinkFilter = currentBacklinkFilter(dossier.lemma.lowercase(Locale.ROOT))
         _uiState.update {
             it.asReady().copy(
                 word = dossier.lemma,
@@ -735,6 +1121,10 @@ class DossierViewModel internal constructor(
                 dossier = dossier,
                 rhymes = emptyList(),
                 ontology = emptyList(),
+                linkedReferences = emptyList(),
+                unlinkedMentions = emptyList(),
+                backlinksLoading = true,
+                backlinkFilter = backlinkFilter,
                 starterSeedWords = seedWords,
                 quarantineNotice = currentQuarantineNotice(),
                 reverseMatches = emptyList(),
@@ -754,8 +1144,12 @@ class DossierViewModel internal constructor(
         // sequentially. Each leg keeps its own failure: a DB failure in
         // one still renders the other plus the dossier (SW-j3), and a
         // CancellationException still propagates out of the scope.
+        // L3: the backlink leg joins the same shape — count first, then
+        // the full lists only when the count is positive (see
+        // loadBacklinks); its failure is non-fatal the same way.
         val rhymesResult: Pair<List<RhymeMatch>, Exception?>
         val ontologyResult: Pair<List<OntologyNeighbor>, Exception?>
+        val backlinksResult: Pair<BacklinkLoad, Exception?>
         coroutineScope {
             val rhymesDeferred = async(ioDispatcher) {
                 PerfTrace.sectionSuspend("LexiForge.dossier.rhymes") {
@@ -779,13 +1173,27 @@ class DossierViewModel internal constructor(
                     }
                 }
             }
+            val backlinksDeferred = async(ioDispatcher) {
+                PerfTrace.sectionSuspend("LexiForge.dossier.backlinks") {
+                    try {
+                        Pair(loadBacklinks(dossier, backlinkFilter), null)
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        Pair(BacklinkLoad(), error)
+                    }
+                }
+            }
             rhymesResult = rhymesDeferred.await()
             ontologyResult = ontologyDeferred.await()
+            backlinksResult = backlinksDeferred.await()
         }
         val rhymes = rhymesResult.first
         val rhymesFailure = rhymesResult.second
         val ontology = ontologyResult.first
         val ontologyFailure = ontologyResult.second
+        val backlinks = backlinksResult.first
+        val backlinksFailure = backlinksResult.second
         kotlin.coroutines.coroutineContext.ensureActive()
         _uiState.update {
             it.asReady().copy(
@@ -794,6 +1202,10 @@ class DossierViewModel internal constructor(
                     dossier = dossier,
                     rhymes = rhymes,
                     ontology = ontology,
+                    linkedReferences = backlinks.linked,
+                    unlinkedMentions = backlinks.unlinked,
+                    backlinksLoading = false,
+                    backlinkFilter = backlinkFilter,
                     starterSeedWords = seedWords,
                     quarantineNotice = currentQuarantineNotice(),
                     reverseMatches = emptyList(),
@@ -801,12 +1213,21 @@ class DossierViewModel internal constructor(
                     offlineSavedAt = offlineSavedAt,
                     offlineBytes = offlineBytes,
                     isAvailableOffline = isAvailableOffline,
-                    companionNote = when {
-                    rhymesFailure != null && ontologyFailure != null ->
-                        "Rhymes and related words couldn't be loaded."
-                    rhymesFailure != null -> "Rhymes couldn't be loaded."
-                    ontologyFailure != null -> "Related words couldn't be loaded."
-                    else -> null
+                    companionNote = run {
+                        // One note naming every failed companion leg, in
+                        // display order. The single- and two-leg strings
+                        // are exactly the pre-L3 ones, so the SW-j3 test
+                        // keeps passing verbatim.
+                        val failed = listOfNotNull(
+                            rhymesFailure?.let { "Rhymes" },
+                            ontologyFailure?.let { "related words" },
+                            backlinksFailure?.let { "linked references" },
+                        )
+                        when (failed.size) {
+                            0 -> null
+                            1 -> "${failed.single()} couldn't be loaded."
+                            else -> "${failed.dropLast(1).joinToString(", ")} and ${failed.last()} couldn't be loaded."
+                        }
                     },
             )
         }
