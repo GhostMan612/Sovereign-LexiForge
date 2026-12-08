@@ -135,6 +135,15 @@ class ModelDownloadManager internal constructor(
     private var currentDownloadId: String? = null
     private var currentTier: GgufTier? = null
     private var currentShared: Boolean = false
+    /**
+     * Turn 4: a cancel() that lands while the download job is still starting
+     * (row not yet published, so [currentDownloadId] is null) records the
+     * cancel here instead of dropping it. The start callback in [runDownload]
+     * honors it as soon as the row exists — before the runner is scheduled.
+     * Guarded by [jobLock]; cleared on every explicit start in
+     * [downloadInternal], so a stale flag can never pause a fresh download.
+     */
+    private var cancelPending = false
     /** Row ids with a claiming observer. A foreground download may
      * co-observe a row a reattach observer claimed (see [observeRow]) —
      * the claim only records who runs the install's cleanup. */
@@ -217,6 +226,10 @@ class ModelDownloadManager internal constructor(
     }
 
     private fun downloadInternal(tier: GgufTier, shared: Boolean, requiredFreeMb: Long) {
+        // Turn 4: a new generation starts with no pending cancel (see
+        // [cancelPending] — a cancel recorded for the previous generation
+        // must not pause this one).
+        synchronized(jobLock) { cancelPending = false }
         // R6: fail fast offline (SW-j10 shape: only publish when no download
         // is in flight, so a rejected second download never clobbers the
         // first one's Downloading state).
@@ -376,6 +389,19 @@ class ModelDownloadManager internal constructor(
                 networkType = DownloadNetworkType.ANY,
                 progressIntervalMs = PROGRESS_INTERVAL_MS,
             ),
+            // Turn 4: record the row id as soon as it exists — before the
+            // runner is scheduled — and honor a cancel that landed while
+            // the job was still starting (see [cancelPending]).
+            onRowReady = { rowId ->
+                synchronized(jobLock) {
+                    currentDownloadId = rowId
+                    if (cancelPending) {
+                        cancelPending = false
+                        stopEngineNow(rowId)
+                        managerScope.launch { runCatching { controller.pause(rowId) } }
+                    }
+                }
+            },
         )
         synchronized(jobLock) { currentDownloadId = id }
         observeRow(id, tier, shared, job)
@@ -577,9 +603,18 @@ class ModelDownloadManager internal constructor(
         // LA-m9: stamp the request before anything else — the latency is
         // measured from here to the in-flight job actually ending.
         cancelRequestedAtMs.set(System.currentTimeMillis())
-        val id = synchronized(jobLock) { currentDownloadId }
-        val job = synchronized(jobLock) { currentJob }
-        stopEngineNow(id)
+        // Turn 4: read the id/job and record a pending cancel atomically
+        // under jobLock — the start callback takes the same lock, so either
+        // it runs first (id set, stop below) or this runs first (flag set,
+        // callback honors it). A split read could miss both.
+        val id: String?
+        val job: Job?
+        synchronized(jobLock) {
+            id = currentDownloadId
+            job = currentJob
+            if (id == null && job != null && job.isActive) cancelPending = true
+        }
+        if (id != null) stopEngineNow(id)
         if (id != null) managerScope.launch { runCatching { controller.pause(id) } }
         if (job == null || !job.isActive) {
             _state.value = DownloadState.Cancelled
@@ -587,6 +622,11 @@ class ModelDownloadManager internal constructor(
             recordCancelLatency()
             return
         }
+        // LA-m9: a job cancelled before its body ever ran has no finally
+        // block to record the latency — record it when the job completes.
+        // For a started job this is a no-op (the finally records first and
+        // consumes the timestamp atomically).
+        job.invokeOnCompletion { recordCancelLatency() }
         job.cancel()
         _state.value = DownloadState.Cancelled
     }
