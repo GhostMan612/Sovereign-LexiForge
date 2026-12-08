@@ -12,8 +12,12 @@ import com.sovereign.lexiforge.ai.AiSettings
 import com.sovereign.lexiforge.ai.ApiKeyStore
 import com.sovereign.lexiforge.ai.settingsDataStore
 import io.mockk.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -56,8 +60,12 @@ class BackgroundThemeSettingsTest {
      * `preferencesDataStore` delegate is a process-wide singleton whose
      * instance survives across test methods in Robolectric's shared
      * sandbox, and LexiForgeApp.onCreate initializes it before each test.
-     * Nulling it here gives each test a fresh DataStore bound to this
-     * test's Application. Fails loudly if the DataStore singleton shape
+     * The old instance is CLOSED before the singleton is nulled (see
+     * AiSettingsTest.closeSettingsDataStore): nulling without closing was
+     * the 74 failures of CI run 48036650284 — FileStorage's process-wide
+     * `activeFiles` set still held the old instance's file, so the next
+     * DataStore for the same file threw IllegalStateException at
+     * FileStorage.kt:52. Fails loudly if the DataStore singleton shape
      * changes under us.
      */
     private fun resetSettingsDataStore() {
@@ -69,11 +77,60 @@ class BackgroundThemeSettingsTest {
             delegateField.isAccessible = true
             val delegate = delegateField.get(null) ?: return
             val instanceField = delegate.javaClass.getDeclaredField("INSTANCE").apply { isAccessible = true }
+            val oldInstance = instanceField.get(delegate) ?: return
+            closeSettingsDataStore(oldInstance)
             instanceField.set(delegate, null)
         } catch (e: ReflectiveOperationException) {
             throw AssertionError(
                 "Could not reset the settings DataStore singleton; the theme tests " +
                     "are not hermetic without it (see resetSettingsDataStore KDoc).",
+                e,
+            )
+        }
+    }
+
+    /**
+     * Same close as AiSettingsTest.closeSettingsDataStore: cancel the old
+     * instance's scope (`PreferenceDataStore` wrapper -> `DataStoreImpl`
+     * -> `scope` -> Job) and wait for it to close, so its file leaves
+     * FileStorage's `activeFiles` set before a new DataStore for the same
+     * file is created. Fails loudly on a shape change or a close that
+     * does not finish within 10 s.
+     */
+    private fun closeSettingsDataStore(oldInstance: Any) {
+        try {
+            val impl = oldInstance.javaClass.declaredFields
+                .firstOrNull { it.name == "delegate" }
+                ?.apply { isAccessible = true }
+                ?.get(oldInstance)
+                ?: throw NoSuchFieldException("no delegate field on ${oldInstance.javaClass.name}")
+            val scope = impl.javaClass.declaredFields
+                .firstOrNull { it.name == "scope" }
+                ?.apply { isAccessible = true }
+                ?.get(impl) as? CoroutineScope
+                ?: throw NoSuchFieldException("no scope field on ${impl.javaClass.name}")
+            val job = scope.coroutineContext[Job]
+                ?: throw IllegalStateException("settings DataStore scope has no Job")
+            job.cancel()
+            runBlocking {
+                withTimeout(10_000) { job.join() }
+            }
+        } catch (e: ReflectiveOperationException) {
+            throw AssertionError(
+                "Could not close the old settings DataStore; the next DataStore for the " +
+                    "same file would throw at FileStorage.kt:52 (see resetSettingsDataStore KDoc).",
+                e,
+            )
+        } catch (e: TimeoutCancellationException) {
+            throw AssertionError(
+                "Old settings DataStore scope did not close within 10 s; the next DataStore " +
+                    "for the same file would throw at FileStorage.kt:52.",
+                e,
+            )
+        } catch (e: IllegalStateException) {
+            throw AssertionError(
+                "Could not close the old settings DataStore; the next DataStore for the " +
+                    "same file would throw at FileStorage.kt:52 (see resetSettingsDataStore KDoc).",
                 e,
             )
         }

@@ -12,8 +12,12 @@ import app.cash.turbine.test
 import com.sovereign.lexiforge.studio.FlowPattern
 import com.sovereign.lexiforge.ui.theme.AppBackgroundTheme
 import io.mockk.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -41,9 +45,21 @@ import java.io.File
  * SharedPreferencesMigration therefore runs exactly once per class run, sees
  * no legacy keys, and never runs again (DataStore init tasks are RunOnce);
  * deleting the datastore dir in setUp cannot reset the live instance's
- * in-memory cache. [resetSettingsDataStore] nulls the delegate singleton in
- * setUp so each test gets a fresh DataStore and a fresh migration bound to
- * this test's Application — that is what makes the migration tests hermetic.
+ * in-memory cache. [resetSettingsDataStore] closes the old instance and
+ * nulls the delegate singleton in setUp so each test gets a fresh DataStore
+ * and a fresh migration bound to this test's Application — that is what
+ * makes the migration tests hermetic. The close is not optional: DataStore
+ * 1.3.0's FileStorage keeps a process-wide `activeFiles` set and its
+ * createConnection does `check(!activeFiles.contains(path))`, so dropping
+ * the singleton without closing the old instance makes the NEXT DataStore
+ * for the same file throw IllegalStateException at FileStorage.kt:52 —
+ * CI run 48036650284 (74 failures across AiSettingsTest,
+ * BackgroundThemeSettingsTest, and every Room DAO test class sharing the
+ * sandbox, whose onCreate also loads settings). Cancelling the old
+ * instance's scope closes its storage connection and clears the path;
+ * [resetSettingsDataStore] waits for that close before nulling the
+ * singleton, so no second instance is ever created while the first is
+ * still registered.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -76,6 +92,15 @@ class AiSettingsTest {
      * AiSettingsKt. This fails loudly if either field is renamed, so a
      * DataStore upgrade that changes the singleton shape breaks the test
      * instead of silently re-introducing order dependence.
+     *
+     * The old instance is CLOSED before the singleton is nulled — see
+     * [closeSettingsDataStore]. Nulling without closing was the 74
+     * failures of CI run 48036650284: FileStorage's process-wide
+     * `activeFiles` set still held the old instance's file, so the next
+     * DataStore for `lexiforge_settings` threw IllegalStateException at
+     * FileStorage.kt:52 (`check(!activeFiles.contains(path))`), in this
+     * class and in every other class sharing the Robolectric sandbox
+     * (including the Room DAO tests, whose onCreate loads settings).
      */
     private fun resetSettingsDataStore() {
         try {
@@ -86,11 +111,68 @@ class AiSettingsTest {
             delegateField.isAccessible = true
             val delegate = delegateField.get(null) ?: return
             val instanceField = delegate.javaClass.getDeclaredField("INSTANCE").apply { isAccessible = true }
+            val oldInstance = instanceField.get(delegate) ?: return
+            closeSettingsDataStore(oldInstance)
             instanceField.set(delegate, null)
         } catch (e: ReflectiveOperationException) {
             throw AssertionError(
                 "Could not reset the settings DataStore singleton; the migration tests " +
                     "are not hermetic without it (see resetSettingsDataStore KDoc).",
+                e,
+            )
+        }
+    }
+
+    /**
+     * Cancels the old DataStore's scope and waits for it to close, so its
+     * file leaves FileStorage's process-wide `activeFiles` set before a
+     * new DataStore for the same file is created.
+     *
+     * DataStore has no public close API (DataStoreImpl: "there is no close
+     * API"); the only way to release a file is to cancel the scope the
+     * instance was built with. Cancelling the scope runs the writeActor's
+     * onComplete, which closes the storage connection, whose onClose
+     * removes the path from `activeFiles` (all synchronous inside the
+     * scope's completion, so [Job.join] returning means the path is
+     * clear). The instance is a `PreferenceDataStore` wrapper around the
+     * `DataStoreImpl`; the chain is `delegate` -> `scope` -> Job.
+     * Fails loudly if any link is renamed, and if the scope does not
+     * close within 10 s — a hung close must fail the test, not hang CI.
+     */
+    private fun closeSettingsDataStore(oldInstance: Any) {
+        try {
+            val impl = oldInstance.javaClass.declaredFields
+                .firstOrNull { it.name == "delegate" }
+                ?.apply { isAccessible = true }
+                ?.get(oldInstance)
+                ?: throw NoSuchFieldException("no delegate field on ${oldInstance.javaClass.name}")
+            val scope = impl.javaClass.declaredFields
+                .firstOrNull { it.name == "scope" }
+                ?.apply { isAccessible = true }
+                ?.get(impl) as? CoroutineScope
+                ?: throw NoSuchFieldException("no scope field on ${impl.javaClass.name}")
+            val job = scope.coroutineContext[Job]
+                ?: throw IllegalStateException("settings DataStore scope has no Job")
+            job.cancel()
+            runBlocking {
+                withTimeout(10_000) { job.join() }
+            }
+        } catch (e: ReflectiveOperationException) {
+            throw AssertionError(
+                "Could not close the old settings DataStore; the next DataStore for the " +
+                    "same file would throw at FileStorage.kt:52 (see resetSettingsDataStore KDoc).",
+                e,
+            )
+        } catch (e: TimeoutCancellationException) {
+            throw AssertionError(
+                "Old settings DataStore scope did not close within 10 s; the next DataStore " +
+                    "for the same file would throw at FileStorage.kt:52.",
+                e,
+            )
+        } catch (e: IllegalStateException) {
+            throw AssertionError(
+                "Could not close the old settings DataStore; the next DataStore for the " +
+                    "same file would throw at FileStorage.kt:52 (see resetSettingsDataStore KDoc).",
                 e,
             )
         }
