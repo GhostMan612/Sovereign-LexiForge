@@ -9,20 +9,28 @@ import com.sovereign.lexiforge.ai.download.DownloadRetryPolicy
 import com.sovereign.lexiforge.ai.download.testEngineHostFactory
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
+import okhttp3.Interceptor
+import okhttp3.ResponseBody
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
+import okio.ForwardingSource
+import okio.buffer
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.sql.DriverManager
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPOutputStream
 
 class LexiconDownloadManagerTest {
@@ -1052,19 +1060,51 @@ class LexiconDownloadManagerTest {
         val gzBytes = gzipFileBytes(candidate)
         val digest = sha256(gzBytes)
 
+        // Deterministic cancel gate (replaces the old throttleBody timing
+        // window, which flaked on loaded runners when the small body finished
+        // before cancel landed): the first response body is wrapped so its
+        // first read signals streamEntered and then blocks until the test has
+        // called cancel() and opens releaseStream. The stream therefore
+        // cannot complete before the cancel is issued, on any scheduler.
+        val streamEntered = CompletableDeferred<Unit>()
+        val releaseStream = CountDownLatch(1)
+        val gateArmed = AtomicInteger(1)
+        val gatingInterceptor = Interceptor { chain ->
+            val response = chain.proceed(chain.request())
+            val original = response.body
+            if (original == null || gateArmed.getAndDecrement() <= 0) {
+                response
+            } else {
+                val gatedSource = object : ForwardingSource(original.source()) {
+                    private var gatePassed = false
+                    override fun read(sink: Buffer, byteCount: Long): Long {
+                        if (!gatePassed) {
+                            gatePassed = true
+                            streamEntered.complete(Unit)
+                            if (!releaseStream.await(30, TimeUnit.SECONDS)) {
+                                throw IOException("cancel-test gate timeout")
+                            }
+                        }
+                        return super.read(sink, byteCount)
+                    }
+                }
+                val gatedBody = object : ResponseBody() {
+                    override fun contentType() = original.contentType()
+                    override fun contentLength() = original.contentLength()
+                    override fun source() = gatedSource.buffer()
+                }
+                response.newBuilder().body(gatedBody).build()
+            }
+        }
+        val realFactory = testEngineHostFactory()
+
         MockWebServer().use { server ->
-            server.enqueue(
-                MockResponse().setBody(Buffer().write(gzBytes))
-                    // Throttle slow enough that the cancel below always lands
-                    // mid-stream: the 1,888-byte body is 4 chunks at
-                    // 512 B / 100 ms (~400 ms total), so ~300 ms of stream
-                    // remain after the first chunk while cancel propagates
-                    // within one chunk-period via ensureActive.
-                    .throttleBody(512, 100, TimeUnit.MILLISECONDS),
-            )
+            server.enqueue(MockResponse().setBody(Buffer().write(gzBytes)))
             server.enqueue(MockResponse().setBody(Buffer().write(gzBytes)))
             val manager = LexiconDownloadManager(
-                engineHostFactory = testEngineHostFactory(),
+                engineHostFactory = { ctx, client, scope ->
+                    realFactory(ctx, client.newBuilder().addInterceptor(gatingInterceptor).build(), scope)
+                },
                 context = mockContext(filesDir),
                 repository = repo,
                 tierSpecs = mapOf(
@@ -1078,40 +1118,24 @@ class LexiconDownloadManagerTest {
                 downloadScope = backgroundScope,
             )
             val job = manager.downloadAsync(LexiconTier.SLIM)
-            // Wait until the download is provably mid-stream before
-            // cancelling. `Downloading` is published before the first byte
-            // is read, so cancelling on it alone races the real-time IO
-            // download against this virtual-time test body: on a loaded CI
-            // runner the small throttled body could finish before cancel()
-            // landed, and the assertions below (Cancelled + old DB
-            // preserved) are only valid if cancel lands strictly before
-            // the swap. progress > 0 proves at least one chunk was copied;
-            // with the throttle above ~300 ms of stream remain after the
-            // first chunk while cancel propagates within ~100 ms, and the
-            // ensureActive guard before replaceDatabase is the backstop.
-            // Fail fast (instead of waiting forever) if the download ends
-            // before the first chunk is ever observed.
-            // P12: the wait is Turbine, not a polling loop — the state
-            // stream is awaited event-by-event, with the same fail-fast
-            // on Failed/Done. The drain loops after each join consume any
-            // stale Downloading emissions buffered before the terminal
-            // state landed, so the terminal assertions read the terminal
-            // state, not a buffered intermediate.
+            // Deterministic mid-stream proof (no wall-clock window): the
+            // gated source signals when the engine enters its first read and
+            // then blocks. The rest of the body cannot arrive until
+            // releaseStream opens, and it opens only after cancel() returns —
+            // so the download cannot complete before the cancel is issued, on
+            // any scheduler load. The state assertions below still drain any
+            // buffered Downloading emissions after join, so they read the
+            // terminal state, not a buffered intermediate.
             manager.state.test {
-                var state = awaitItem()
-                while (true) {
-                    when (state) {
-                        is LexiconDownloadState.Downloading -> if (state.progress > 0f) break
-                        is LexiconDownloadState.Failed -> error("Download failed before first chunk: ${state.message}")
-                        is LexiconDownloadState.Done -> error("Download completed before cancel could be issued")
-                        else -> { /* Idle/Cancelled: keep waiting */ }
-                    }
-                    state = awaitItem()
-                }
+                try {
+                streamEntered.await()
                 manager.cancel()
+                releaseStream.countDown()
                 job.join()
+                // Skip the replayed initial Idle and any buffered Downloading
+                // emissions: the terminal item is the first Cancelled/Done/Failed.
                 var end = awaitItem()
-                while (end is LexiconDownloadState.Downloading) end = awaitItem()
+                while (end is LexiconDownloadState.Downloading || end is LexiconDownloadState.Idle) end = awaitItem()
                 assertTrue("Expected Cancelled, got $end", end is LexiconDownloadState.Cancelled)
                 assertFalse(File(filesDir, "lexicon.db.gz.download").exists())
                 assertFalse(File(filesDir, "lexicon.db.download").exists())
@@ -1121,11 +1145,16 @@ class LexiconDownloadManagerTest {
                 assertNotSame("Fresh start after cancel must be a new job", job, retry)
                 retry.join()
                 var done = awaitItem()
-                while (done is LexiconDownloadState.Downloading) done = awaitItem()
+                while (done is LexiconDownloadState.Downloading || done is LexiconDownloadState.Idle) done = awaitItem()
                 assertTrue("Expected Done, got $done", done is LexiconDownloadState.Done)
                 assertEquals(2, server.requestCount)
                 assertEquals("cancel-new", repo.readMeta()["profile"])
                 cancelAndIgnoreRemainingEvents()
+                } finally {
+                    // Never leave the gated reader blocked (e.g. on an early
+                    // assertion failure) — teardown must not hang.
+                    releaseStream.countDown()
+                }
             }
         }
         repo.invalidate()
