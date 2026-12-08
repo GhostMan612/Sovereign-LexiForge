@@ -41,7 +41,8 @@ class StudioCollectionOrderingTest {
             summary(3, "apple", 1000),
         )
         StudioCollectionSort.sort(lists, StudioCollectionSort.SORT_BY_NAME_ASC)
-        assertEquals(listOf(3L, 2L, 1L), lists.map { it.mapId.value })
+        // "apple" < "banana" < "Emile" (É stripped, case ignored).
+        assertEquals(listOf(3L, 1L, 2L), lists.map { it.mapId.value })
     }
 
     @Test
@@ -52,7 +53,7 @@ class StudioCollectionOrderingTest {
             summary(3, "apple", 1000),
         )
         StudioCollectionSort.sort(lists, StudioCollectionSort.SORT_BY_NAME_DESC)
-        assertEquals(listOf(1L, 2L, 3L), lists.map { it.mapId.value })
+        assertEquals(listOf(2L, 1L, 3L), lists.map { it.mapId.value })
     }
 
     @Test

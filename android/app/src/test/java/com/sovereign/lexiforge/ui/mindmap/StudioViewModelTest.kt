@@ -580,9 +580,9 @@ class StudioViewModelTest {
         coEvery { dao.getAllMaps() } returns collectionMaps()
         val vm = vm()
         advanceUntilIdle()
-        // NAME_ASC: default first (sticky), then Émile ("Emile" < "banana").
+        // NAME_ASC: default first (sticky), then banana ("banana" < "Emile").
         assertEquals(
-            listOf(MapId(1), MapId(2), MapId(3)),
+            listOf(MapId(1), MapId(3), MapId(2)),
             vm.collections.value.map { it.mapId },
         )
     }
