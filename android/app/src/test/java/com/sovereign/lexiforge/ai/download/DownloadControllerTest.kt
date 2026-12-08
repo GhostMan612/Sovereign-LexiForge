@@ -47,7 +47,7 @@ class DownloadControllerTest {
                     dao = dao,
                     runs = runs,
                     client = client,
-                    now = { currentTime },
+                    now = { testScheduler.currentTime },
                 )
             },
         )
@@ -55,7 +55,7 @@ class DownloadControllerTest {
             dao = dao,
             runs = runs,
             scheduler = scheduler,
-            clock = { currentTime },
+            clock = { testScheduler.currentTime },
             newId = { "id-${idCounter.incrementAndGet()}" },
             io = Dispatchers.Unconfined,
         )
