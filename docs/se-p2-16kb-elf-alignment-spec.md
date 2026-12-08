@@ -1,12 +1,21 @@
 # SE-P2 — 16 KB ELF alignment: CMake flags + `readelf` gate — build spec
 
-**Status: SPEC-ONLY.** This plan is workflow-scoped: the load-bearing half is
-a CI release job (`assembleRelease` + a `readelf` gate) that can only be added
-from Glenn's browser — the token on this VM 403s on `.github/workflows/*`.
-The CMake half is specified below in full, ready to apply in the same step;
-it is not built here because the change is unverifiable without the gate
-(the prebuilt `libc++_shared.so` cannot take the flag, so only the gate on
-the assembled APK proves the outcome).
+**Status: PARTIALLY LANDED — CMake half on `main`, CI gate half still
+workflow-scoped.** The CMake half landed in commit `2b5d70f` (PR #79,
+merged 6 Dec 2026): the 16 KB page-size linker flags are live at
+`android/app/src/main/cpp/CMakeLists.txt:33-46` (verified on `main`
+`06cd7b06`, 8 Dec 2026), and the gate script `scripts/check_16kb.py`
+landed in the same PR. The load-bearing half is still open: a CI release
+job (`assembleRelease` + a `readelf` gate on the assembled APK) that can
+only be added from Glenn's browser — the token on this VM 403s on
+`.github/workflows/*` (no `16kb`/`readelf`/`check_16kb` reference in
+`.github/workflows/ci.yml`, verified 8 Dec 2026; laptop spec §10.2).
+Until that gate exists, the flags are unverified on-device in CI (the
+prebuilt `libc++_shared.so` cannot take the flag, so only the gate on
+the assembled APK proves the outcome). §2.1's SHA pin did **not** land
+with the flags: `CMakeLists.txt:19` still pins tag
+`v1.0.0-b12359-b1b770d` (verified live, 8 Dec 2026) — re-verify the
+tag-to-SHA resolution at apply time per §2.1, do not re-guess.
 
 **Source:** Android security 10-pack audit 2026-12-04, SE-P2 (SE-M1, SE-m4;
 T1 SE-P1). **Rank 1, time-bound: land before the 1 Feb 2027 Play block**
@@ -15,13 +24,20 @@ aligned). **Sequencing:** first, with SE-P1. No dependency on any other SE-P.
 
 ## 1. Findings (verified)
 
-- **SE-M1 — 16 KB page alignment.** No CMake hardening flags are present in
-  `android/app/src/main/cpp/CMakeLists.txt` today (read 6 Dec 2026: the file
-  sets only `-O3 -g` for Debug builds and the `FetchContent` block).
+- **SE-M1 — 16 KB page alignment.** **LANDED (commit `2b5d70f`, PR #79,
+  merged 6 Dec 2026).** The flags are live at
+  `android/app/src/main/cpp/CMakeLists.txt:33-46` (verified on `main`
+  `06cd7b06`, 8 Dec 2026): `target_link_options(lexiforge_llama PRIVATE
+  "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")`, with
+  the prebuilt-`.so` scope caveat recorded in the comment at lines 33-42.
+  The pre-6-Dec state this bullet used to record (no flags; only `-O3 -g`
+  for Debug builds plus the `FetchContent` block) no longer holds.
   `android/app/build.gradle.kts` already passes
   `-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON` under NDK r27
-  (`27.0.12077973`) — the CMake flags below are the app-side complement,
-  not a replacement.
+  (`27.0.12077973`) — the CMake flags are the app-side complement,
+  not a replacement. What remains open is the CI `readelf` gate on the
+  assembled APK (workflow-scope; see Status above) — the flags alone do
+  not prove the prebuilt `libc++_shared.so` is aligned.
 - **SE-m4 — llama.cpp fetched by tag, not SHA.** `CMakeLists.txt:16-21`
   pins `GIT_TAG v1.0.0-b12359-b1b770d` with `GIT_SHALLOW TRUE`. A tag can be
   moved or re-created upstream, so the fetched source is not bit-identical
@@ -55,6 +71,14 @@ drop `GIT_SHALLOW` (full clone of a pinned SHA is still bit-identical)
 rather than reverting to the tag. Record which shape landed in the PR body.
 
 ### 2.2 Hardening + 16 KB flags (Pack 7 §7.1, with H-SE-2 / H-SE-7)
+
+**Landed in part (commit `2b5d70f`, PR #79):** only the two 16 KB
+page-size link options landed (`CMakeLists.txt:43-46`). The hardening
+compile options (`-fstack-protector-strong`, `-D_FORTIFY_SOURCE=2`,
+`-Werror=format-security`) and the `relro` / `now` / `noexecstack` link
+options below did **not** land in #79 (verified live on `main`
+`06cd7b06`, 8 Dec 2026) — they remain spec-only, for a follow-up if
+Glenn wants them.
 
 Add to `android/app/src/main/cpp/CMakeLists.txt`, on the `lexiforge_llama`
 target (or as `add_compile_options` / `add_link_options` if the project
@@ -140,7 +164,13 @@ separately, and do not fold it into this spec.
 
 - Audit: `android-sec-10pack-audit-2026-12-04.md`, §SE-P2, §SE-M1, §SE-m4,
   §H-SE-2, §H-SE-7, §D4.
-- Current state verified 6 Dec 2026 against main `af315c4`:
+- Current state re-verified 8 Dec 2026 against main `06cd7b06`:
+  `CMakeLists.txt:33-46` carries the two 16 KB page-size link options
+  (landed `2b5d70f` / PR #79); the §2.2 hardening options and the §2.1
+  SHA pin did not land; `build.gradle.kts` (NDK `27.0.12077973`,
+  `-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON`); no `readelf` gate in
+  `.github/workflows/ci.yml`.
+- Original state verified 6 Dec 2026 against main `af315c4`:
   `CMakeLists.txt` (no hardening flags, tag-pinned fetch),
   `build.gradle.kts` (NDK `27.0.12077973`,
   `-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON`).
