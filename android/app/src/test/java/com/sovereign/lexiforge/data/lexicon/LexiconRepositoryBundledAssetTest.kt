@@ -17,6 +17,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.security.MessageDigest
 import java.sql.DriverManager
 
 /**
@@ -119,14 +120,30 @@ class LexiconRepositoryBundledAssetTest {
         return candidate
     }
 
-    private fun buildRepo(filesDir: File, assetFile: File): LexiconRepository {
+    private fun buildRepo(filesDir: File, assetFile: File, sidecar: String? = null): LexiconRepository {
         val assets = mockk<AssetManager>()
         every { assets.open("lexicon.db") } answers { assetFile.inputStream() }
+        if (sidecar != null) {
+            every { assets.open("lexicon.db.sha256") } answers { sidecar.byteInputStream() }
+        }
         val context = mockk<Context>().apply {
             every { this@apply.filesDir } returns filesDir
             every { this@apply.assets } returns assets
         }
         return LexiconRepository(context, jdbcSqliteOpener())
+    }
+
+    /** SHA-256 hex of [file], mirroring the production helper. */
+    private fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(8192)
+            var read: Int
+            while (input.read(buffer).also { read = it } != -1) {
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
     }
 
     @Test fun `valid bundled asset installs and serves queries`() {
@@ -189,5 +206,29 @@ class LexiconRepositoryBundledAssetTest {
         assertFalse(repo.isReady())
         assertFalse(File(filesDir, "lexicon.db").exists())
         assertFalse(File(filesDir, "lexicon.db.tmp").exists())
+    }
+
+    @Test fun `bundled asset with a matching hash sidecar installs (LC-m11)`() {
+        val filesDir = temporary.newFolder("files")
+        val candidate = buildCandidate()
+        val repo = buildRepo(filesDir, candidate, sidecar = sha256Hex(candidate) + "\n")
+
+        assertTrue(repo.isReady())
+        assertEquals("melancholy", repo.lookupDossier("melancholy")?.lemma)
+        assertTrue(File(filesDir, "lexicon.db").exists())
+        assertFalse(File(filesDir, "lexicon.db.tmp").exists())
+        repo.invalidate()
+    }
+
+    @Test fun `bundled asset with a mismatching hash sidecar is rejected and never installed (LC-m11)`() {
+        val filesDir = temporary.newFolder("files")
+        val repo = buildRepo(filesDir, buildCandidate(), sidecar = "0".repeat(64) + "\n")
+
+        assertFalse(repo.isReady())
+        assertFalse(File(filesDir, "lexicon.db").exists())
+        assertFalse(File(filesDir, "lexicon.db.tmp").exists())
+        // A retry must not install it either.
+        assertFalse(repo.isReady())
+        assertFalse(File(filesDir, "lexicon.db").exists())
     }
 }

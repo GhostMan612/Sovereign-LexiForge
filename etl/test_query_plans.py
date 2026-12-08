@@ -401,9 +401,12 @@ DOUBLET_SQL = """SELECT w.lemma,
                               (CASE WHEN w.freq_rank < 0 THEN 0 WHEN w.freq_rank > 9999999 THEN 9999999 ELSE w.freq_rank END) * 10000000 +
                               w.id
                           ) AS rank_key
-                   FROM doublet_pairs d
-                   JOIN words w ON w.id = CASE WHEN d.word_id_a = ? THEN d.word_id_b ELSE d.word_id_a END
-                   WHERE d.word_id_a = ? OR d.word_id_b = ?
+                   FROM (
+                       SELECT d.word_id_b AS other_id FROM doublet_pairs d WHERE d.word_id_a = ?
+                       UNION ALL
+                       SELECT d.word_id_a AS other_id FROM doublet_pairs d WHERE d.word_id_b = ?
+                   ) p
+                   JOIN words w ON w.id = p.other_id
                    GROUP BY w.lemma_lower
                    ORDER BY rank_key ASC"""
 
@@ -551,13 +554,27 @@ def test_synonym_leg_searches(plan_db):
     assert_plan_gate(lines, query_name="reverseSearch synonym leg")
 
 
-def test_doublet_covering_index_scan_passes_corrected_gate(plan_db):
-    """SQ-M5: the doublet query plans as ``SCAN d USING COVERING INDEX``.
-    The book's ``assert "SCAN" not in plan`` rejects this — the fastest scan
-    form — while the corrected gate passes it."""
-    lines = plan_detail_lines(plan_db, DOUBLET_SQL, ("1", "1", "1"))
+def test_doublet_union_all_searches_a_arm(plan_db):
+    """PF-m9 (C2-B03): the doublet query is UNION ALL over the two
+    orientations instead of one OR-branch. The a-arm SEARCHes the PK
+    covering index (word_id_a = ?); the b-arm still SCANs it — there is
+    no idx_doublet_b in the ETL inventory yet (follow-up), so the
+    covering-index scan is the documented plan for that arm, not a bare
+    table scan. "SCAN p" is the UNION ALL co-routine, allow-listed as a
+    materialized subquery, not a base table. SQ-M5's corrected gate
+    passes both forms; the book's `assert "SCAN" not in plan` would
+    still reject this plan.
+    """
+    lines = plan_detail_lines(plan_db, DOUBLET_SQL, ("1", "1"))
+    assert any("SEARCH d USING COVERING INDEX" in line for line in lines)
     assert any("SCAN d USING COVERING INDEX" in line for line in lines)
-    assert_plan_gate(lines, query_name="doublet lookup")
+    assert_plan_gate(
+        lines,
+        query_name="doublet lookup",
+        allow_bare_scans={
+            "p": "UNION ALL co-routine (the two orientation arms)",
+        },
+    )
     with pytest.raises(AssertionError):
         assert "SCAN" not in "\n".join(lines), "book's assertion (SQ-M5)"
 

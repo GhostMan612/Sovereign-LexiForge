@@ -189,6 +189,27 @@ class LexiconRepositoryDedupeTest {
         repo.invalidate()
     }
 
+    @Test fun `lookupDossier doublets resolve in both directions (PF-m9)`() {
+        val repo = buildRepo { st ->
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'fragile', 'fragile', 'adj', 100)")
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (2, 'frail', 'frail', 'adj', 200)")
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (3, 'guard', 'guard', 'noun', 300)")
+            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (4, 'ward', 'ward', 'noun', 400)")
+            // Each pair is stored once, a-arm only.
+            st.execute("INSERT INTO doublet_pairs VALUES (1, 2, 'fragilis')")
+            st.execute("INSERT INTO doublet_pairs VALUES (3, 4, NULL)")
+        }
+
+        // The UNION ALL rewrite serves the a-arm from the PK and the b-arm
+        // from the covering-index scan, where the OR-branch scanned both.
+        assertEquals(listOf("frail"), repo.lookupDossier("fragile")?.doublets)
+        assertEquals(listOf("fragile"), repo.lookupDossier("frail")?.doublets)
+        assertEquals(listOf("ward"), repo.lookupDossier("guard")?.doublets)
+        assertEquals(listOf("guard"), repo.lookupDossier("ward")?.doublets)
+
+        repo.invalidate()
+    }
+
     @Test fun `findRootCousins limit truncates in SQL after dedup, default bounds at 100`() {
         val repo = buildRepo { st ->
             st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (200, 'ine-pro', 'Proto-Indo-European', '*ker', 'heart', NULL)")
