@@ -5,8 +5,6 @@ package com.sovereign.lexiforge.ai
 
 import android.content.Context
 import android.net.ConnectivityManager
-import android.os.SystemClock
-import android.util.Log
 import com.sovereign.lexiforge.ai.HttpClients
 import com.sovereign.lexiforge.ai.download.DownloadController
 import com.sovereign.lexiforge.ai.download.DownloadEngineHost
@@ -109,8 +107,11 @@ class ModelDownloadManager internal constructor(
      * the last measured latency here (-1 = no cancel measured yet). The
      * budget is 150 ms: the engine's copy loop polls the stop signal per
      * buffer, so a cancel that takes longer means the worker was stuck
-     * somewhere the loop does not poll. Read by tests and diagnostics;
-     * never user-facing.
+     * somewhere the loop does not poll. The clock is
+     * [System.currentTimeMillis] (not elapsedRealtime): the latency is a
+     * diagnostic, and the monotonic clock throws in plain JVM unit tests
+     * (android.jar stub), which would break every cancel test. Read by
+     * tests and diagnostics; never user-facing.
      */
     @Volatile var lastCancelLatencyMs: Long = -1
         private set
@@ -555,7 +556,7 @@ class ModelDownloadManager internal constructor(
     fun cancel() {
         // LA-m9: stamp the request before anything else — the latency is
         // measured from here to the in-flight job actually ending.
-        cancelRequestedAtMs.set(SystemClock.elapsedRealtime())
+        cancelRequestedAtMs.set(System.currentTimeMillis())
         val id = synchronized(jobLock) { currentDownloadId }
         val job = synchronized(jobLock) { currentJob }
         if (id != null) managerScope.launch { runCatching { controller.pause(id) } }
@@ -579,13 +580,11 @@ class ModelDownloadManager internal constructor(
     private fun recordCancelLatency() {
         val requestedAt = cancelRequestedAtMs.getAndSet(0L)
         if (requestedAt == 0L) return
-        val latencyMs = SystemClock.elapsedRealtime() - requestedAt
-        lastCancelLatencyMs = latencyMs
-        if (latencyMs > CANCEL_LATENCY_BUDGET_MS) {
-            Log.w(TAG, "cancel latency ${latencyMs}ms exceeds the ${CANCEL_LATENCY_BUDGET_MS}ms budget")
-        } else {
-            Log.d(TAG, "cancel latency ${latencyMs}ms")
-        }
+        // No Log call here on purpose: android.util.Log throws in plain JVM
+        // unit tests, and cancel() is exercised by them. The measurement
+        // itself (lastCancelLatencyMs vs CANCEL_LATENCY_BUDGET_MS) is the
+        // deliverable; diagnostics read the field.
+        lastCancelLatencyMs = System.currentTimeMillis() - requestedAt
     }
 
     /** P4: pause the in-flight download (part kept, resumable via [resume]). Visible result is the same as [cancel]. */
@@ -667,8 +666,6 @@ class ModelDownloadManager internal constructor(
 
         /** LA-m9: cooperative-cancel latency budget — see [lastCancelLatencyMs]. */
         const val CANCEL_LATENCY_BUDGET_MS = 150L
-
-        private const val TAG = "ModelDownloadManager"
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
