@@ -50,6 +50,9 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLPeerUnverifiedException
 
@@ -492,8 +495,30 @@ class ResumableDownloadEngine(
                 return End.Failed(e.message ?: "Verification failed")
             }
             if (signal.stopped) return End.Stopped
-            if (!part.renameTo(file)) return End.Failed("Could not move the finished download into place")
+            try {
+                moveReplacing(part, file)
+            } catch (_: IOException) {
+                return End.Failed("Could not move the finished download into place")
+            }
             return End.Completed
+        }
+
+        // REPLACE_EXISTING atomic move (same shape as
+        // LexiconRepository.moveAtomically): plain renameTo returns false
+        // whenever the destination already exists on Windows, which left a
+        // pre-existing bad/partial destination in place instead of replacing
+        // it with the verified download.
+        private fun moveReplacing(source: File, target: File) {
+            try {
+                Files.move(
+                    source.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
         }
 
         private suspend fun sleepUnlessStopped(durationMs: Long) {
