@@ -83,6 +83,17 @@ One JSON object has one `device_model`. A run on two devices is two files
 (same date, same SHA, one per device) — the book specifies neither a list
 nor a split; this is the workspace rule.
 
+## Coverage measurement (TQ-M15)
+
+Unmeasured. No Kover or JaCoCo is wired in the Android build
+(`android/app/build.gradle.kts` and `android/gradle/libs.versions.toml`
+carry neither) and no coverage baseline exists anywhere in the repo.
+The intended shape is the PF-7 ratchet (`docs/benchmarks/ratchet.md`):
+measure first, floor at measured, raise per PR — the coverage half is
+tracked as S11/TQ-P9, not in the ratchet doc itself. Wiring Kover is a
+build-file change, not a docs change; this note records the gap so a
+reader does not mistake the ratchet doc's benchmark floors for coverage.
+
 ## Backfill rule — no retroactive claims
 
 No backfilled entries. The first JSON entry is the next real device run

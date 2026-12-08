@@ -22,6 +22,12 @@ records are **open decisions, not settled here**:
 - **D5 — lexicon share-alike boundary (needs qualified review).** Whether
   the bundled lexicon database itself is share-alike under CC BY-SA 4.0 is
   an open legal question, flagged not decided.
+- **LC-M2 — license governance, doc half closed (C2-B06).** The root
+  `NOTICE` file and this inventory exist; SPDX headers are present
+  repo-wide (206 files matched `SPDX-License-Identifier` in a repo-wide
+  code search at main `978b5848`). Still open as code/workflow follow-ups,
+  not docs: AboutLibraries is not wired; no CI license check exists (a
+  workflow edit — Glenn's browser); no SBOM (LC-P8).
 
 ## 1. AI models (downloaded at runtime from Hugging Face, not shipped in the APK)
 
@@ -60,27 +66,29 @@ so the fetched source is bit-identical by construction.
 
 ## 3. Android / Kotlin dependencies (Gradle, `android/app/build.gradle.kts`)
 
-All Apache-2.0 unless stated. Build plugins (AGP 8.7.2, Kotlin 2.0.21,
-KSP) are Apache-2.0.
+All Apache-2.0 unless stated. Build plugins (AGP 8.7.3, Kotlin 2.2.10,
+KSP 2.2.10-2.0.2) are Apache-2.0.
 
 | Dependency | Version | License |
 |---|---|---|
-| `androidx.compose:compose-bom` | 2024.10.01 | Apache-2.0 — the five BOM-resolved artifacts (`ui`, `ui-graphics`, `ui-tooling-preview`, `material3`, `material-icons-extended`) carry no version in-repo; their exact versions are tool-resolved (LC-m7) |
+| `androidx.compose:compose-bom` | 2025.01.00 | Apache-2.0 — the five BOM-resolved artifacts (`ui`, `ui-graphics`, `ui-tooling-preview`, `material3`, `material-icons-extended`) carry no version in-repo; their exact versions are tool-resolved (LC-m7) |
 | `androidx.core:core-ktx` | 1.15.0 | Apache-2.0 |
 | `androidx.core:core-splashscreen` | 1.0.1 | Apache-2.0 |
 | `androidx.tracing:tracing-ktx` | 1.3.0 | Apache-2.0 |
 | `androidx.activity:activity-compose` | 1.9.3 | Apache-2.0 |
 | `androidx.documentfile:documentfile` | 1.0.1 | Apache-2.0 |
 | `androidx.lifecycle:lifecycle-runtime-ktx`, `lifecycle-runtime-compose`, `lifecycle-viewmodel-compose` | 2.8.7 | Apache-2.0 |
-| `androidx.room:room-runtime`, `room-ktx`, `room-compiler` (KSP) | 2.6.1 | Apache-2.0 |
+| `androidx.room:room-runtime`, `room-ktx`, `room-compiler` (KSP) | 2.8.5 | Apache-2.0 |
 | `androidx.sqlite:sqlite-bundled` | 2.6.2 | Public Domain (SQLite 3.50.1) — see §2 |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-android` | 1.9.0 | Apache-2.0 |
 | `com.squareup.okhttp3:okhttp` | 4.12.0 | Apache-2.0 |
 | `androidx.compose.ui:ui-tooling` (debug only) | BOM-resolved | Apache-2.0 |
 
-No Gradle lockfile or version catalog exists in-repo; the transitive
-closure is unverifiable from the repo (LC-m4) and is a job for the SBOM
-generation (LC-P8), not for this hand-written inventory.
+A version catalog exists (`android/gradle/libs.versions.toml`, the single
+source of truth for direct versions since the P10 move); no Gradle
+lockfile exists in-repo, so the transitive closure is still unverifiable
+from the repo (LC-m4) and is a job for the SBOM generation (LC-P8), not
+for this hand-written inventory.
 
 ### Test-only dependencies (not shipped in the APK)
 
@@ -122,9 +130,12 @@ LC-m6 / LC-P11 owns the pinning. No AGPL anywhere. No CC-BY-NC anywhere.
 | Open English WordNet (OEWN, `oewn:2024`) | CC-BY 4.0 (+ Princeton WordNet notice) | |
 | wordfreq data (Zipf ranks) | CC BY-SA 4.0 | Numeric ranks only; whether CC BY-SA attaches to derived numeric facts is a legal question, flagged not decided. |
 
-The shipped lexicon's `db_meta` records only `built_at`,
-`schema_version`, and `word_count` — source identity, version, and license
-do not reach the artifact (LC-M5 / LC-P4 / OE-M4 owns the fix).
+The shipped lexicon's `db_meta` records `built_at`, `schema_version`,
+`word_count`, plus `etl_source:*` provenance rows (input name, format,
+SHA-256, entry count — written by `build_lexicon.py`
+`record_input_provenance` since C2-B02) — source identity and version now
+reach the artifact; per-source license terms still do not (LC-P4 owns
+that half; LC-M5's provenance half is closed by the B02 rows).
 
 ## 6. Fonts (bundled, in-APK attribution already landed)
 
