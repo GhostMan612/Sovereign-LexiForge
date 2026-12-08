@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 
 sealed interface DownloadState {
@@ -98,6 +99,23 @@ class ModelDownloadManager internal constructor(
 
     /** Tier confirmed on a metered connection, consumed by the next [download]/[downloadShared] start. */
     @Volatile private var meteredConfirmedTier: GgufTier? = null
+
+    /**
+     * LA-m9: cooperative-cancel latency. [cancel] stamps the request time;
+     * [recordCancelLatency] stamps the completion when the in-flight job
+     * actually ends (or immediately, when nothing was in flight) and keeps
+     * the last measured latency here (-1 = no cancel measured yet). The
+     * budget is 150 ms: the engine's copy loop polls the stop signal per
+     * buffer, so a cancel that takes longer means the worker was stuck
+     * somewhere the loop does not poll. The clock is
+     * [System.currentTimeMillis] (not elapsedRealtime): the latency is a
+     * diagnostic, and the monotonic clock throws in plain JVM unit tests
+     * (android.jar stub), which would break every cancel test. Read by
+     * tests and diagnostics; never user-facing.
+     */
+    @Volatile var lastCancelLatencyMs: Long = -1
+        private set
+    private val cancelRequestedAtMs = AtomicLong(0L)
 
     val modelDir: File get() = File(context.filesDir, "models").apply { mkdirs() }
 
@@ -271,6 +289,11 @@ class ModelDownloadManager internal constructor(
                         currentDownloadId = null
                     }
                 }
+                // LA-m9: the job has actually ended now — this is the
+                // cooperative-cancel completion point, if a cancel was
+                // requested. A normal completion leaves the request
+                // timestamp at 0, so recordCancelLatency() no-ops.
+                recordCancelLatency()
             }
         }
         synchronized(jobLock) {
@@ -531,15 +554,37 @@ class ModelDownloadManager internal constructor(
      */
     @Synchronized
     fun cancel() {
+        // LA-m9: stamp the request before anything else — the latency is
+        // measured from here to the in-flight job actually ending.
+        cancelRequestedAtMs.set(System.currentTimeMillis())
         val id = synchronized(jobLock) { currentDownloadId }
         val job = synchronized(jobLock) { currentJob }
         if (id != null) managerScope.launch { runCatching { controller.pause(id) } }
         if (job == null || !job.isActive) {
             _state.value = DownloadState.Cancelled
+            // Nothing in flight: the cancel completes here, not later.
+            recordCancelLatency()
             return
         }
         job.cancel()
         _state.value = DownloadState.Cancelled
+    }
+
+    /**
+     * LA-m9: consume the pending cancel request and record how long the
+     * cooperative cancel took. No-op when no cancel was requested (a
+     * normal completion never fabricates a latency). Called from the
+     * download job's finally block when the job actually ends, and
+     * directly from [cancel] when nothing was in flight.
+     */
+    private fun recordCancelLatency() {
+        val requestedAt = cancelRequestedAtMs.getAndSet(0L)
+        if (requestedAt == 0L) return
+        // No Log call here on purpose: android.util.Log throws in plain JVM
+        // unit tests, and cancel() is exercised by them. The measurement
+        // itself (lastCancelLatencyMs vs CANCEL_LATENCY_BUDGET_MS) is the
+        // deliverable; diagnostics read the field.
+        lastCancelLatencyMs = System.currentTimeMillis() - requestedAt
     }
 
     /** P4: pause the in-flight download (part kept, resumable via [resume]). Visible result is the same as [cancel]. */
@@ -618,6 +663,9 @@ class ModelDownloadManager internal constructor(
     companion object {
         /** Progress-report interval for engine runs started from this manager. */
         const val PROGRESS_INTERVAL_MS = 1000L
+
+        /** LA-m9: cooperative-cancel latency budget — see [lastCancelLatencyMs]. */
+        const val CANCEL_LATENCY_BUDGET_MS = 150L
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)

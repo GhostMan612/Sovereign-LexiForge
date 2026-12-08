@@ -64,6 +64,37 @@ class LocalGgufLlmProviderTest {
         JSONObject(prepared.turnSuffix.substringAfter("Tool context: ").substringBefore("\nRequest: "))
     }
 
+    // C2-B19 (LA-m3): past 75% of the context window the tool context
+    // compacts — oldest grounded steps out first — before the request or
+    // the soul is touched. The newest step and the request survive; the
+    // prompt lands at or under 75% instead of growing to the hard limit
+    // and the native hard error past it.
+    @Test fun `prompt past 75 percent compacts oldest steps first`() {
+        val context = JSONObject().apply {
+            put("creative_context", "bpm=97 flowPattern=2-1-4-2")
+            repeat(8) { i ->
+                put(
+                    "step${i + 1}",
+                    JSONObject().put("tool", "lookup_word")
+                        .put("args", JSONObject().put("lemma", "word${i + 1}"))
+                        .put("result", "grounded result ${i + 1} " + "x".repeat(400)),
+                )
+            }
+        }.toString()
+        val counter: (String, String) -> Int = { prefix, suffix ->
+            prefix.toByteArray(Charsets.UTF_8).size / 3 + suffix.toByteArray(Charsets.UTF_8).size
+        }
+        val prepared = LocalGgufLlmProvider.buildBudgetedPrompt(
+            "Compose a hook", context, tools, "", 1024, countTokens = counter,
+        )
+        assertTrue(prepared.compacted)
+        assertTrue(prepared.inputTokens <= (1024 * 0.75).toInt())
+        assertTrue(prepared.turnSuffix.contains("Compose a hook"))
+        assertTrue(prepared.turnSuffix.contains("\"step8\""))
+        assertFalse(prepared.turnSuffix.contains("\"step1\""))
+        JSONObject(prepared.turnSuffix.substringAfter("Tool context: ").substringBefore("\nRequest: "))
+    }
+
     @Test fun `budget pressure from turn data never changes the static Soul prefix`() {
         val soul = "Soul:\n" + "密".repeat(310)
         val counter: (String, String) -> Int = { p, s ->
