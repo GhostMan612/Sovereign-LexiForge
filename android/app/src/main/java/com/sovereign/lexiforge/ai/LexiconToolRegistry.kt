@@ -7,6 +7,7 @@ import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.lexicon.WordDossier
 import com.sovereign.lexiforge.data.studio.MapId
 import com.sovereign.lexiforge.data.studio.StudioDao
+import com.sovereign.lexiforge.util.WordValidation
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
 import java.util.Locale
 
@@ -250,8 +251,19 @@ class LexiconToolRegistry(
             ToolResult.ok("pinned:$w")
         }
         "speak_word" -> {
-            val w = call.args["word"].orEmpty()
+            val w = call.args["word"].orEmpty().trim()
             if (w.isBlank()) return missingArg("speak_word", "word", "melancholy")
+            // SE-m9: the model supplied this argument, and it used to reach
+            // the speaker verbatim — a sentence, a paragraph, anything.
+            // speak_word speaks ONE word: anything that is not a single
+            // word (bounded, letters/hyphen/apostrophe only) is rejected
+            // as invalid_arg, same shape as the mode check below, instead
+            // of being spoken.
+            if (!WordValidation.isSingleWord(w)) return ToolResult.error(
+                "speak_word", "invalid_arg",
+                "'$w' is not a single word",
+                "pass one word (up to ${WordValidation.MAX_WORD_LENGTH} letters) to speak",
+            )
             // MC-m1: a mode outside the advertised enum used to fall through
             // to normal speech silently. It is now a loud error.
             val mode = call.args["mode"] ?: "normal"
