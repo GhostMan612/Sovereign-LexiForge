@@ -40,9 +40,15 @@ class LexiconRepositoryDossierAssetTest {
     fun setUp() {
         server = MockWebServer()
         server.start()
-        filesDir = temporary.newFolder()
+        // Local first: an unqualified `filesDir` inside the apply block
+        // below would resolve to the mock Context's own `filesDir`
+        // property (receiver members shadow the test-class field) and
+        // evaluate an unstubbed mock call — MockKException. The local
+        // takes precedence over the receiver, so it is the safe spelling.
+        val dir = temporary.newFolder()
+        filesDir = dir
         val context = mockk<Context>().apply {
-            every { this@apply.filesDir } returns filesDir
+            every { this@apply.filesDir } returns dir
         }
         repo = LexiconRepository(context)
     }
