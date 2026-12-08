@@ -174,6 +174,11 @@ dependencies {
     implementation(libs.coroutines.android)
     implementation(libs.okhttp)
 
+    // P4 (REA auto-copy, PocketPal MIT): WorkManager, the <API 34 scheduler
+    // for the resumable download engine (JobScheduler user-initiated jobs
+    // carry API 34+).
+    implementation(libs.work.runtime)
+
     debugImplementation(libs.compose.ui.tooling)
     // R2 (closes X-m18): LeakCanary in debug builds only — heap-dump leak
     // detection on the Moto G; never ships in release.

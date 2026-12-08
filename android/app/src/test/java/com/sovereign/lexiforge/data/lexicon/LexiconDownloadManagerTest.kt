@@ -5,6 +5,8 @@ package com.sovereign.lexiforge.data.lexicon
 
 import android.content.Context
 import app.cash.turbine.test
+import com.sovereign.lexiforge.ai.download.DownloadRetryPolicy
+import com.sovereign.lexiforge.ai.download.testEngineHostFactory
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
@@ -169,6 +171,7 @@ class LexiconDownloadManagerTest {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody(Buffer().write(gzBytes)))
             val manager = LexiconDownloadManager(
+                engineHostFactory = testEngineHostFactory(),
                 context = mockContext(filesDir),
                 repository = repo,
                 tierSpecs = mapOf(
@@ -221,6 +224,7 @@ class LexiconDownloadManagerTest {
                 // Production default client (no client override): the
                 // behaviour observed here is the shipped client's.
                 val manager = LexiconDownloadManager(
+                    engineHostFactory = testEngineHostFactory(),
                     context = mockContext(filesDir),
                     repository = repo,
                     tierSpecs = mapOf(
@@ -262,6 +266,7 @@ class LexiconDownloadManagerTest {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody(Buffer().write(gzBytes)))
             val manager = LexiconDownloadManager(
+                engineHostFactory = testEngineHostFactory(),
                 context = mockContext(filesDir),
                 repository = repo,
                 tierSpecs = mapOf(
@@ -299,6 +304,7 @@ class LexiconDownloadManagerTest {
             server.enqueue(MockResponse().setBody(Buffer().write(gzCount)))
 
             val m1 = LexiconDownloadManager(
+                engineHostFactory = testEngineHostFactory(),
                 context = mockContext(filesDir),
                 repository = repo,
                 tierSpecs = mapOf(
@@ -314,6 +320,7 @@ class LexiconDownloadManagerTest {
             assertEquals("good-seed", repo.readMeta()["profile"])
 
             val m2 = LexiconDownloadManager(
+                engineHostFactory = testEngineHostFactory(),
                 context = mockContext(filesDir),
                 repository = repo,
                 tierSpecs = mapOf(
@@ -346,6 +353,7 @@ class LexiconDownloadManagerTest {
             server.enqueue(MockResponse().setChunkedBody(Buffer().write(truncated), 64))
 
             val badHashManager = LexiconDownloadManager(
+                engineHostFactory = testEngineHostFactory(),
                 context = mockContext(filesDir),
                 repository = repo,
                 tierSpecs = mapOf(
@@ -361,6 +369,7 @@ class LexiconDownloadManagerTest {
             assertEquals("good-seed", repo.readMeta()["profile"])
 
             val truncatedManager = LexiconDownloadManager(
+                engineHostFactory = testEngineHostFactory(),
                 context = mockContext(filesDir),
                 repository = repo,
                 tierSpecs = mapOf(
@@ -625,6 +634,7 @@ class LexiconDownloadManagerTest {
             MockWebServer().use { server ->
                 server.enqueue(MockResponse().setBody(Buffer().write(gzip)))
                 val manager = LexiconDownloadManager(
+                    engineHostFactory = testEngineHostFactory(),
                     context = mockContext(filesDir),
                     repository = repo,
                     freeStorageMb = { 2000 },
@@ -725,6 +735,7 @@ class LexiconDownloadManagerTest {
             server.enqueue(MockResponse().setBody(Buffer().write(fullGz)))
 
             val manager = LexiconDownloadManager(
+                engineHostFactory = testEngineHostFactory(),
                 context = mockContext(filesDir),
                 repository = repo,
                 freeStorageMb = { 2000L },
@@ -785,6 +796,7 @@ class LexiconDownloadManagerTest {
 
             // 500 MB free is below SLIM's 600 MB floor.
             val lowStorageManager = LexiconDownloadManager(
+                engineHostFactory = testEngineHostFactory(),
                 context = mockContext(filesDir),
                 repository = repo,
                 freeStorageMb = { 500L },
@@ -798,6 +810,7 @@ class LexiconDownloadManagerTest {
 
             // 1,000 MB free fails FULL's 1,200 MB floor before network I/O, yet passes SLIM's 600 MB floor.
             val midStorageManager = LexiconDownloadManager(
+                engineHostFactory = testEngineHostFactory(),
                 context = mockContext(filesDir),
                 repository = repo,
                 freeStorageMb = { 1000L },
@@ -836,6 +849,7 @@ class LexiconDownloadManagerTest {
                     .throttleBody(1024, 50, TimeUnit.MILLISECONDS),
             )
             val manager = LexiconDownloadManager(
+                engineHostFactory = testEngineHostFactory(),
                 context = mockContext(filesDir),
                 repository = repo,
                 tierSpecs = mapOf(
@@ -885,6 +899,7 @@ class LexiconDownloadManagerTest {
             )
             server.enqueue(MockResponse().setBody(Buffer().write(gzBytes)))
             val manager = LexiconDownloadManager(
+                engineHostFactory = testEngineHostFactory(),
                 context = mockContext(filesDir),
                 repository = repo,
                 tierSpecs = mapOf(
@@ -957,6 +972,7 @@ class LexiconDownloadManagerTest {
         val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
         MockWebServer().use { server ->
             val manager = LexiconDownloadManager(
+                engineHostFactory = testEngineHostFactory(),
                 context = mockContext(filesDir),
                 repository = repo,
                 tierSpecs = mapOf(
@@ -998,6 +1014,7 @@ class LexiconDownloadManagerTest {
                     .setHeader("Content-Length", (slimGz.size + 1000).toString()),
             )
             val manager = LexiconDownloadManager(
+                engineHostFactory = testEngineHostFactory(),
                 context = mockContext(filesDir),
                 repository = repo,
                 freeStorageMb = { 2000L },
@@ -1012,8 +1029,11 @@ class LexiconDownloadManagerTest {
             )
             val result = manager.downloadLexicon(LexiconTier.SLIM)
             assertTrue("Expected failure, got $result", result.isFailure)
+            // P4: the Content-Length check moved into the engine (the
+            // catalog pin wins over the server's declared length), so the
+            // failure now carries the engine's size-mismatch message.
             val message = result.exceptionOrNull()?.message.orEmpty()
-            assertTrue(message, message.contains("Unexpected Content-Length"))
+            assertTrue(message, message.contains(DownloadRetryPolicy.SIZE_MISMATCH_ERROR))
             assertEquals("seed-old", repo.readMeta()["profile"])
             assertFalse(File(filesDir, "lexicon.db.gz.download").exists())
             assertFalse(File(filesDir, "lexicon.db.download").exists())

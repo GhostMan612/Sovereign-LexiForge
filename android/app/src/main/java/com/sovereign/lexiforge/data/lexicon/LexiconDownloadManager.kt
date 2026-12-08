@@ -7,8 +7,14 @@ import android.content.Context
 import com.sovereign.lexiforge.ai.ConnectivityObserver
 import com.sovereign.lexiforge.ai.DeviceSpecInspector
 import com.sovereign.lexiforge.ai.HttpClients
+import com.sovereign.lexiforge.ai.download.DownloadController
+import com.sovereign.lexiforge.ai.download.DownloadEngineHost
+import com.sovereign.lexiforge.ai.download.DownloadNetworkType
+import com.sovereign.lexiforge.ai.download.DownloadRecord
+import com.sovereign.lexiforge.ai.download.DownloadStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -16,12 +22,13 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.File
 import kotlin.coroutines.coroutineContext
 
@@ -81,6 +88,16 @@ sealed interface LexiconDownloadState {
  * verifies free storage, byte length, SHA-256 digest, gzip integrity, and SQLite schema,
  * and swaps it into LexiconRepository under the repository write lock with automatic rollback.
  *
+ * P4 (REA auto-copy, PocketPal MIT): the transport is the persistent resumable
+ * engine behind [DownloadController] — Room-persisted rows, WorkManager / UIDT
+ * background runs, reattach-on-launch, per-destination dedupe, pause/resume/retry,
+ * 416 handling, restart-from-zero on remote change (one-restart cap), exponential
+ * backoff, stall give-up after 120 s, max 5 stalled runs. The SHA-256 check now
+ * streams inside the engine (no second full-file pass); the gunzip cap, the
+ * SQLite validation, and the atomic swap with `.bak` rollback are unchanged.
+ * Cancel deletes the partials (the old behaviour — lexicon cancel never
+ * resumed); transport failure keeps the `.part` for resume via the FAILED row.
+ *
  * Asset conventions:
  * - Slim: https://github.com/<owner>/<repo>/releases/latest/download/lexicon_slim.db.gz
  * - Full: https://github.com/<owner>/<repo>/releases/latest/download/lexicon.db.gz
@@ -102,8 +119,19 @@ class LexiconDownloadManager(
      * working; the app wires the real observer.
      */
     private val connectivityCheck: () -> Boolean = { true },
+    /**
+     * P4: persistent engine host seam. Null builds the real host lazily from
+     * the app context (Room + WorkManager/UIDT scheduler). Tests inject a
+     * host with a fake DAO and an inline scheduler that runs the engine as a
+     * child of the manager's own scope. The scope is passed so the test
+     * runner's lifecycle (not a leaked scope) owns the engine children.
+     */
+    private val engineHostFactory: ((Context, OkHttpClient, CoroutineScope) -> DownloadEngineHost)? = null,
 ) {
     companion object {
+        /** Progress-report interval for engine runs started from this manager. */
+        const val PROGRESS_INTERVAL_MS = 1000L
+
         const val DEFAULT_SLIM_ASSET_URL =
             "https://github.com/GhostMan612/Sovereign-LexiForge/releases/latest/download/lexicon_slim.db.gz"
         const val DEFAULT_SLIM_EXPECTED_BYTES = 137_961_983L
@@ -150,6 +178,13 @@ class LexiconDownloadManager(
     private val _state = MutableStateFlow<LexiconDownloadState>(LexiconDownloadState.Idle)
     val state: StateFlow<LexiconDownloadState> = _state.asStateFlow()
 
+    // P4: the persistent host + controller, built lazily so construction stays
+    // cheap (and so unit tests that never download never touch Room).
+    private val host: DownloadEngineHost by lazy {
+        engineHostFactory?.invoke(context, client, downloadScope) ?: DownloadEngineHost.real(context)
+    }
+    private val controller: DownloadController by lazy { host.controller() }
+
     // SW-j4: the in-flight download, retained so a second start coalesces
     // onto it instead of confusing the shared state with a second job.
     // Guarded by jobLock: downloadAsync/cancel run on the UI thread while
@@ -157,6 +192,12 @@ class LexiconDownloadManager(
     private val jobLock = Any()
     private var currentJob: Job? = null
     private var currentTier: LexiconTier? = null
+    private var currentDownloadId: String? = null
+    /** Row ids with a claiming observer. A foreground download may
+     * co-observe a row a reattach observer claimed (see
+     * [observeUntilTerminal]) — the claim only records who marks a
+     * failure reported. */
+    private val observedIds = mutableSetOf<String>()
 
     /**
      * Starts a download on the app-scoped job; survives sheet dismissal and rotation.
@@ -169,7 +210,10 @@ class LexiconDownloadManager(
     fun downloadAsync(tier: LexiconTier): Job {
         synchronized(jobLock) {
             currentJob?.takeIf { it.isActive }?.let { return it }
-            val job = downloadScope.launch {
+            // LAZY start: the job must be registered as current BEFORE its
+            // body runs, or its first publish (via publishIfCurrent) would
+            // be suppressed as "not current" on a fast (mock) client.
+            val job = downloadScope.launch(start = CoroutineStart.LAZY) {
                 val self = coroutineContext[Job]!!
                 publishIfCurrent(self, LexiconDownloadState.Downloading(tier, 0f))
                 try {
@@ -191,12 +235,14 @@ class LexiconDownloadManager(
                         if (currentJob === self) {
                             currentJob = null
                             currentTier = null
+                            currentDownloadId = null
                         }
                     }
                 }
             }
             currentJob = job
             currentTier = tier
+            job.start()
             return job
         }
     }
@@ -210,16 +256,43 @@ class LexiconDownloadManager(
 
     /**
      * SW-j5: cancels the in-flight lexicon download, if any.
-     * Mirrors `ModelDownloadManager.cancel()`. The cancelled job publishes
-     * `Cancelled` itself (via [publishIfCurrent]) once its `CancellationException`
-     * surfaces; partial `.download` files are deleted by the failure path in
-     * `downloadSpec`. A no-op when nothing is downloading.
+     * The partials are deleted (the old behaviour — a cancelled lexicon
+     * download never resumed) and the row is CANCELLED. The cancelled job
+     * publishes `Cancelled` itself (via [publishIfCurrent]) once its
+     * `CancellationException` surfaces. A no-op when nothing is downloading.
      */
     fun cancel() {
         val job = synchronized(jobLock) { currentJob } ?: return
+        val id = synchronized(jobLock) { currentDownloadId }
+        if (id != null) {
+            downloadScope.launch { runCatching { controller.cancel(id) } }
+            // Synchronous part cleanup: the async controller.cancel above may
+            // land after the caller re-checks the files. The destination is
+            // fixed, so the part path is known without the row.
+            File(context.filesDir, "lexicon.db.gz.download.part").delete()
+        }
         if (!job.isActive) return
         job.cancel()
     }
+
+    /** P4: pause the in-flight download — the `.part` is kept for resume via [resume]. */
+    fun pause() {
+        val job = synchronized(jobLock) { currentJob } ?: return
+        val id = synchronized(jobLock) { currentDownloadId }
+        if (id != null) downloadScope.launch { runCatching { controller.pause(id) } }
+        if (!job.isActive) return
+        job.cancel()
+    }
+
+    /** P4: resume the last download (paused or failed) from its `.part`. A no-op when nothing was ever started. */
+    fun resume() {
+        val tier = synchronized(jobLock) { currentTier } ?: return
+        if (synchronized(jobLock) { currentJob?.isActive == true }) return
+        downloadAsync(tier)
+    }
+
+    /** P4: retry the last download after a failure, from its `.part`. A no-op when nothing was ever started. */
+    fun retry() = resume()
 
     /** One-shot: clears a terminal [LexiconDownloadState.Done] so reopening UI never replays it. */
     fun consumeDone() {
@@ -229,6 +302,10 @@ class LexiconDownloadManager(
     init {
         File(context.filesDir, "lexicon.db.gz.download").delete()
         File(context.filesDir, "lexicon.db.download").delete()
+        // P4: reattach interrupted downloads (best-effort — Room may be
+        // unavailable in unit-test contexts; a failure here must never break
+        // construction).
+        downloadScope.launch { runCatching { reattachPending() } }
     }
 
     /** Downloads, verifies, decompresses, validates and atomically swaps in the selected lexicon tier on IO. */
@@ -237,19 +314,25 @@ class LexiconDownloadManager(
         onProgress: (Float) -> Unit = {},
     ): Result<File> {
         val spec = tierSpecs[tier] ?: tier.toSourceSpec()
-        return downloadSpec(label = tier.displayName, spec = spec, onProgress = onProgress)
+        return downloadSpec(label = tier.displayName, spec = spec, tier = tier, onProgress = onProgress)
     }
 
     private suspend fun downloadSpec(
         label: String,
         spec: LexiconSourceSpec,
+        tier: LexiconTier,
         onProgress: (Float) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         downloadLock.withLock {
             val compressedTemp = File(context.filesDir, "lexicon.db.gz.download")
             val temporary = File(context.filesDir, "lexicon.db.download")
-            compressedTemp.delete()
+            // The gunzip temp is not resume state — drop a stale one. The
+            // compressed destination is NOT deleted: the engine adopts it
+            // (or resumes its `.part`) when a previous run left it behind.
             temporary.delete()
+            // Set once the engine has committed the file; only then is the
+            // compressed file deletable on failure (see onFailure below).
+            var committed = false
             runCatching {
                 // R6: fail fast offline — before the storage check spends
                 // time and before any socket pays the connect timeout.
@@ -260,65 +343,181 @@ class LexiconDownloadManager(
                 require(availableMb >= spec.requiredFreeMb) {
                     "Need at least ${spec.requiredFreeMb} MB free storage for $label (only $availableMb MB available)."
                 }
-                val request = Request.Builder().url(spec.assetUrl).header("Accept-Encoding", "identity").get().build()
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) error("Lexicon download failed: HTTP ${response.code}")
-                    val body = response.body ?: error("Lexicon download returned an empty body")
-                    val declaredLength = body.contentLength()
-                    if (declaredLength > 0L && spec.expectedCompressedBytes > 0L) {
-                        require(declaredLength == spec.expectedCompressedBytes) {
-                            "Unexpected Content-Length: $declaredLength, expected ${spec.expectedCompressedBytes}"
-                        }
-                    }
-                    val requiredBytes = if (declaredLength > 0L) declaredLength else spec.expectedCompressedBytes
-                    require(requiredBytes > 0L) {
-                        "Lexicon download missing Content-Length and expected byte size"
-                    }
-                    var copied = 0L
-                    val buffer = ByteArray(64 * 1024)
-                    body.byteStream().use { input ->
-                        compressedTemp.outputStream().use { output ->
-                            while (true) {
-                                coroutineContext.ensureActive()
-                                val read = input.read(buffer)
-                                if (read < 0) break
-                                output.write(buffer, 0, read)
-                                copied += read
-                                onProgress(((copied.toFloat() / requiredBytes) * 0.85f).coerceIn(0f, 0.85f))
-                            }
-                            output.fd.sync()
-                        }
-                    }
-                    DownloadIntegrity.requireLength(copied, requiredBytes)
-                }
-                if (!spec.expectedSha256.isNullOrBlank()) {
-                    DownloadIntegrity.requireSha256(compressedTemp, spec.expectedSha256)
-                }
                 val jobContext = coroutineContext
-                DownloadIntegrity.gunzipFile(
-                    compressedFile = compressedTemp,
-                    destination = temporary,
-                    onProgress = { ratio -> onProgress((0.85f + ratio * 0.13f).coerceIn(0.85f, 0.98f)) },
-                    checkActive = { jobContext.ensureActive() },
-                    // MC-8 (MC-m12): cap the expanded DB at the tier's own
-                    // free-space gate — a legitimate expanded DB fits
-                    // inside it (the gate sizes the whole install), so a
-                    // bomb that crosses it is definitionally uninstallable.
-                    maxExpandedBytes = spec.requiredFreeMb * 1024L * 1024L,
+                // P4: start (or reuse) the persistent row; the engine runs
+                // the transport (Range resume, backoff, stall give-up) in a
+                // background runner, and the SHA-256 streams inside it.
+                val id = controller.start(
+                    DownloadController.StartRequest(
+                        url = spec.assetUrl,
+                        destination = compressedTemp.absolutePath,
+                        kind = DownloadRecord.KIND_LEXICON,
+                        label = label,
+                        ownerKey = tier.name,
+                        expectedBytes = spec.expectedCompressedBytes,
+                        expectedSha256 = spec.expectedSha256,
+                        authToken = null,
+                        priority = 0,
+                        networkType = DownloadNetworkType.ANY,
+                        progressIntervalMs = PROGRESS_INTERVAL_MS,
+                    ),
                 )
-                compressedTemp.delete()
-                // The repository opens this with the same bundled FTS5 driver used
-                // at startup; never validate a release DB with the OEM SQLite.
-                repository.validateDatabaseFile(temporary)
-                onProgress(0.99f)
-                coroutineContext.ensureActive()
-                val installed = repository.replaceDatabase(temporary)
-                onProgress(1f)
-                installed
+                synchronized(jobLock) { currentDownloadId = id }
+                val row = observeUntilTerminal(id) { downloaded, total ->
+                    val ratio = if (total > 0) downloaded.toFloat() / total else 0f
+                    onProgress((ratio * 0.85f).coerceIn(0f, 0.85f))
+                    jobContext.ensureActive()
+                }
+                committed = true
+                // The reattach observer may already have installed this row
+                // (it consumes the `.gz`): a missing destination after a
+                // COMPLETED row means the install already ran — the
+                // installed DB is the result.
+                if (!File(row.destination).exists()) {
+                    return@runCatching File(context.filesDir, "lexicon.db")
+                }
+                // Transport complete and SHA-verified (the engine's sink
+                // verified before commit). Install: gunzip + validate + swap.
+                installCompressed(
+                    compressedFile = File(row.destination),
+                    spec = spec,
+                    onProgress = onProgress,
+                    checkActive = { jobContext.ensureActive() },
+                )
             }.onFailure {
-                compressedTemp.delete()
+                // A failed install leaves an uninstallable compressed file
+                // behind; a failed transport leaves the `.part` for resume
+                // (the engine deletes it on verification failure). Only the
+                // fixed temps are cleaned here — never the resume state —
+                // and the compressed file only after commit (a preflight or
+                // transport failure must NOT delete an adoptable `.gz` left
+                // by an earlier completed run).
+                if (it !is CancellationException && committed) {
+                    compressedTemp.delete()
+                }
                 temporary.delete()
                 if (it is CancellationException) throw it
+            }
+        }
+    }
+
+    /**
+     * Observes one row until terminal. Progress maps to the 0–0.85 download
+     * band; COMPLETED returns the row for install; FAILED throws with the
+     * row's error; PAUSED/CANCELLED throw [CancellationException]. The
+     * caller that claims the row runs the install; a second observer (a
+     * foreground download racing the reattach observer) still waits for the
+     * terminal row, and the caller then sees a missing destination and
+     * returns the already-installed DB instead of installing twice.
+     */
+    private suspend fun observeUntilTerminal(
+        id: String,
+        onProgress: (downloaded: Long, total: Long) -> Unit,
+    ): DownloadRecord {
+        val claimed = synchronized(jobLock) { observedIds.add(id) }
+        try {
+            var terminal: DownloadRecord? = null
+            host.dao.observe(id).filterNotNull().takeWhile { row ->
+                when (row.status) {
+                    DownloadStatus.QUEUED, DownloadStatus.RUNNING -> {
+                        onProgress(row.downloadedBytes, row.totalBytes)
+                        true
+                    }
+                    else -> {
+                        terminal = row
+                        false
+                    }
+                }
+            }.collect {}
+            val row = terminal ?: error("Download $id ended without a terminal state")
+            return when (row.status) {
+                DownloadStatus.COMPLETED -> row
+                DownloadStatus.FAILED -> {
+                    if (claimed) controller.onFailedEmitted(id)
+                    error(row.error ?: "download failed")
+                }
+                DownloadStatus.PAUSED, DownloadStatus.CANCELLED ->
+                    throw CancellationException("Download cancelled")
+                else -> error("Download $id ended in ${row.status}")
+            }
+        } finally {
+            if (claimed) synchronized(jobLock) { observedIds.remove(id) }
+        }
+    }
+
+    /**
+     * Installs an already-downloaded + SHA-verified `.gz` (gunzip with the
+     * expanded-size cap, SQLite validation, atomic swap with `.bak`
+     * rollback). The compressed file is deleted after a successful gunzip;
+     * the caller deletes it on failure.
+     */
+    private fun installCompressed(
+        compressedFile: File,
+        spec: LexiconSourceSpec,
+        onProgress: (Float) -> Unit,
+        checkActive: () -> Unit,
+    ): File {
+        val temporary = File(context.filesDir, "lexicon.db.download")
+        DownloadIntegrity.gunzipFile(
+            compressedFile = compressedFile,
+            destination = temporary,
+            onProgress = { ratio -> onProgress((0.85f + ratio * 0.13f).coerceIn(0.85f, 0.98f)) },
+            checkActive = checkActive,
+            // MC-8 (MC-m12): cap the expanded DB at the tier's own
+            // free-space gate — a legitimate expanded DB fits
+            // inside it (the gate sizes the whole install), so a
+            // bomb that crosses it is definitionally uninstallable.
+            maxExpandedBytes = spec.requiredFreeMb * 1024L * 1024L,
+        )
+        compressedFile.delete()
+        // The repository opens this with the same bundled FTS5 driver used
+        // at startup; never validate a release DB with the OEM SQLite.
+        repository.validateDatabaseFile(temporary)
+        onProgress(0.99f)
+        checkActive()
+        val installed = repository.replaceDatabase(temporary)
+        onProgress(1f)
+        return installed
+    }
+
+    /**
+     * P4: reattach-on-launch. Live rows are rescheduled when no runner is
+     * running and observed (a COMPLETED row gets its install here; a RUNNING
+     * row's install runs when its transport completes); unreported FAILED
+     * rows surface once as [LexiconDownloadState.Failed] — only when nothing
+     * else is in flight. A foreground download for the same tier reuses the
+     * row and co-observes it; the install is serialized by [downloadLock]
+     * and the second installer sees a missing destination and returns the
+     * already-installed DB.
+     */
+    private suspend fun reattachPending() {
+        val result = controller.reattachAll(DownloadRecord.KIND_LEXICON)
+        result.failedUnreported.forEach { row ->
+            synchronized(jobLock) {
+                if (currentJob?.isActive != true) {
+                    _state.value = LexiconDownloadState.Failed(row.error ?: "download failed")
+                }
+            }
+            controller.onFailedEmitted(row.id)
+        }
+        result.live.forEach { row ->
+            downloadScope.launch {
+                runCatching {
+                    val completed = observeUntilTerminal(row.id) { _, _ -> }
+                    val tier = LexiconTier.valueOf(completed.ownerKey)
+                    val spec = tierSpecs[tier] ?: tier.toSourceSpec()
+                    val destination = File(completed.destination)
+                    if (!destination.exists()) return@runCatching
+                    downloadLock.withLock {
+                        installCompressed(
+                            compressedFile = destination,
+                            spec = spec,
+                            onProgress = {},
+                            checkActive = {},
+                        )
+                    }
+                    controller.deleteRecord(completed.id)
+                }
             }
         }
     }

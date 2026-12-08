@@ -9,6 +9,10 @@
          (mobile data) from Wi-Fi so it can prompt before a multi-GB
          download. No network state is read for any other purpose. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- P4 (REA auto-copy, PocketPal MIT): the download JobService runs as
+         a user-initiated job on API 34+, which requires the foreground
+         service permission. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 
     <application
         android:name=".LexiForgeApp"
@@ -36,5 +40,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- P4 (REA auto-copy, PocketPal MIT): the API 34+ user-initiated
+             job runner for the resumable download engine. Not exported;
+             the system binds it via BIND_JOB_SERVICE. -->
+        <service
+            android:name=".ai.download.DownloadJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
     </application>
 </manifest>
