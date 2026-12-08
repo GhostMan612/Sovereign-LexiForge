@@ -752,11 +752,16 @@ class ModelDownloadManagerTest {
     }
 
     // S6: cancel() during a held download leaves Cancelled state, installs
-    // nothing, and the late response cannot publish over it — cancel()
-    // clears currentCall, so the callback's publish() is a no-op for a
-    // retired call (and onFailure skips the publish for a cancelled call).
-    // The .part is deliberately NOT deleted here: it is the resume state
-    // for the next attempt (LA-P2).
+    // nothing, and the late response cannot resurrect it. Turn 4 race fix:
+    // cancel() stops the engine runner synchronously and the engine's commit
+    // is gated on the stop signal, so a held response arriving after cancel
+    // can no longer copy + commit the file. The gate is released IMMEDIATELY
+    // after cancel() below — with no suspension in between — so the test
+    // reproduces the race shape: on the old code the async row pause had not
+    // landed yet and the arriving response installed the file (line 791
+    // failed 3/3 on #208); on the fixed code the synchronous stop has already
+    // landed and nothing installs. The .part is deliberately NOT deleted
+    // here: it is the resume state for the next attempt (LA-P2).
     @Test fun `cancel during a held download leaves Cancelled state and installs nothing`() {
         val filesDir = temporary.newFolder("model_cancel")
         val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
@@ -780,15 +785,124 @@ class ModelDownloadManagerTest {
             manager.state.test {
                 assertTrue(awaitItem() is DownloadState.Downloading)
                 manager.cancel()
+                // Release the held response at once: any suspension here
+                // would give the async row pause time to land and hide
+                // the race.
+                gate.countDown()
                 assertTrue(awaitItem() is DownloadState.Cancelled)
                 cancelAndIgnoreRemainingEvents()
             }
         }
-        // Let the held response arrive: it must not resurrect the download.
-        gate.countDown()
+        // The held response has arrived: it must not resurrect the download.
         Thread.sleep(1000)
         assertTrue(manager.state.value is DownloadState.Cancelled)
         assertFalse(File(modelsDir, GgufTier.LITE.fileName).exists())
+    }
+
+    // Turn 4 race fix (regression): the same cancel-vs-held-response race,
+    // with no sleep at all. The gate is released immediately after cancel()
+    // (no suspension in between), and the test waits for the engine's row to
+    // settle out of QUEUED/RUNNING instead of sleeping: the verdict then
+    // depends on the ordering, not on a tuned delay. On the old code the row
+    // settles COMPLETED and the file is installed; on the fixed code the
+    // synchronous engine stop aborts the run, the row settles PAUSED, and the
+    // state stays Cancelled with nothing installed. (A `.part` is kept only
+    // if bytes were written before the pause landed; no `.part` assertion —
+    // see the note at the end of the test.)
+    // Precondition: the request must provably be in flight (arrived at the
+    // interceptor, row RUNNING) before cancel() — cancelling on the
+    // synchronously published Downloading state alone races the job's
+    // startup, which is a different (narrower) race, not this one.
+    @Test fun `cancel during a held download aborts the engine run instead of installing`() {
+        val filesDir = temporary.newFolder("model_cancel_race")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val modelsDir = File(filesDir, "models").apply { mkdirs() }
+        val bytes = DownloadIntegrityTest.ggufBytes(version = 3, extraBytes = 8)
+        val gate = CountDownLatch(1)
+        val arrived = CountDownLatch(1)
+        val dao = FakeDownloadRecordDao()
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                arrived.countDown()
+                assertTrue(gate.await(10, TimeUnit.SECONDS))
+                responseWithBytes(chain.request(), bytes, contentLength = bytes.size.toLong())
+            }
+            .build()
+        val manager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(dao = dao),
+            context = context,
+            client = client,
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { bytes.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(bytes) },
+        )
+        manager.download(GgufTier.LITE, requiredFreeMb = 1)
+        assertTrue(arrived.await(5, TimeUnit.SECONDS))
+        runBlocking {
+            withTimeout(5_000L) {
+                dao.getAllDownloads().first { rows ->
+                    rows.size == 1 && rows[0].status == DownloadStatus.RUNNING
+                }
+            }
+        }
+        manager.cancel()
+        // No suspension between cancel() and the release: the async row
+        // pause has had no chance to land — only the synchronous engine
+        // stop (the fix) stands between the response and the install.
+        gate.countDown()
+        val settled = runBlocking {
+            withTimeout(5_000L) {
+                dao.getAllDownloads().first { rows ->
+                    rows.isNotEmpty() && rows.all {
+                        it.status != DownloadStatus.QUEUED && it.status != DownloadStatus.RUNNING
+                    }
+                }
+            }
+        }
+        assertEquals(DownloadStatus.PAUSED, settled.single().status)
+        assertTrue(manager.state.value is DownloadState.Cancelled)
+        assertFalse(File(modelsDir, GgufTier.LITE.fileName).exists())
+        // No `.part` assertion here on purpose: whether a part exists
+        // depends on whether the engine reached write() before the pause
+        // landed the row PAUSED (writeValidators then refuses a non-RUNNING
+        // row and no bytes are ever written — nothing to resume, so no
+        // part). Either outcome is correct; the invariants are the row
+        // PAUSED, the state Cancelled, and nothing installed.
+    }
+
+    // C2-B19 (LA-m9): cancel() during a held download records the
+    // cooperative-cancel latency (request to in-flight job actually
+    // ending) instead of leaving it unmeasured. The Cancelled state
+    // still publishes and nothing installs.
+    @Test fun `cancel during a held download records the cancel latency`() {
+        val filesDir = temporary.newFolder("model_cancel_latency")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        File(filesDir, "models").apply { mkdirs() }
+        val bytes = DownloadIntegrityTest.ggufBytes(version = 3, extraBytes = 8)
+        val gate = CountDownLatch(1)
+        val manager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
+            context = context,
+            client = blockingClient(bytes, contentLength = bytes.size.toLong(), gate = gate),
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { bytes.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(bytes) },
+        )
+        assertEquals(-1L, manager.lastCancelLatencyMs)
+        manager.download(GgufTier.LITE, requiredFreeMb = 1)
+        runBlocking {
+            manager.state.test {
+                assertTrue(awaitItem() is DownloadState.Downloading)
+                manager.cancel()
+                assertTrue(awaitItem() is DownloadState.Cancelled)
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
+        gate.countDown()
+        Thread.sleep(1000)
+        assertTrue(manager.state.value is DownloadState.Cancelled)
+        assertTrue("Expected a measured cancel latency, got ${manager.lastCancelLatencyMs}", manager.lastCancelLatencyMs >= 0L)
+        assertFalse(File(filesDir, "models/${GgufTier.LITE.fileName}").exists())
     }
 
     // Q5: the stuck-download watchdog fires on launch for a QUEUED row with

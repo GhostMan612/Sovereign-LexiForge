@@ -10,6 +10,9 @@ import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import android.view.View
+import android.view.Window
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawnWhen
@@ -78,6 +81,7 @@ import com.sovereign.lexiforge.ui.theme.SovereignLexiForgeTheme
 import com.sovereign.lexiforge.ui.voice.VoiceOrbHalo
 import com.sovereign.lexiforge.ui.voice.VoiceOrbOverlay
 import com.sovereign.lexiforge.util.JankStatsTracker
+import com.sovereign.lexiforge.util.WordValidation
 import com.sovereign.lexiforge.util.isReduceMotionEnabled
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -139,8 +143,14 @@ class MainActivity : ComponentActivity() {
         // P4: only on a fresh launch. After process death the restored dossier
         // word (SavedStateHandle) wins; a stale intent extra must not clobber
         // it — and on rotation the extra would re-fire too.
+        // SE-m10: this activity is exported, so the extra comes from any app
+        // and is validated here, at the boundary — a single word only
+        // (WordValidation). Anything else (a sentence, markup, an overlong
+        // string) is ignored rather than handed to the dossier.
         if (savedInstanceState == null) {
-            intent.getStringExtra("word")?.takeIf { it.isNotBlank() }?.let { dossierVm.selectWord(it) }
+            intent.getStringExtra("word")?.trim()
+                ?.takeIf { it.isNotBlank() && WordValidation.isSingleWord(it) }
+                ?.let { dossierVm.selectWord(it) }
         }
         setContent {
             SovereignLexiForgeTheme {
@@ -162,6 +172,8 @@ class MainActivity : ComponentActivity() {
         // GX-P1: attach after setContent so window.decorView exists for the
         // PerformanceMetricsState holder.
         jankTracker.attach(window)
+        // SE-m3 + SE-m7: window hardening (see applyWindowHardening).
+        applyWindowHardening(window, findViewById(android.R.id.content))
     }
 
     // GX-P1 (GX-m2): the missing onResume half of the tracking toggle —
@@ -204,6 +216,23 @@ class MainActivity : ComponentActivity() {
             requestRecordAudio.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
+}
+
+/**
+ * SE-m3 + SE-m7: window hardening for MainActivity, extracted so it is
+ * unit-testable without launching the activity.
+ *
+ * - SE-m3 FLAG_SECURE: the window's content must not appear in screenshots,
+ *   screen recordings, or the Recents thumbnail — the app holds personal
+ *   voice/lexicon data.
+ * - SE-m7 tapjacking: [View.setFilterTouchesWhenObscured] on the content
+ *   view drops touches while another window (an overlay) covers the app;
+ *   the decor view checks the flag on its child, so one flag covers the
+ *   whole Compose hierarchy beneath it.
+ */
+internal fun applyWindowHardening(window: Window, contentView: View?) {
+    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    contentView?.filterTouchesWhenObscured = true
 }
 
 @Composable

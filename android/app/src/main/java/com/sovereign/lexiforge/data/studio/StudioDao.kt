@@ -140,7 +140,12 @@ interface StudioDao {
         // mis-typed centre node. Deleting the last node leaves the map
         // empty, and the next pin becomes the seed again (pinWord).
         val node = getNodeById(nodeId)
-        deleteEdgesForNode(nodeId)
+        // SQ-m5: scope the edge delete to the node's own map so the planner
+        // uses the mapId index (SEARCH) instead of scanning map_edges.
+        // The unscoped delete survives only for the orphan sweep below
+        // (node == null: the row is gone, so its map is unknown).
+        if (node != null) deleteEdgesForNodeInMap(node.mapId, nodeId)
+        else deleteEdgesForNode(nodeId)
         deleteNode(nodeId)
         if (node?.nodeType == "seed") {
             getOldestNode(node.mapId)?.let { promoteToSeed(it.id) }
@@ -155,6 +160,21 @@ interface StudioDao {
 
     @Query("UPDATE map_nodes SET nodeType = 'seed' WHERE id = :nodeId")
     suspend fun promoteToSeed(nodeId: MapNodeId)
+
+    /**
+     * SQ-m5: the map-scoped edge delete. The bare OR-delete
+     * ([deleteEdgesForNode]) has no usable index — map_edges carries only
+     * `Index("mapId")`, so `srcNodeId = ? OR dstNodeId = ?` scans the whole
+     * table. Adding `mapId = ?` lets the planner SEARCH the mapId index
+     * and filter the OR on that map's edges only. No new index is added:
+     * an index on src/dst would be a Room schema change at version 1 with
+     * no migration path (D3-gated), and the scoped delete already narrows
+     * to one map's edges. A node belongs to exactly one map, so scoping
+     * deletes exactly the same rows the unscoped delete would — verified
+     * by the plan + scoping tests in StudioDaoJvmTest.
+     */
+    @Query("DELETE FROM map_edges WHERE mapId = :mapId AND (srcNodeId = :nodeId OR dstNodeId = :nodeId)")
+    suspend fun deleteEdgesForNodeInMap(mapId: MapId, nodeId: MapNodeId)
 
     @Query("DELETE FROM map_edges WHERE srcNodeId = :nodeId OR dstNodeId = :nodeId")
     suspend fun deleteEdgesForNode(nodeId: MapNodeId)

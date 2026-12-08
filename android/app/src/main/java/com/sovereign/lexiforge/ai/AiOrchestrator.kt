@@ -452,7 +452,15 @@ class AiOrchestrator(
                 "\"args\":$args," +
                 "\"result\":${jsonQuote(exchange.result)}}"
         }.toMutableList().let { steps ->
-            if (creativeContext.isNotBlank()) steps.add(0, "\"creative_context\":${jsonQuote(SecretScrubber.scrub(creativeContext))}")
+            // LA-m2: volatile telemetry goes LAST, never first. The native
+            // generate caches the previous turn's suffix and reuses its
+            // common leading tokens (jni.cpp); creative_context changes
+            // every turn (bpm / flow pattern), so at index 0 it poisoned
+            // the whole suffix and suffix KV reuse was ~dead. Stable
+            // grounded steps lead, so an unchanged leading run reuses its
+            // cached KV cells; the request (last in the suffix) never
+            // blocks reuse of the context before it.
+            if (creativeContext.isNotBlank()) steps.add("\"creative_context\":${jsonQuote(SecretScrubber.scrub(creativeContext))}")
             ToolContextBudget.fitJson(steps.joinToString(prefix = "{", postfix = "}"), contextBudgetChars)
         }
     }
@@ -623,7 +631,34 @@ object ToolContextBudget {
                 .minByOrNull { it.removePrefix("step").toIntOrNull() ?: Int.MAX_VALUE }
             root.remove(oldestStep ?: keys.firstOrNull { it != "creative_context" } ?: keys.first())
         }
-        return root.toString()
+        return serializeOrdered(root)
+    }
+
+    /**
+     * LA-m2: canonical top-level key order — grounded steps numeric first,
+     * other keys next, volatile `creative_context` last — so the suffix's
+     * leading tokens are the stable ones. Built by hand with
+     * [JSONObject.quote], NOT via JSONObject.toString(): the serialized
+     * order must not depend on which JSONObject map implementation the
+     * runtime uses (org.json 20240303 under test vs AOSP on-device).
+     * Nested objects serialize with toString() as before; only the top
+     * level carries the reuse-relevant order.
+     */
+    private fun serializeOrdered(root: JSONObject): String {
+        val keys = root.keys().asSequence().toList()
+        val steps = keys.filter { it.startsWith("step") }
+            .sortedBy { it.removePrefix("step").toIntOrNull() ?: Int.MAX_VALUE }
+        val rest = keys.filter { it !in steps && it != "creative_context" }
+        val ordered = steps + rest + keys.filter { it == "creative_context" }
+        return ordered.joinToString(prefix = "{", postfix = "}", separator = ",") { key ->
+            val valueText = when (val value = root.get(key)) {
+                is JSONObject -> value.toString()
+                is String -> JSONObject.quote(value)
+                JSONObject.NULL -> "null"
+                else -> JSONObject.quote(value.toString())
+            }
+            "${JSONObject.quote(key)}:$valueText"
+        }
     }
 
     private const val JSON_OVERHEAD_PER_STEP = 120

@@ -2036,10 +2036,61 @@ class StagedInput:
     flip_columns: bool = False
 
 
+#: LC-M4 / LC-P4: license terms of the lexicon data sources, keyed by the
+#: source name the provenance writers record. Written into the artifact
+#: as ``etl_license:<name>`` db_meta rows (plain strings, not JSON — the
+#: value IS the license identifier), so a shipped lexicon.db answers
+#: "under what terms may this data be used" without the build log.
+#: Keep in sync with THIRD_PARTY_LICENSES.md §5. wordfreq's Zipf ranks
+#: are not a named input here (they arrive via the freq function, not an
+#: input file); their CC BY-SA 4.0 terms live in THIRD_PARTY_LICENSES.md
+#: §5 and in etl/requirements.txt.
+SOURCE_LICENSES: dict[str, str] = {
+    "kaikki": "CC BY-SA 4.0 + GFDL 1.3",
+    "cmudict": "BSD-2-Clause",
+    "oewn": "CC-BY 4.0",
+}
+
+
+def record_source_licenses(
+    conn: sqlite3.Connection,
+    names: list[str],
+) -> None:
+    """LC-M4 / LC-P4: write ``etl_license:<name>`` rows for known sources.
+
+    Called by both provenance writers (record_entry_sources for the
+    staged build, record_input_provenance for the legacy build) so the
+    license rows land whichever builder produced the artifact. A name
+    with no entry in SOURCE_LICENSES gets no row and a loud warning on
+    stdout — a new source must be mapped before its terms are recorded,
+    but an unmapped name never fails the build (the staged names are
+    operator-supplied --inputN names).
+    """
+    cur = conn.cursor()
+    _begin_immediate(conn)
+    unknown = [name for name in names if name not in SOURCE_LICENSES]
+    for name in names:
+        license_text = SOURCE_LICENSES.get(name)
+        if license_text is None:
+            continue
+        cur.execute(
+            "INSERT OR REPLACE INTO db_meta VALUES (?, ?)",
+            (f"etl_license:{name}", license_text),
+        )
+    conn.commit()
+    if unknown:
+        print(
+            "provenance: no license recorded for "
+            + ", ".join(unknown)
+            + " — add to SOURCE_LICENSES in build_lexicon.py (LC-M4)"
+        )
+
+
 def record_entry_sources(
     conn: sqlite3.Connection,
     sources: list[EntrySource],
     stoplists: dict[str, frozenset[str]],
+    with_oewn: bool = False,
 ) -> None:
     """Persist per-source provenance in the output (EntrySource analog).
 
@@ -2076,6 +2127,13 @@ def record_entry_sources(
             (f"etl_stoplist:{lang}", json.dumps({"tokens": len(tokens)})),
         )
     conn.commit()
+    # LC-M4 / LC-P4: per-source license rows. OEWN edges are ingested
+    # via the with_oewn flag, not an --inputN source, so it is not in
+    # `sources` — add it explicitly when the edges were ingested.
+    record_source_licenses(
+        conn,
+        [s.name for s in sources] + (["oewn"] if with_oewn else []),
+    )
     print(
         "provenance: "
         + ", ".join(f"{s.name}={s.entries:,} ({s.format})" for s in sources)
@@ -2163,6 +2221,9 @@ def record_input_provenance(
             (f"etl_source:{name}", json.dumps({"version": value})),
         )
     conn.commit()
+    # LC-M4 / LC-P4: per-source license rows for the legacy inputs
+    # (kaikki, cmudict, plus oewn via `extra`).
+    record_source_licenses(conn, names)
     print(
         "provenance: "
         + ", ".join(f"{name}={Path(path).name}" for name, path in inputs)
@@ -2324,6 +2385,14 @@ def run_staged_build(
     dead_letter: DeadLetter | None = None
     try:
         conn = sqlite3.connect(build_path)
+        # SQ-m7: synchronous=OFF + journal_mode=MEMORY is safe ONLY on this
+        # connection, because it builds a .tmp file promoted by atomic
+        # os.replace only after finalize_db() (which resets journal_mode to
+        # DELETE and runs the KG-P3 integrity gate) passes — a crash leaves
+        # a torn .tmp that the next build unlinks, never a torn shipped
+        # artifact. Do not copy these PRAGMAs onto a connection that writes
+        # the release path directly (build_seed_db.py and slim_from_full.py
+        # build .tmp + replace for the same reason).
         conn.executescript("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY;")
         conn.executescript(Path(schema).read_text(encoding="utf-8"))
 
@@ -2360,7 +2429,17 @@ def run_staged_build(
                 lambda: apply_mobile_slim(conn, extra_words=tuple(keep_words)),
             )
         timed_stage(timings, "finalize_db", lambda: finalize_db(conn, min_syllable_coverage_pct))
-        record_entry_sources(conn, sources, stoplists)
+        if mobile_slim:
+            # DP-m5: the slim_from_full.py derivation stamps db_meta
+            # profile='mobile-slim'; the staged --mobile-slim build must
+            # stamp the same row, or the two slim paths ship DBs that
+            # differ in db_meta. Written here, after finalize_db, next to
+            # the provenance rows (which also land post-finalize, and
+            # whose commit below covers this row) and before the atomic
+            # promote — the artifact is still only promoted after every
+            # row is in place.
+            conn.execute("INSERT OR REPLACE INTO db_meta VALUES ('profile', 'mobile-slim')")
+        record_entry_sources(conn, sources, stoplists, with_oewn=with_oewn)
         all_stoplist = frozenset().union(*stoplists.values()) if stoplists else frozenset()
         top_tokens = most_common_tokens(conn, all_stoplist)
         print_most_common_tokens(top_tokens)
@@ -2584,6 +2663,14 @@ def build(args, freq_fn) -> None:
                 {"kaikki": args.kaikki, "cmudict": args.cmudict},
             )
         conn = sqlite3.connect(build_path)
+        # SQ-m7: synchronous=OFF + journal_mode=MEMORY is safe ONLY on this
+        # connection, because it builds a .tmp file promoted by atomic
+        # os.replace only after finalize_db() (which resets journal_mode to
+        # DELETE and runs the KG-P3 integrity gate) passes — a crash leaves
+        # a torn .tmp that the next build unlinks, never a torn shipped
+        # artifact. Do not copy these PRAGMAs onto a connection that writes
+        # the release path directly (build_seed_db.py and slim_from_full.py
+        # build .tmp + replace for the same reason).
         conn.executescript("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY;")
         conn.executescript(args.schema.read_text(encoding="utf-8"))
 
@@ -2608,6 +2695,15 @@ def build(args, freq_fn) -> None:
                 None if args.min_syllable_coverage <= 0 else args.min_syllable_coverage,
             ),
         )
+        if args.mobile_slim:
+            # DP-m5 (same as run_staged_build above): the slim_from_full.py
+            # derivation stamps db_meta profile='mobile-slim'; this legacy
+            # build path — the one fetch_and_build_full.py drives — must
+            # stamp the same row, or the two slim paths ship DBs that
+            # differ in db_meta. Written here, after finalize_db, next to
+            # the provenance rows (whose commit below covers this row) and
+            # before the atomic promote.
+            conn.execute("INSERT OR REPLACE INTO db_meta VALUES ('profile', 'mobile-slim')")
         # OE-M4 / LC-M5: record which inputs built this artifact (the
         # staged pipeline already does this; the legacy build did not).
         record_input_provenance(

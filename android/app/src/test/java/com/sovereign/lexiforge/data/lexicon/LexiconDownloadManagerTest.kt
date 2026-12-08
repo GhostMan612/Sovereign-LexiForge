@@ -129,12 +129,14 @@ class LexiconDownloadManagerTest {
                     st.execute("INSERT INTO db_meta VALUES ('word_count', '$wordCountMeta')")
                 }
                 if (includeWords) {
-                    st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_text, freq_rank) VALUES (1, 'vigilant', 'vigilant', 'adj', 'vig·i·lant', 6000)")
-                    st.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (1, 0, 'Watchful and alert.')")
-                    st.execute("INSERT INTO phonetics (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset) VALUES (1, 0, 'V IH1 JH AH0 L AH0 N T', 'IH JH AH L AH N T', 'AH N T', 'IH AH AH', 'AH', 'NT', 'V')")
-                    st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (100, 'ine-pro', 'Proto-Indo-European', '*weg-', 'to be awake', NULL)")
-                    st.execute("INSERT INTO pie_roots (root_lemma, core_meaning, etym_node_id) VALUES ('*weg-', 'to be awake', 100)")
-                    st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (1, 'vigilant', 'Watchful and alert.')")
+                    makeEntry(
+                        st, 1, "vigilant", "adj", "Watchful and alert.",
+                        "V IH1 JH AH0 L AH0 N T", "IH JH AH L AH N T", "AH N T",
+                        "IH AH AH", "AH", "NT", "V",
+                        syllableText = "vig·i·lant", freqRank = 6000,
+                    )
+                    makeEtymologyNode(st, 100, "ine-pro", "Proto-Indo-European", "*weg-", "to be awake", null)
+                    makePieRoot(st, "*weg-", "to be awake", 100)
                 }
             }
         }
@@ -191,6 +193,82 @@ class LexiconDownloadManagerTest {
             assertFalse(File(filesDir, "lexicon.db.bak").exists())
             assertFalse(File(filesDir, "lexicon.db.download").exists())
             assertFalse(File(filesDir, "lexicon.db.gz.download").exists())
+        }
+        repo.invalidate()
+    }
+
+    // -- LC-m9: the expanded DB's hash is pinned, not just the gzip's ----
+    //
+    // The release notes publish both hashes; the downloader used to pin
+    // only the gzip one, so a gzip unpacking to a different DB installed
+    // cleanly. The positive test pins the expanded hash and installs;
+    // the negative test pins a wrong expanded hash and must fail before
+    // the swap, preserving the old DB and leaving no temp behind.
+
+    @Test fun `expanded sha256 pin passes when the unpacked DB matches`() = runTest {
+        val filesDir = temporary.newFolder("files_expanded_ok")
+        val existingDb = File(filesDir, "lexicon.db")
+        createLexiconDb(existingDb, tag = "seed-old")
+
+        val candidateDb = temporary.newFile("candidate.db")
+        createLexiconDb(candidateDb, tag = "mobile-slim-new")
+        val gzBytes = gzipFileBytes(candidateDb)
+
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+        assertEquals("seed-old", repo.readMeta()["profile"])
+
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(Buffer().write(gzBytes)))
+            val manager = LexiconDownloadManager(
+                engineHostFactory = testEngineHostFactory(),
+                context = mockContext(filesDir),
+                repository = repo,
+                tierSpecs = mapOf(
+                    LexiconTier.SLIM to LexiconSourceSpec(
+                        assetUrl = server.url("/lexicon_slim.db.gz").toString(),
+                        expectedCompressedBytes = gzBytes.size.toLong(),
+                        expectedSha256 = sha256(gzBytes),
+                        requiredFreeMb = LexiconTier.SLIM.requiredFreeMb,
+                        expectedExpandedSha256 = sha256(candidateDb.readBytes()),
+                    ),
+                ),
+            )
+            val result = manager.downloadLexicon(LexiconTier.SLIM) {}
+            assertTrue("Expected success, got ${result.exceptionOrNull()}", result.isSuccess)
+            assertEquals("mobile-slim-new", repo.readMeta()["profile"])
+            assertFalse(File(filesDir, "lexicon.db.download").exists())
+        }
+        repo.invalidate()
+    }
+
+    @Test fun `wrong expanded sha256 fails before swap and preserves old DB`() = runTest {
+        val filesDir = temporary.newFolder("files_expanded_bad")
+        createLexiconDb(File(filesDir, "lexicon.db"), tag = "good-seed")
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+
+        val candidate = temporary.newFile("cand.db")
+        createLexiconDb(candidate, tag = "new")
+        val gzBytes = gzipFileBytes(candidate)
+
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(Buffer().write(gzBytes)))
+            val manager = LexiconDownloadManager(
+                engineHostFactory = testEngineHostFactory(),
+                context = mockContext(filesDir),
+                repository = repo,
+                tierSpecs = mapOf(
+                    LexiconTier.SLIM to LexiconSourceSpec(
+                        assetUrl = server.url("/badexpanded.db.gz").toString(),
+                        expectedCompressedBytes = gzBytes.size.toLong(),
+                        expectedSha256 = sha256(gzBytes),
+                        requiredFreeMb = LexiconTier.SLIM.requiredFreeMb,
+                        expectedExpandedSha256 = "0".repeat(64),
+                    ),
+                ),
+            )
+            assertTrue(manager.downloadLexicon(LexiconTier.SLIM).isFailure)
+            assertEquals("good-seed", repo.readMeta()["profile"])
+            assertFalse(File(filesDir, "lexicon.db.download").exists())
         }
         repo.invalidate()
     }
@@ -558,15 +636,15 @@ class LexiconDownloadManagerTest {
         createLexiconDb(dbFile, includeWords = false, wordCountMeta = "4")
         DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}").use { conn ->
             conn.createStatement().use { st ->
-                st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'onding', 'onding', 'noun', 80000)")
-                st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (2, 'smell', 'smell', 'noun', 35100)")
-                st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (3, 'scent', 'scent', 'noun', 41800)")
-                st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (4, 'petrichor', 'petrichor', 'noun', 64000)")
-                st.execute("INSERT INTO ontology_edges VALUES (2, 3, 'SYN', 'wikt')")
-                st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (1, 'onding', 'Breathing; smelling. | A heavy continuous fall of rain.')")
-                st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (2, 'smell', 'A sensation perceived by the nose.')")
-                st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (3, 'scent', 'A distinctive aroma.')")
-                st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (4, 'petrichor', 'The distinctive scent accompanying the first rain after dry weather.')")
+                makeWord(st, 1, "onding", "noun", freqRank = 80000)
+                makeWord(st, 2, "smell", "noun", freqRank = 35100)
+                makeWord(st, 3, "scent", "noun", freqRank = 41800)
+                makeWord(st, 4, "petrichor", "noun", freqRank = 64000)
+                makeOntologyEdge(st, 2, 3)
+                makeFtsEntry(st, 1, "onding", "Breathing; smelling. | A heavy continuous fall of rain.")
+                makeFtsEntry(st, 2, "smell", "A sensation perceived by the nose.")
+                makeFtsEntry(st, 3, "scent", "A distinctive aroma.")
+                makeFtsEntry(st, 4, "petrichor", "The distinctive scent accompanying the first rain after dry weather.")
             }
         }
         val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
@@ -581,11 +659,11 @@ class LexiconDownloadManagerTest {
         createLexiconDb(file, includeWords = false, wordCountMeta = "4")
         DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}").use { connection ->
             connection.createStatement().use { statement ->
-                statement.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'onding', 'onding', 'noun', 80000)")
-                statement.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (2, 'smell', 'smell', 'noun', 35100)")
-                statement.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (3, 'scent', 'scent', 'noun', 41800)")
-                statement.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (4, 'petrichor', 'petrichor', 'noun', 64000)")
-                statement.execute("INSERT INTO ontology_edges VALUES (2, 3, 'SYN', 'wikt')")
+                makeWord(statement, 1, "onding", "noun", freqRank = 80000)
+                makeWord(statement, 2, "smell", "noun", freqRank = 35100)
+                makeWord(statement, 3, "scent", "noun", freqRank = 41800)
+                makeWord(statement, 4, "petrichor", "noun", freqRank = 64000)
+                makeOntologyEdge(statement, 2, 3)
                 val definitions = listOf(
                     "Breathing; smelling. A heavy continuous fall of rain.",
                     "A sensation perceived by the nose.",

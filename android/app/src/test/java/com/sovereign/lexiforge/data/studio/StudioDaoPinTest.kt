@@ -76,6 +76,10 @@ private class FakeStudioDao : StudioDao {
     override suspend fun deleteEdgesForNode(nodeId: MapNodeId) {
         edges.removeAll { it.srcNodeId == nodeId || it.dstNodeId == nodeId }
     }
+    // SQ-m5: map-scoped delete, mirroring the Room query.
+    override suspend fun deleteEdgesForNodeInMap(mapId: MapId, nodeId: MapNodeId) {
+        edges.removeAll { it.mapId == mapId && (it.srcNodeId == nodeId || it.dstNodeId == nodeId) }
+    }
     override suspend fun deleteNode(nodeId: MapNodeId) { nodes.removeAll { it.id == nodeId } }
 }
 
