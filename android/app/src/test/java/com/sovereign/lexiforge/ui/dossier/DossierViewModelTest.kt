@@ -450,7 +450,8 @@ class DossierViewModelTest {
 
     // S2: Turbine adoption — the cold-launch UiState sequence as an ordered
     // emission stream, not three separate `value` snapshots: initial
-    // (empty, not loading) -> loading -> Word of the Day loaded.
+    // (empty, not loading) -> loading -> summary-first Word of the Day
+    // (dossier present, companions still loading) -> final Word of the Day.
     @Test fun `cold launch emits initial then loading then Word of the Day via Turbine`() = runTest(testDispatcher) {
         val repo = buildRepository()
         try {
@@ -464,8 +465,13 @@ class DossierViewModelTest {
                 testScheduler.advanceUntilIdle()
                 val loading = awaitItem()
                 assertTrue(loading.isLoading)
+                val summary = awaitItem()
+                assertFalse(summary.isLoading)
+                assertTrue(summary.companionsLoading)
+                assertEquals("cordial", summary.dossier?.lemma)
                 val loaded = awaitItem()
                 assertFalse(loaded.isLoading)
+                assertFalse(loaded.companionsLoading)
                 assertEquals("cordial", loaded.dossier?.lemma)
                 assertEquals(8, loaded.starterSeedWords)
                 cancelAndIgnoreRemainingEvents()
@@ -477,7 +483,8 @@ class DossierViewModelTest {
 
     // S2: the selectWord transition as an ordered stream: the synchronous
     // query/word update (dossier still the old word, not loading) -> the
-    // loading state -> the new dossier. The 200 ms debounce collector
+    // loading state -> the summary-first publish (new dossier, companions
+    // still loading) -> the final dossier. The 200 ms debounce collector
     // fires during the advance but reloads nothing (word already matches,
     // dossier loaded), so no extra emission appears.
     @Test fun `selectWord emits query update then loading then the new dossier via Turbine`() = runTest(testDispatcher) {
@@ -489,7 +496,11 @@ class DossierViewModelTest {
                 awaitItem() // initial
                 testScheduler.advanceUntilIdle()
                 awaitItem() // loading (Word of the Day)
-                val wotd = awaitItem()
+                val wotdSummary = awaitItem() // summary-first Word of the Day
+                assertTrue(wotdSummary.companionsLoading)
+                assertEquals("cordial", wotdSummary.dossier?.lemma)
+                val wotd = awaitItem() // final Word of the Day
+                assertFalse(wotd.companionsLoading)
                 assertEquals("cordial", wotd.dossier?.lemma)
                 vm.selectWord("petrichor")
                 val picked = awaitItem()
@@ -499,8 +510,13 @@ class DossierViewModelTest {
                 testScheduler.advanceUntilIdle()
                 val loading = awaitItem()
                 assertTrue(loading.isLoading)
+                val summary = awaitItem() // summary-first: new dossier, companions pending
+                assertFalse(summary.isLoading)
+                assertTrue(summary.companionsLoading)
+                assertEquals("petrichor", summary.dossier?.lemma)
                 val loaded = awaitItem()
                 assertFalse(loaded.isLoading)
+                assertFalse(loaded.companionsLoading)
                 assertEquals("petrichor", loaded.dossier?.lemma)
                 cancelAndIgnoreRemainingEvents()
             }
