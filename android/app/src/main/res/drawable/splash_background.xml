@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (c) 2026 Glenn Lee Clark IV -->
+<!-- SPDX-License-Identifier: MIT -->
+<!-- P6 template layer 1: the cold-start window background. ObsidianBg
+     (#0B0D12) matches the app theme, with the existing vector crest centred
+     on it — so the first frame is the brand on dark, never a plain colour.
+     The crest is 192dp intrinsic; the explicit size pins it on every
+     density (minSdk 26, so item width/height are supported). -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#0B0D12" />
+        </shape>
+    </item>
+    <item
+        android:width="192dp"
+        android:height="192dp"
+        android:drawable="@drawable/emblem_lexiforge_crest"
+        android:gravity="center" />
+</layer-list>

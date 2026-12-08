@@ -122,6 +122,13 @@ class MainActivity : ComponentActivity() {
         // the system splash simply hands off to them.
         val splashScreen = installSplashScreen()
         splashScreen.setKeepOnScreenCondition { !splashGateDone.value }
+        // Splash (P6 layers 1 + 2): the manifest puts MainActivity on the
+        // Splash theme so the system splash and the cold-start window show
+        // the crest on ObsidianBg. installSplashScreen() above already
+        // captured that theme's splash config, so switch to the app theme
+        // here — before super.onCreate(), so the first composed frame is
+        // already themed — and before setContent().
+        setTheme(R.style.Theme_SovereignLexiForge)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val app = application as LexiForgeApp
