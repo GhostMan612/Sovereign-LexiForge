@@ -289,4 +289,16 @@ class StudioDaoJvmTest {
         assertTrue(dao.observeLyrics(MapId(21)).first().isEmpty())
         Unit
     }
+
+    @Test
+    fun `getAllMaps lists every map in id order`() = runBlocking {
+        dao.upsertMap(MindMapEntity(id = MapId(3), title = "Third"))
+        dao.upsertMap(MindMapEntity(id = MapId(1), title = "First"))
+        dao.upsertMap(MindMapEntity(id = MapId(2), title = "Second"))
+        assertEquals(
+            listOf(MapId(1), MapId(2), MapId(3)),
+            dao.getAllMaps().map { it.id },
+        )
+        Unit
+    }
 }

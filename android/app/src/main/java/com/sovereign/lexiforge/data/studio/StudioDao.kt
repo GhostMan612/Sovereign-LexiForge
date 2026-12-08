@@ -91,6 +91,10 @@ interface StudioDao {
     @Query("DELETE FROM mind_maps WHERE id = :mapId")
     suspend fun deleteMap(mapId: MapId)
 
+    /** W4: enumerate every collection, for the Studio list ordering. */
+    @Query("SELECT * FROM mind_maps ORDER BY id ASC")
+    suspend fun getAllMaps(): List<MindMapEntity>
+
     // Upsert (not REPLACE) so re-saving a map never cascades away its nodes, edges and lyrics.
     @Upsert
     suspend fun upsertMap(map: MindMapEntity)

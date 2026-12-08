@@ -16,6 +16,8 @@ import com.sovereign.lexiforge.data.studio.MapId
 import com.sovereign.lexiforge.data.studio.MapNodeEntity
 import com.sovereign.lexiforge.data.studio.MapNodeId
 import com.sovereign.lexiforge.data.studio.StudioCollectionSaveState
+import com.sovereign.lexiforge.data.studio.StudioCollectionSort
+import com.sovereign.lexiforge.data.studio.StudioCollectionSummary
 import com.sovereign.lexiforge.data.studio.StudioSaveStatus
 import com.sovereign.lexiforge.studio.FlowBarAnalysis
 import com.sovereign.lexiforge.studio.FlowGridEngine
@@ -180,6 +182,19 @@ class StudioViewModel internal constructor(
     /** Current save-queue state for [mapId], or null if never queued/tracked. */
     fun saveState(mapId: MapId): StudioCollectionSaveState? = _saveStates.value[mapId]
 
+    /**
+     * W4 — all Studio collections, ordered by [collectionSortMode] with the
+     * default collection sticky on top. Refreshed on open and after any
+     * purge; [refreshCollections] re-reads it on demand.
+     */
+    private val _collections: MutableStateFlow<List<StudioCollectionSummary>> =
+        MutableStateFlow(emptyList())
+    val collections: StateFlow<List<StudioCollectionSummary>> = _collections.asStateFlow()
+
+    private val _collectionSortMode: MutableStateFlow<Int> =
+        MutableStateFlow(StudioCollectionSort.SORT_BY_NAME_ASC)
+    val collectionSortMode: StateFlow<Int> = _collectionSortMode.asStateFlow()
+
     private var saveJob: Job? = null
     private var analysisJob: Job? = null
     private val bpmSaveMutex = Mutex()
@@ -212,6 +227,8 @@ class StudioViewModel internal constructor(
                         atime = map.updatedAt,
                     ))
                 }
+                // W4: load the ordered collection list once the map is open.
+                refreshCollections()
             }.onFailure {
                 if (it is CancellationException) throw it
                 _uiState.update { state -> state.asError("Could not open studio map: ${it.message}") }
@@ -405,11 +422,50 @@ class StudioViewModel internal constructor(
             runCatching {
                 queued.forEach { dao.deleteMap(it.mapId) }
                 _saveStates.update { states -> states - queued.map { it.mapId }.toSet() }
+                refreshCollections()
             }.onFailure {
                 if (it is CancellationException) throw it
                 _uiState.update { state -> state.asError("Could not delete collection: ${it.message}") }
             }
         }
+    }
+
+    // -- W4: collection ordering ---------------------------------------------
+    // Summaries come from getAllMaps(); sorting is Wikipedia's ReadingList
+    // order (name/recent, accent-insensitive, default sticky on top).
+
+    /** Re-read all collections and re-apply the current sort mode. */
+    fun refreshCollections() {
+        viewModelScope.launch(ioDispatcher) {
+            runCatching {
+                val summaries = dao.getAllMaps()
+                    .map { StudioCollectionSummary.fromMap(it) }
+                    .toMutableList()
+                    .also { StudioCollectionSort.sort(it, _collectionSortMode.value) }
+                _collections.value = summaries
+            }.onFailure {
+                if (it is CancellationException) throw it
+                _uiState.update { state -> state.asError("Could not list collections: ${it.message}") }
+            }
+        }
+    }
+
+    /** Switch the collection sort mode and re-sort the loaded list. */
+    fun setCollectionSortMode(sortMode: Int) {
+        require(sortMode in 0..3) { "Unknown collection sort mode: $sortMode" }
+        _collectionSortMode.value = sortMode
+        _collections.update { current ->
+            current.toMutableList().also { StudioCollectionSort.sort(it, sortMode) }
+        }
+    }
+
+    /**
+     * Mark a collection accessed: its `atime` moves, its `mtime` does not
+     * (Wikipedia `ReadingList.touch()`). In-memory only — `atime` is not a
+     * Room column yet (same follow-up as the W3 queue persistence).
+     */
+    fun touchCollection(mapId: MapId) = _collections.update { current ->
+        current.map { if (it.mapId == mapId) it.touch() else it }
     }
 
     fun toggleNode(nodeId: MapNodeId) = _uiState.update {

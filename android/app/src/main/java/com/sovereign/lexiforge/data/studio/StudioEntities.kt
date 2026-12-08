@@ -155,3 +155,87 @@ data class StudioCollectionSaveState(
 
     fun setOffline(offline: Boolean): StudioCollectionSaveState = copy(offline = offline)
 }
+
+// ---------------------------------------------------------------------------
+// W4 — Studio collection ordering (REA pass 2, Wikipedia).
+//
+// Design adapted from the Wikipedia Android app's reading-list ordering
+// (`readinglist/database/ReadingList.kt`, Apache-2.0,
+// wikimedia/apps-android-wikipedia @ 5e9511da): sort modes name/recent,
+// accent-insensitive title comparison, the default list sticky on top
+// regardless of sort mode, and `touch()` updating `atime`.
+//
+// Adaptations:
+// - Wikipedia compares via Apache Commons `StringUtils.stripAccents`;
+//   LexiForge has no commons-lang dependency, so accent stripping is done
+//   with `java.text.Normalizer` (NFD + drop combining marks) — same result
+//   for the Latin diacritics in word-set titles, no new dependency.
+// - Wikipedia's recent sorts are kept verbatim, including the naming quirk
+//   that RECENT_ASC is newest-first (rhs.mtime vs lhs.mtime) and RECENT_DESC
+//   is oldest-first. An unknown sort mode throws here (Wikipedia silently
+//   no-ops); a bad mode is a programming error, not a sort.
+// - `atime`/`mtime` ride on the summary, not the Room entity: MindMapEntity
+//   has only `updatedAt`, and adding columns needs a StudioDatabase version
+//   bump + migration (same follow-up as the W3 queue persistence).
+// ---------------------------------------------------------------------------
+
+/** Title of the default Studio collection (the map StudioDao creates). */
+const val DEFAULT_STUDIO_COLLECTION_TITLE = "LexiForge Studio"
+
+/** Sortable view of one Studio collection (one mind map = one word set). */
+data class StudioCollectionSummary(
+    val mapId: MapId,
+    val title: String,
+    val mtime: Long,
+    val atime: Long,
+    val isDefault: Boolean,
+) {
+    /** Accent-stripped title, for accent-insensitive comparison. */
+    val accentInvariantTitle: String get() = StudioCollectionSort.stripAccents(title)
+
+    /** Wikipedia `ReadingList.touch()`: access time moves, modified time does not. */
+    fun touch(): StudioCollectionSummary = copy(atime = System.currentTimeMillis())
+
+    companion object {
+        fun fromMap(map: MindMapEntity) = StudioCollectionSummary(
+            mapId = map.id,
+            title = map.title,
+            mtime = map.updatedAt,
+            atime = map.updatedAt,
+            isDefault = map.title == DEFAULT_STUDIO_COLLECTION_TITLE,
+        )
+    }
+}
+
+/** Wikipedia `ReadingList.sort` modes + comparators, adapted to Studio collections. */
+object StudioCollectionSort {
+    const val SORT_BY_NAME_ASC = 0
+    const val SORT_BY_NAME_DESC = 1
+    const val SORT_BY_RECENT_ASC = 2
+    const val SORT_BY_RECENT_DESC = 3
+
+    /** NFD-decompose, then drop combining marks: é → e, ñ → n, ü → u. */
+    fun stripAccents(value: String): String =
+        java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD)
+            .replace("\\p{Mn}+".toRegex(), "")
+
+    fun sort(collections: MutableList<StudioCollectionSummary>, sortMode: Int) {
+        when (sortMode) {
+            SORT_BY_NAME_ASC -> collections.sortWith { lhs, rhs ->
+                lhs.accentInvariantTitle.compareTo(rhs.accentInvariantTitle, ignoreCase = true)
+            }
+            SORT_BY_NAME_DESC -> collections.sortWith { lhs, rhs ->
+                rhs.accentInvariantTitle.compareTo(lhs.accentInvariantTitle, ignoreCase = true)
+            }
+            // Wikipedia semantics, kept verbatim: RECENT_ASC is newest-first.
+            SORT_BY_RECENT_ASC -> collections.sortWith { lhs, rhs -> rhs.mtime.compareTo(lhs.mtime) }
+            SORT_BY_RECENT_DESC -> collections.sortWith { lhs, rhs -> lhs.mtime.compareTo(rhs.mtime) }
+            else -> throw IllegalArgumentException("Unknown collection sort mode: $sortMode")
+        }
+        // Make the default collection sticky on top, regardless of sorting.
+        collections.firstOrNull { it.isDefault }?.let {
+            collections.remove(it)
+            collections.add(0, it)
+        }
+    }
+}
