@@ -8,7 +8,6 @@ import com.sovereign.lexiforge.voice.VoiceOutputEngine
 import io.mockk.mockk
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.fail
 import org.junit.Test
 
 /**
@@ -35,14 +34,14 @@ class AiOrchestratorGoldenTest {
     @Test fun `golden tool-selection cases all resolve to their canonical call`() {
         val stream = javaClass.classLoader
             ?.getResourceAsStream("golden/tool-selection.jsonl")
-            ?: fail("golden/tool-selection.jsonl missing from test resources")
+            ?: throw AssertionError("golden/tool-selection.jsonl missing from test resources")
         val cases = stream.bufferedReader().readLines().filter { it.isNotBlank() }
         assertEquals("golden file lost a case", 12, cases.size)
         for (line in cases) {
             val golden = JSONObject(line)
             val utterance = golden.getString("utterance")
             val call = router.detectPrefetch(utterance, null)
-                ?: fail("no prefetch for golden utterance: $utterance")
+                ?: throw AssertionError("no prefetch for golden utterance: $utterance")
             assertEquals("wrong tool for: $utterance", golden.getString("tool"), call.name)
             val expectedArgs = golden.getJSONObject("args")
             val expected = mutableMapOf<String, String>()
