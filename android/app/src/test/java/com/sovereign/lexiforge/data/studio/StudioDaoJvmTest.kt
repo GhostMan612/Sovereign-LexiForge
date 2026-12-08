@@ -307,32 +307,57 @@ class StudioDaoJvmTest {
     fun `map-scoped edge delete searches the mapId index instead of scanning`() {
         // SQ-m5: the bare OR-delete SCANs map_edges (only Index("mapId")
         // exists); the scoped delete must SEARCH that index. Seed a
-        // realistic table first (50 maps x 40 edges) + ANALYZE: on an
-        // empty table the planner has no statistics and may scan either
-        // way, so the plan is only meaningful with rows present.
+        // realistic table first (50 maps x 40 edges) + ANALYZE: on a
+        // small table the planner may scan either way, so the plan is
+        // only meaningful with rows present. Never assume explicit ids:
+        // insert with autoincrement ids and read them back, so the seed
+        // cannot collide with rows other tests left behind.
         val sqlite = db.openHelper.writableDatabase
-        for (map in 1..50) {
-            sqlite.execSQL(
-                "INSERT INTO mind_maps (id, title, mode, updatedAt) VALUES (?, 'm', 'song', 0)",
-                arrayOf<Any?>(map),
-            )
-            for (node in 1..20) {
+        fun count(table: String): Long {
+            sqlite.query("SELECT COUNT(*) FROM $table", arrayOf<Any?>()).use { c ->
+                c.moveToFirst()
+                return c.getLong(0)
+            }
+        }
+        println("SQ-m5 pre-seed counts: maps=${count("mind_maps")} nodes=${count("map_nodes")} edges=${count("map_edges")}")
+        repeat(50) {
+            sqlite.execSQL("INSERT INTO mind_maps (title, mode, updatedAt) VALUES ('m', 'song', 0)", arrayOf<Any?>())
+        }
+        val mapIds = mutableListOf<Long>()
+        sqlite.query("SELECT id FROM mind_maps ORDER BY id", arrayOf<Any?>()).use { c ->
+            while (c.moveToNext()) mapIds.add(c.getLong(0))
+        }
+        for (mapId in mapIds) {
+            repeat(20) { n ->
                 sqlite.execSQL(
                     "INSERT INTO map_nodes (mapId, label, x, y, nodeType) VALUES (?, ?, 0, 0, 'rhyme')",
-                    arrayOf<Any?>(map, "w$map-$node"),
+                    arrayOf<Any?>(mapId, "w$mapId-$n"),
                 )
             }
-            for (edge in 1..40) {
+        }
+        val nodeIdsByMap = mapIds.associateWith { mid ->
+            mutableListOf<Long>().also { list ->
+                sqlite.query("SELECT id FROM map_nodes WHERE mapId = ? ORDER BY id", arrayOf<Any?>(mid)).use { c ->
+                    while (c.moveToNext()) list.add(c.getLong(0))
+                }
+            }
+        }
+        for ((mapId, nodeIds) in nodeIdsByMap) {
+            for (i in 0 until 40) {
+                val src = nodeIds[i % nodeIds.size]
+                val dst = nodeIds[(i + 1) % nodeIds.size]
                 sqlite.execSQL(
                     "INSERT INTO map_edges (mapId, srcNodeId, dstNodeId) VALUES (?, ?, ?)",
-                    arrayOf<Any?>(map, (map - 1) * 20 + edge, (map - 1) * 20 + edge + 1),
+                    arrayOf<Any?>(mapId, src, dst),
                 )
             }
         }
         sqlite.execSQL("ANALYZE")
+        val probeMap = mapIds.first()
+        val probeNode = nodeIdsByMap.getValue(probeMap).first()
         sqlite.query(
             "EXPLAIN QUERY PLAN DELETE FROM map_edges WHERE mapId = ? AND (srcNodeId = ? OR dstNodeId = ?)",
-            arrayOf<Any?>(2, 25, 25),
+            arrayOf<Any?>(probeMap, probeNode, probeNode),
         ).use { cursor ->
             val plan = buildString {
                 while (cursor.moveToNext()) append(cursor.getString(3)).append('\n')
