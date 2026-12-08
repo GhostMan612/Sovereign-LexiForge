@@ -1,0 +1,74 @@
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -5,6 +5,10 @@
+     branches: [main]
+   pull_request:
+     branches: [main]
++  schedule:
++    # Weekly asset-pin check: Mondays 09:00 UTC (see asset-pin-check job).
++    - cron: "0 9 * * 1"
++  workflow_dispatch:
+ 
+ permissions:
+   contents: read
+@@ -40,3 +44,60 @@
+         run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
+       - run: ./gradlew :app:testDebugUnitTest
+         working-directory: android
++
++  android-build:
++    # Verifies the APK (incl. the native llama.cpp library) actually builds and
++    # that Android lint passes. Previously CI ran unit tests only, so a broken
++    # native build or a lint error could land on main unnoticed.
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-java@v4
++        with:
++          distribution: temurin
++          java-version: "17"
++      - uses: android-actions/setup-android@v3
++        with:
++          packages: platform-tools
++      - uses: gradle/actions/setup-gradle@v4
++      - name: Install pinned Android toolchain
++        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
++      - run: ./gradlew :app:assembleDebug
++        working-directory: android
++      - run: ./gradlew :app:lintDebug
++        working-directory: android
++
++  asset-pin-check:
++    # Weekly (and manual) check that the live release assets still match the
++    # SHA-256 / byte-size pins in LexiconDownloadManager.kt. Runs ONLY on
++    # schedule and workflow_dispatch, never on push/PR: it downloads the slim
++    # asset (~138 MB) and must not slow down every PR.
++    # The FULL asset (~322 MB) is checked by HEAD Content-Length, not by
++    # download; if a FULL SHA check is ever wanted, add a download + sha256sum
++    # step mirroring the slim one below.
++    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - name: Verify live assets against the pins in LexiconDownloadManager.kt
++        run: |
++          set -euo pipefail
++          PIN_FILE="android/app/src/main/java/com/sovereign/lexiforge/data/lexicon/LexiconDownloadManager.kt"
++          slim_url=$(grep -oP 'DEFAULT_SLIM_ASSET_URL\s*=\s*"\K[^"]+' "$PIN_FILE")
++          slim_sha=$(grep -oP 'DEFAULT_SLIM_EXPECTED_SHA256\s*=\s*"\K[^"]+' "$PIN_FILE")
++          slim_bytes=$(grep -oP 'DEFAULT_SLIM_EXPECTED_BYTES\s*=\s*\K[0-9_]+' "$PIN_FILE" | tr -d _)
++          full_url=$(grep -oP 'DEFAULT_FULL_ASSET_URL\s*=\s*"\K[^"]+' "$PIN_FILE")
++          full_bytes=$(grep -oP 'DEFAULT_FULL_EXPECTED_BYTES\s*=\s*\K[0-9_]+' "$PIN_FILE" | tr -d _)
++          echo "slim pin: $slim_bytes bytes, sha256 $slim_sha"
++          echo "full pin: $full_bytes bytes"
++          # Slim: full download + size + SHA-256 check.
++          curl -sL -o lexicon_slim.db.gz "$slim_url"
++          actual_bytes=$(stat -c%s lexicon_slim.db.gz)
++          [ "$actual_bytes" = "$slim_bytes" ] || { echo "slim size $actual_bytes != pinned $slim_bytes"; exit 1; }
++          actual_sha=$(sha256sum lexicon_slim.db.gz | awk '{print $1}')
++          [ "$actual_sha" = "$slim_sha" ] || { echo "slim SHA-256 mismatch with pin"; exit 1; }
++          echo "slim OK: $actual_bytes bytes, SHA-256 matches the pin"
++          # Full: HEAD Content-Length check only (no 322 MB download).
++          full_length=$(curl -sIL "$full_url" | grep -i '^content-length:' | tail -n 1 | awk '{print $2}' | tr -d '\r')
++          [ "$full_length" = "$full_bytes" ] || { echo "FULL Content-Length $full_length != pinned $full_bytes"; exit 1; }
++          echo "full OK: Content-Length $full_length matches the pin"
