@@ -14,6 +14,7 @@ import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.text.Normalizer
 import java.time.LocalDate
 import java.util.Collections
@@ -238,6 +239,18 @@ class LexiconRepository internal constructor(
          */
         fun validateOpenDatabase(database: LexiconDatabase, source: String = "Downloaded") {
             val fts5 = supportsFts5(database)
+            // DP-m7: when FTS5 is unavailable the FTS-population gate below
+            // cannot run at all — say so in the log instead of silently
+            // dropping it. The gate is not weakened by the skip: the
+            // per-table quick_check above still runs, and
+            // [hasFts5Support] exposes the capability so callers never
+            // mistake degraded validation for a full pass.
+            if (!fts5) {
+                logWarnStatic(
+                    "$source lexicon validated in degraded mode: FTS5 unavailable, " +
+                        "so the FTS-population gate was skipped, not passed",
+                )
+            }
             // An unavailable virtual-table module can make a global quick_check fail.
             // Still validate every core table in degraded mode, without querying FTS.
             val integrityChecks = if (fts5) listOf("PRAGMA quick_check") else {
@@ -368,6 +381,16 @@ class LexiconRepository internal constructor(
                 cursor.moveToFirst() && cursor.getLong(0) == 1L
             }
         }.getOrDefault(false)
+
+        /**
+         * DP-m7: companion-level warn — [validateOpenDatabase] is a
+         * companion function, so the instance [logWarn] is out of reach.
+         * Same shape (runCatching around Log.w, which throws "Stub!" in
+         * JVM unit tests), so logging never fails a validation.
+         */
+        private fun logWarnStatic(message: String) {
+            runCatching { Log.w("LexiconRepository", message) }
+        }
 
         private fun singleLong(database: LexiconDatabase, sql: String): Long =
             database.rawQuery(sql, null).use { cursor ->
@@ -1053,6 +1076,13 @@ class LexiconRepository internal constructor(
                     output.fd.sync()
                 }
             }
+            // LC-m11: verify the bundled asset against its hash sidecar
+            // (assets/lexicon.db.sha256) before the validation gate ever
+            // sees it. A missing/unreadable sidecar warns and proceeds —
+            // the gate still applies — but a present sidecar that
+            // mismatches fails the install, so a corrupt or stale asset
+            // can never land as lexicon.db.
+            verifyBundledSeedHash(tmp)
             // Validate the bundled copy with the same gate as a downloaded asset
             // (M11) before it is ever served: a stale or wrong-schema asset must
             // fail startup, not silently become the lexicon. Validating the temp
@@ -1081,9 +1111,63 @@ class LexiconRepository internal constructor(
         }.getOrDefault(false)
     }
 
-    fun reverseSearch(query: String, limit: Int = 15): List<Pair<WordId, String>> {
+    /** LC-m11: SHA-256 hex of [file], streamed so the asset is never held whole in memory. */
+    private fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(8192)
+            var read: Int
+            while (input.read(buffer).also { read = it } != -1) {
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
+    /**
+     * LC-m11: expected SHA-256 of the bundled asset from its sidecar
+     * (`assets/lexicon.db.sha256`, one lowercase hex digest — the
+     * `sha256sum` format, first whitespace-delimited token). Null when
+     * the sidecar is absent or unreadable: a missing sidecar is a
+     * warning, not a failure (older assets shipped without one), so
+     * installation still proceeds on the validation gate alone.
+     */
+    private fun readBundledSeedHash(): String? = runCatching {
+        context.assets.open("lexicon.db.sha256").use { input ->
+            input.bufferedReader().readText().trim().split(Regex("\\s+")).firstOrNull()
+                ?.lowercase(Locale.ROOT)?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+        }
+    }.getOrNull()
+
+    /**
+     * LC-m11: fail the install when a present sidecar disagrees with the
+     * copied bytes. The [check] throws inside [installBundledSeed]'s
+     * runCatching, so the temp file is deleted and nothing lands.
+     */
+    private fun verifyBundledSeedHash(tmp: File) {
+        val expected = readBundledSeedHash()
+        if (expected == null) {
+            logWarn("Bundled lexicon has no readable lexicon.db.sha256 sidecar; proceeding on the validation gate alone (LC-m11)")
+            return
+        }
+        val actual = sha256Hex(tmp)
+        check(actual == expected) {
+            "Bundled lexicon hash mismatch: expected $expected, got $actual"
+        }
+    }
+
+    /**
+     * MC-M8: reverse-dictionary search with an [offset] into the
+     * rank-ordered results — the paging half of the row (the limit half
+     * already existed). The offset is a row offset, not a stable cursor
+     * token: ranks shift when the lexicon is swapped, so a caller paging
+     * across a swap re-evaluates from offset 0. Negative offsets coerce
+     * to 0; a non-positive [limit] still returns empty.
+     */
+    fun reverseSearch(query: String, limit: Int = 15, offset: Int = 0): List<Pair<WordId, String>> {
         return timedRead("reverseSearch") {
         if (limit <= 0) return emptyList()
+        val safeOffset = offset.coerceAtLeast(0)
         val database = ensureOpen() ?: return emptyList()
         // Parameter binding prevents SQL injection, while quoting every token prevents FTS5 operator injection.
         val rawTokens = query.trim().lowercase(Locale.ROOT)
@@ -1091,7 +1175,17 @@ class LexiconRepository internal constructor(
             .map { it.trim('\'', '-') }
             .filter { it.isNotBlank() }
         if (rawTokens.isEmpty()) return emptyList()
+        // TQ-m10: quoting neutralizes the boolean operators (OR/AND/NEAR/
+        // NOT), but SQLite still reads a trailing `*` inside a quoted
+        // phrase as a prefix operator and `^` as a phrase-start anchor
+        // (verified against SQLite 3.45.1: MATCH '"warm*"' returns the
+        // warm row), so strip both before quoting — a token carries no
+        // lexical `*`/`^`. Without the strip the "no operator injection"
+        // claim above is false for exactly those two characters.
         val tokens = rawTokens.filter { it !in STOPWORDS }.ifEmpty { rawTokens }
+            .map { it.replace("*", "").replace("^", "") }
+            .filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return emptyList()
         val groups = tokens.map { token ->
             val synonyms = mutableListOf<String>()
             runCatching {
@@ -1114,7 +1208,7 @@ class LexiconRepository internal constructor(
             }
             (listOf(token) + synonyms).distinct()
         }
-        if (!supportsFts5(database)) return reverseSearchLike(database, groups, limit)
+        if (!supportsFts5(database)) return reverseSearchLike(database, groups, limit, safeOffset)
         val ftsQuery = groups.joinToString(" AND ") { group ->
             val quoted = group.map { term -> "\"${term.replace("\"", "\"\"")}\"" }
             if (quoted.size == 1) quoted[0] else "(${quoted.joinToString(" OR ")})"
@@ -1143,15 +1237,15 @@ class LexiconRepository internal constructor(
                    JOIN words w ON w.id = m.word_id
                    GROUP BY w.lemma_lower
                    ORDER BY rank_key ASC
-                   LIMIT ?""",
-                arrayOf(ftsQuery, candidateLimit.toString(), limit.toString()),
+                   LIMIT ? OFFSET ?""",
+                arrayOf(ftsQuery, candidateLimit.toString(), limit.toString(), safeOffset.toString()),
             ).use { c ->
                 while (c.moveToNext()) results += WordId(c.getLong(0)) to c.getString(1).orEmpty()
             }
         }.onFailure {
             // If a connection's reported capability is stale, ordinary sense lookup
             // remains usable; a broken FTS query must not crash the search UI.
-            return reverseSearchLike(database, groups, limit)
+            return reverseSearchLike(database, groups, limit, safeOffset)
         }
         return results
         }
@@ -1161,6 +1255,7 @@ class LexiconRepository internal constructor(
         database: LexiconDatabase,
         groups: List<List<String>>,
         limit: Int,
+        offset: Int,
     ): List<Pair<WordId, String>> = runCatching {
         val where = groups.joinToString(" AND ") { group ->
             group.joinToString(" OR ", prefix = "(", postfix = ")") {
@@ -1169,7 +1264,7 @@ class LexiconRepository internal constructor(
         }
         val arguments = groups.flatten().map { term ->
             "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        } + limit.toString()
+        } + limit.toString() + offset.toString()
         val results = mutableListOf<Pair<WordId, String>>()
         database.rawQuery(
             """SELECT w.id, w.lemma,
@@ -1182,7 +1277,7 @@ class LexiconRepository internal constructor(
                WHERE $where
                GROUP BY w.lemma_lower
                ORDER BY rank_key ASC
-               LIMIT ?""",
+               LIMIT ? OFFSET ?""",
             arguments.toTypedArray(),
         ).use { cursor ->
             while (cursor.moveToNext()) results += WordId(cursor.getLong(0)) to cursor.getString(1).orEmpty()
@@ -1199,7 +1294,7 @@ class LexiconRepository internal constructor(
                WHERE lemma_lower = ?
                ORDER BY CASE WHEN lemma = lemma_lower THEN 0 ELSE 1 END ASC, freq_rank ASC, id ASC
                LIMIT 1""",
-            arrayOf(lemma.lowercase(Locale.ROOT)),
+            arrayOf(normalizeLookupLemma(lemma)),
         ).use { c ->
             if (!c.moveToFirst()) return null
             val wid = c.getLong(0)
@@ -1230,18 +1325,28 @@ class LexiconRepository internal constructor(
             }
             val doublets = mutableListOf<String>()
             database.rawQuery(
+                // PF-m9: UNION ALL over the two orientations instead of one
+                // OR-branch. The a-arm SEARCHes the PK covering index
+                // (word_id_a = ?); the b-arm still SCANs it — there is no
+                // idx_doublet_b in the ETL inventory yet, so the
+                // covering-index scan is the documented plan for that arm
+                // (see etl/test_query_plans.py). The GROUP BY dedupes a
+                // word reachable from both arms (or a self-pair).
                 """SELECT w.lemma,
                           MIN(
                               (CASE WHEN w.lemma = w.lemma_lower THEN 0 ELSE 1 END) * 100000000000000 +
                               (CASE WHEN w.freq_rank < 0 THEN 0 WHEN w.freq_rank > 9999999 THEN 9999999 ELSE w.freq_rank END) * 10000000 +
                               w.id
                           ) AS rank_key
-                   FROM doublet_pairs d
-                   JOIN words w ON w.id = CASE WHEN d.word_id_a = ? THEN d.word_id_b ELSE d.word_id_a END
-                   WHERE d.word_id_a = ? OR d.word_id_b = ?
+                   FROM (
+                       SELECT d.word_id_b AS other_id FROM doublet_pairs d WHERE d.word_id_a = ?
+                       UNION ALL
+                       SELECT d.word_id_a AS other_id FROM doublet_pairs d WHERE d.word_id_b = ?
+                   ) p
+                   JOIN words w ON w.id = p.other_id
                    GROUP BY w.lemma_lower
                    ORDER BY rank_key ASC""",
-                arrayOf(wid.toString(), wid.toString(), wid.toString()),
+                arrayOf(wid.toString(), wid.toString()),
             ).use { dc ->
                 while (dc.moveToNext()) doublets += dc.getString(0).orEmpty()
             }
@@ -1283,7 +1388,7 @@ class LexiconRepository internal constructor(
      * touching the DB when the input is empty or the lexicon is closed.
      */
     fun lookupSyllableCounts(words: Collection<String>): Map<String, Int?> {
-        val wanted = words.map { it.lowercase(Locale.ROOT) }
+        val wanted = words.map { normalizeLookupLemma(it) }
             .filter { it.isNotBlank() }.toSet()
         if (wanted.isEmpty()) return emptyMap()
         return timedRead("lookupSyllableCounts") {
@@ -1324,7 +1429,7 @@ class LexiconRepository internal constructor(
                WHERE w.lemma_lower = ?
                ORDER BY CASE WHEN w.lemma = w.lemma_lower THEN 0 ELSE 1 END ASC, w.freq_rank ASC, p.pron_variant ASC
                LIMIT 1""",
-            arrayOf(lemma.lowercase(Locale.ROOT)),
+            arrayOf(normalizeLookupLemma(lemma)),
         ).use { c ->
             if (!c.moveToFirst()) return emptyList()
             pri = c.getString(0).orEmpty()
@@ -1333,7 +1438,7 @@ class LexiconRepository internal constructor(
         }
 
         val sylFilter = if (syllables != null) "AND w.syllable_count = ?" else ""
-        val arguments = mutableListOf(pri, tail, pri, tail, vow, lemma.lowercase(Locale.ROOT))
+        val arguments = mutableListOf(pri, tail, pri, tail, vow, normalizeLookupLemma(lemma))
         if (syllables != null) arguments += syllables.toString()
         arguments += limit.toString()
         val out = mutableListOf<RhymeMatch>()
@@ -2458,6 +2563,18 @@ private data class MultiWordCandidate(
     val lemma: String,
     val definitions: String,
 )
+
+/**
+ * OE-m3: exact-lookup normalization — canonical composition (NFC) +
+ * ROOT lowercase, so a lemma typed in decomposed (NFD) form finds the
+ * stored composed form. The ETL stores `lemma_lower` with Python
+ * `str.lower()`, which preserves the source's normalization form (NFC
+ * in practice), so the reader must compose, not the writer. This fixes
+ * the *form* (NFC vs NFD); accent-stripping (`café` vs `cafe`) is NOT
+ * this fix — that is [normalizeSearchToken]'s job on the search paths.
+ */
+private fun normalizeLookupLemma(lemma: String): String =
+    Normalizer.normalize(lemma, Normalizer.Form.NFC).lowercase(Locale.ROOT)
 
 /**
  * Shared search normalizer (Q4; formalized with persisted rules in Q3):

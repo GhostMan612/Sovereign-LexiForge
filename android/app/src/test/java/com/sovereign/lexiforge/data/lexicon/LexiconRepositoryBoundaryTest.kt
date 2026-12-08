@@ -116,19 +116,30 @@ class LexiconRepositoryBoundaryTest {
                 st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (1, 'cordial', 'Warm and friendly.')")
                 st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (2, 'fragile', 'Easily broken or damaged.')")
                 st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (6, 'petrichor', 'The scent of rain on dry earth.')")
+                // B03 (MC-M8 offset + OE-m3 NFC): 'balmy' shares the 'warm'
+                // token with 'cordial' so reverseSearch pages across two
+                // lemmas; 'café' is the NFC/NFD probe. Both carry NULL
+                // syllable_text/etymology_summary so the wordOfTheDay pool
+                // below is unchanged.
+                st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (7, 'balmy', 'Warm and mild.')")
+                st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (8, 'café', 'A coffeehouse.')")
 
                 st.execute("INSERT INTO words VALUES (1, 'cordial', 'cordial', 'adj', '/ˈkɔːr.dʒəl/', 'cor·dial', 2, '10', 100, '14c Latin', 'From Latin cor (heart).')")
                 st.execute("INSERT INTO words VALUES (2, 'fragile', 'fragile', 'adj', '/ˈfrædʒ.əl/', 'frag·ile', 2, '10', 200, '16c Latin', 'From Latin fragilis (easily broken).')")
                 st.execute("INSERT INTO words VALUES (3, 'vigilant', 'vigilant', 'adj', '/ˈvɪdʒ.ɪ.lənt/', 'vig·i·lant', 3, '100', 300, '15c Latin', 'From Latin vigilare (to keep watch).')")
                 st.execute("INSERT INTO words VALUES (6, 'petrichor', 'petrichor', 'noun', '/ˈpɛt.rɪ.kɔːr/', 'pe·tri·chor', 3, '100', 60, '20c English', NULL)")
+                st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_text, syllable_count, freq_rank, first_era, etymology_summary) VALUES (7, 'balmy', 'balmy', 'adj', NULL, NULL, 150, NULL, NULL)")
+                st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_text, syllable_count, freq_rank, first_era, etymology_summary) VALUES (8, 'café', 'café', 'noun', NULL, NULL, 250, NULL, NULL)")
                 // Same tail key, different primary: cordial/fragile rhyme at TAIL tier.
                 st.execute("INSERT INTO phonetics VALUES (1, 1, 0, 'AO R JH AH L', 'OR JH AH L', 'JH AH L', 'AO AH', 'AH', 'L', 'AO R')")
                 st.execute("INSERT INTO phonetics VALUES (2, 2, 0, 'AE JH AH L', 'AE JH AH L', 'JH AH L', 'AE AH', 'AH', 'L', '')")
-                st.execute("INSERT INTO db_meta VALUES ('word_count', '4')")
+                st.execute("INSERT INTO db_meta VALUES ('word_count', '6')")
                 st.execute("INSERT INTO db_meta VALUES ('schema_version', '2')")
                 st.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (1, 0, 'Warm and friendly.')")
                 st.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (2, 0, 'Easily broken or damaged.')")
                 st.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (6, 0, 'The scent of rain on dry earth.')")
+                st.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (7, 0, 'Warm and mild.')")
+                st.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (8, 0, 'A coffeehouse.')")
             }
         }
         val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
@@ -193,6 +204,43 @@ class LexiconRepositoryBoundaryTest {
         assertTrue(warm.any { it.second == "cordial" })
         val rain = repo.reverseSearch("scent of rain")
         assertTrue(rain.any { it.second == "petrichor" })
+    }
+
+    @Test fun `reverseSearch offset pages the rank-ordered results (MC-M8)`() = withRepo { repo ->
+        // "warm" ranks cordial (freq 100) ahead of balmy (freq 150).
+        assertEquals(listOf("cordial"), repo.reverseSearch("warm", limit = 1).map { it.second })
+        assertEquals(listOf("balmy"), repo.reverseSearch("warm", limit = 1, offset = 1).map { it.second })
+        val all = repo.reverseSearch("warm")
+        assertEquals(listOf("cordial", "balmy"), all.map { it.second })
+        assertEquals(all, repo.reverseSearch("warm", limit = 10, offset = 0))
+        assertTrue(repo.reverseSearch("warm", offset = 2).isEmpty())
+        assertEquals(all, repo.reverseSearch("warm", offset = -1))
+    }
+
+    @Test fun `reverseSearch treats FTS5 operators as literals (TQ-m10)`() = withRepo { repo ->
+        // "OR" as typed would return both rows under OR semantics; quoted
+        // it is ANDed with the other tokens, so nothing has both.
+        assertTrue(repo.reverseSearch("petrichor OR cordial").isEmpty())
+        // NEAR is a literal token here, not an operator: no definition has it.
+        assertTrue(repo.reverseSearch("warm NEAR friendly").isEmpty())
+        // "war*" would prefix-expand to the "Warm ..." rows if the `*`
+        // survived quoting; stripped, "war" matches no term.
+        assertTrue(repo.reverseSearch("war*").isEmpty())
+        // "^mild" would anchor to the column start if the `^` survived;
+        // stripped, "mild" matches balmy.
+        assertEquals(listOf("balmy"), repo.reverseSearch("^mild").map { it.second })
+        // Stripping is a no-op for exact terms: "warm*" behaves as "warm".
+        assertEquals(listOf("cordial", "balmy"), repo.reverseSearch("warm*").map { it.second })
+        // The table survives the operator strings, and ordinary search still works.
+        assertTrue(repo.reverseSearch("warm").any { it.second == "cordial" })
+    }
+
+    @Test fun `lookupDossier finds a lemma typed in decomposed NFD form (OE-m3)`() = withRepo { repo ->
+        assertEquals("café", repo.lookupDossier("café")?.lemma)
+        // "café" in NFD: 'e' + U+0301 combining acute — the stored
+        // lemma_lower is NFC, so without composition this lookup misses.
+        assertEquals("café", repo.lookupDossier("cafe\u0301")?.lemma)
+        assertEquals("café", repo.lookupDossier("CAFÉ")?.lemma)
     }
 
     @Test fun `wordOfTheDay handles extreme epoch days via floorMod`() = withRepo { repo ->
