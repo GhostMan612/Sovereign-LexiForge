@@ -152,6 +152,31 @@ adb -s ZT4222BMWN shell dumpsys meminfo com.sovereign.lexiforge | grep -E "TOTAL
 Record both snapshots per device. The GGUF model itself dominates RSS;
 this leg measures the session delta, not the model footprint.
 
+### GGUF memory rule — 4 GB LMK (X-M5)
+
+The Moto G 2025 has 4 GB of RAM; a loaded GGUF model holds 491 MB–2.1 GB
+resident (LITE–PRO; R2 spec,
+`docs/decisions/r2-gguf-release-on-background-spec-2026-12-06.md`). A
+backgrounded LexiForge holding the model is a prime LMK-kill candidate,
+and the kill loses the session unless P4's restore holds on device (P4
+code landed; the device leg is still open — see "Process-Death Leg"
+above).
+
+- **Measurement (no figure yet):** Leg 4 above records the session RSS
+  delta; the R5 leg (`dumpsys meminfo` before/after backgrounding, LITE
+  loaded + one onboard turn completed) measures the backgrounded
+  footprint. Neither has a recorded run —
+  `docs/benchmarks/au-p2-audio-measurement.md` Leg 4 is empty and
+  `docs/qa/runs/` holds no run file. Do not quote a figure until one
+  exists.
+- **Release path (half built, half decided):** `LexiForgeApp.onTrimMemory`
+  already drops the cached lexicon handle at `TRIM_MEMORY_UI_HIDDEN`+
+  and frees the native GGUF engine at severe pressure only
+  (`TRIM_MEMORY_BACKGROUND`+ / `TRIM_MEMORY_RUNNING_CRITICAL`). Releasing
+  the engine in `MainActivity.onStop()` is decision **R2** (Option A
+  recommended) — still Glenn's call; until it lands, `onTrimMemory`
+  plus the LMK is the backstop.
+
 ## Frame & Trace Profiling — gfxinfo + Perfetto (PF-1, PF-m5)
 
 PF-1 added `LexiForge.*` trace sections on the five hot paths (startup,

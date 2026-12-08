@@ -7,7 +7,7 @@
 - **Android Namespace / Application ID:** `com.sovereign.lexiforge` (`minSdk 26`, `targetSdk 35`, `arm64-v8a`)
 - **Repository:** `https://github.com/GhostMan612/Sovereign-LexiForge` (branch `main`, local folder `Sovereign LexiForge`)
 - **Current Release:** `0.1.0-alpha` (app; verified on Motorola Moto G 2025, Android 16 / SDK 36). The lexicon + QLoRA dataset shipped separately as data release `v0.2.0-alpha` (no APK attached) — see [docs/releases/v0.2.0-alpha.md](docs/releases/v0.2.0-alpha.md).
-- **License:** [MIT](LICENSE) — copyright 2026 Glenn Lee Clark IV / GhostMan612. External datasets and model weights retain their own licenses.
+- **License:** [MIT](LICENSE) — copyright 2026 Glenn Lee Clark IV / GhostMan612. External datasets and model weights retain their own licenses — see [NOTICE](NOTICE) and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 ## Highlights
 
