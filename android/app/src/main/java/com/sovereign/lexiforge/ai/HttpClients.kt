@@ -40,6 +40,13 @@
 // this lands as the reusable transport + the Repository seam, not as
 // a change to any existing fetch path.
 
+// W2 (REA auto-copy — Wikipedia refcounted offline blobs, Apache-2.0):
+// [OfflineCacheEntry] gains a `title` (the dossier lemma from
+// `X-Offline-Title`) so the Room store can link a cached object to
+// the word that saved it; [OfflineCacheStore] itself is unchanged —
+// the Room implementation lives in
+// `data/lexicon/RoomOfflineCacheStore.kt` and the file store stays as
+// the JVM-testable fallback.
 package com.sovereign.lexiforge.ai
 
 import kotlinx.coroutines.runBlocking
@@ -167,6 +174,12 @@ data class OfflineCacheEntry(
     val path: String,
     /** SHA-256 of the content file, computed at tee-write time. */
     val sha256: String,
+    /**
+     * W2: the dossier lemma that saved this object (`X-Offline-Title`).
+     * The Room store resolves it to a word id and links the object to
+     * that word's refcount; the file store ignores it.
+     */
+    val title: String = "",
 )
 
 /**
@@ -485,6 +498,7 @@ class OfflineCacheInterceptor(private val store: OfflineCacheStore) : Intercepto
             lang = lang,
             path = filePath,
             sha256 = "",
+            title = request.header(TITLE_HEADER).orEmpty(),
         )
         val cacheWritingSource = CacheWritingSource(body.source(), sink, entry, request, response)
         return response.newBuilder()

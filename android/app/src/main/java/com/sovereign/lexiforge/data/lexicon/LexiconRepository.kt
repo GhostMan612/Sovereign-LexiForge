@@ -26,6 +26,7 @@ import kotlin.concurrent.write
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -750,14 +751,89 @@ class LexiconRepository internal constructor(
         }
     }
 
+    /**
+     * W2: the refcounted offline-blob DAO, set by tests. A property
+     * rather than a constructor parameter so the trailing-lambda
+     * `LexiconRepository(context) { database }` construction used by
+     * the existing tests keeps binding the lambda to [openReadOnly]
+     * (same reason as [quarantineRetryDelayMs]). Null in production,
+     * where [offlineCacheDao] builds the real Room database lazily
+     * from [context] (guarded — a build failure degrades to the
+     * file-backed store instead of breaking construction). Tests set
+     * this before any offline-cache call; the lazy below reads it on
+     * first use.
+     */
+    internal var offlineObjectDao: OfflineObjectDao? = null
+
     /** W1: the file-backed offline store for dossier assets (see [OfflineCacheInterceptor]). */
     private val offlineAssetStore: OfflineCacheStore by lazy {
-        FileOfflineCacheStore(File(context.filesDir, OfflineCacheInterceptor.OFFLINE_PATH))
+        val cacheDir = File(context.filesDir, OfflineCacheInterceptor.OFFLINE_PATH)
+        val dao = offlineCacheDao
+        if (dao != null) {
+            // W2: the Room-backed store is the production path — cached
+            // objects are refcounted per dossier word, and the lemma on
+            // each saved asset resolves to its word id here.
+            RoomOfflineCacheStore(
+                dao = dao,
+                cacheDir = cacheDir,
+                wordIdForTitle = { lemma ->
+                    runCatching { lookupDossier(lemma)?.id?.value }.getOrNull()
+                },
+            )
+        } else {
+            FileOfflineCacheStore(cacheDir)
+        }
     }
 
     /** W1: the offline-cache client, built lazily so construction stays cheap. */
     private val offlineAssetClient: OkHttpClient by lazy {
         HttpClients.cachedAssets(offlineAssetStore)
+    }
+
+    /**
+     * W2: the refcounted offline-blob DAO behind [offlineAssetStore],
+     * built lazily from the app context. A build failure (e.g. a mocked
+     * context in JVM tests, where Room cannot open) yields null and the
+     * file-backed store is used instead — never a failed construction.
+     */
+    private val offlineCacheDao: OfflineObjectDao? by lazy {
+        offlineObjectDao ?: runCatching {
+            OfflineCacheDatabase.getInstance(context).offlineObjectDao()
+        }.getOrNull()
+    }
+
+    /**
+     * W2 (REA auto-copy — Wikipedia `getTotalBytesForPageId`, adapted):
+     * the total bytes of cached dossier assets this word uses — the
+     * `.1` content files of every offline object refcounted to
+     * [wordId], shared objects counted once per word that uses them.
+     * Blocking (the DAO is suspend; this runs under [runBlocking] on
+     * the caller's IO thread, as the interceptor already does) and
+     * guarded: any failure yields 0, never a failed dossier load.
+     */
+    fun offlineBytesForWord(wordId: WordId): Long {
+        val dao = offlineCacheDao ?: return 0L
+        return try {
+            runBlocking { dao.getTotalBytesForWordId(wordId.value) }
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    /**
+     * W2 (REA auto-copy — Wikipedia `deleteObjectsForPageId`, adapted):
+     * drops [wordId] from every cached object's refcount and deletes
+     * the files of objects that become orphans — shared objects survive
+     * while any other word still uses them. Best-effort: any failure is
+     * logged, never thrown.
+     */
+    fun dropOfflineAssetsForWord(wordId: WordId) {
+        val dao = offlineCacheDao ?: return
+        try {
+            runBlocking { dao.deleteObjectsForWordId(listOf(wordId.value)) }
+        } catch (error: Exception) {
+            logWarn("Dropping offline assets failed for word ${wordId.value}", error)
+        }
     }
 
     /**

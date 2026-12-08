@@ -38,6 +38,7 @@ import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.lexicon.OntologyNeighbor
 import com.sovereign.lexiforge.data.lexicon.RhymeMatch
 import com.sovereign.lexiforge.data.lexicon.WordDossier
+import com.sovereign.lexiforge.data.lexicon.WordId
 import com.sovereign.lexiforge.util.PerfTrace
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
 import kotlinx.coroutines.CoroutineDispatcher
@@ -276,6 +277,10 @@ class DossierViewModel internal constructor(
         /** W5 offline badge: the installed lexicon's build date
          * (db_meta `built_at`, short local date) — null when unknown. */
         val offlineSavedAt: String?
+        /** W2: cached dossier-asset bytes refcounted to this word
+         * ([LexiconRepository.offlineBytesForWord]) — null when the
+         * word has no cached assets or the total could not be read. */
+        val offlineBytes: Long?
         /** W6 section model: the dossier as a lead + fixed body slots,
          * derived from [dossier]/[rhymes]/[ontology] — empty when there
          * is no dossier. The screen renders its sections from this list. */
@@ -300,6 +305,7 @@ class DossierViewModel internal constructor(
             override val ttsError get() = content.ttsError
             override val companionsLoading get() = content.companionsLoading
             override val offlineSavedAt get() = content.offlineSavedAt
+            override val offlineBytes get() = content.offlineBytes
         }
 
         data class Ready(
@@ -317,6 +323,7 @@ class DossierViewModel internal constructor(
             override val ttsError: String? = null,
             override val companionsLoading: Boolean = false,
             override val offlineSavedAt: String? = null,
+            override val offlineBytes: Long? = null,
         ) : UiState {
             override val isLoading = false
             override val error: String? = null
@@ -340,6 +347,7 @@ class DossierViewModel internal constructor(
             override val ttsError get() = content.ttsError
             override val companionsLoading get() = content.companionsLoading
             override val offlineSavedAt get() = content.offlineSavedAt
+            override val offlineBytes get() = content.offlineBytes
         }
     }
 
@@ -488,6 +496,21 @@ class DossierViewModel internal constructor(
     private suspend fun currentOfflineSavedDate(): String? = try {
         val builtAt = withContext(ioDispatcher) { lexicon.readMeta()["built_at"] }
         formatOfflineSavedDate(builtAt)
+    } catch (error: kotlinx.coroutines.CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * W2 per-dossier byte total: cached offline-asset bytes refcounted
+     * to [wordId]. A plain guarded read like [currentOfflineSavedDate]:
+     * any failure (including an unstubbed mock in tests) yields null
+     * (no total) rather than failing the load. Zero bytes is also null
+     * — the word simply has no cached assets.
+     */
+    private suspend fun currentOfflineBytes(wordId: WordId): Long? = try {
+        withContext(ioDispatcher) { lexicon.offlineBytesForWord(wordId) }.takeIf { it > 0L }
     } catch (error: kotlinx.coroutines.CancellationException) {
         throw error
     } catch (_: Exception) {
@@ -673,6 +696,7 @@ class DossierViewModel internal constructor(
         // superseded summary publish never lands after the newer load.
         val seedWords = currentStarterSeedWords()
         val offlineSavedAt = currentOfflineSavedDate()
+        val offlineBytes = currentOfflineBytes(dossier.id)
         _uiState.update {
             it.asReady().copy(
                 word = dossier.lemma,
@@ -686,6 +710,7 @@ class DossierViewModel internal constructor(
                 companionNote = null,
                 companionsLoading = true,
                 offlineSavedAt = offlineSavedAt,
+                offlineBytes = offlineBytes,
             )
         }
         kotlin.coroutines.coroutineContext.ensureActive()
@@ -742,6 +767,7 @@ class DossierViewModel internal constructor(
                     reverseMatches = emptyList(),
                     companionsLoading = false,
                     offlineSavedAt = offlineSavedAt,
+                    offlineBytes = offlineBytes,
                     companionNote = when {
                     rhymesFailure != null && ontologyFailure != null ->
                         "Rhymes and related words couldn't be loaded."

@@ -395,6 +395,57 @@ class DossierViewModelTest {
         assertTrue(note.contains("couldn't be loaded"))
     }
 
+    // W2: the per-dossier cached-asset byte total rides in UiState when
+    // the repository can report it.
+    @Test fun `offline byte total surfaces in UiState when the word has cached assets`() = runTest(testDispatcher) {
+        val repo = mockk<LexiconRepository>()
+        every { repo.generation } returns MutableStateFlow(0L)
+        val dossier = WordDossier(
+            id = WordId(1), lemma = "cordial", pos = "adj", ipa = null, syllableText = "cor·dial",
+            syllableCount = 2, stressPattern = "10", firstEra = null, etymologySummary = null,
+            senses = listOf(WordSense(0, "Warm and friendly.", emptyList(), null)),
+            morphemes = emptyList(), doublets = emptyList(),
+        )
+        every { repo.wordOfTheDay(any()) } returns "cordial"
+        every { repo.lookupDossier(any()) } returns dossier
+        every { repo.findRhymes(any(), any(), any()) } returns emptyList()
+        every { repo.getOntology(any(), any()) } returns emptyList()
+        every { repo.starterSeedWordCount() } returns null
+        every { repo.peekQuarantineNotice() } returns null
+        every { repo.offlineBytesForWord(WordId(1)) } returns 12_345L
+        val app = mockk<Application>(relaxed = true)
+        val vm = DossierViewModel(app, repo, testDispatcher, epochDayProvider = { 20_001L })
+        advanceUntilIdle()
+        assertEquals("cordial", vm.uiState.value.dossier?.lemma)
+        assertNull(vm.uiState.value.error)
+        assertEquals(12_345L, vm.uiState.value.offlineBytes)
+    }
+
+    // W2: an unreadable byte total degrades to null and never fails the load.
+    @Test fun `offline byte total failure degrades to null without failing the load`() = runTest(testDispatcher) {
+        val repo = mockk<LexiconRepository>()
+        every { repo.generation } returns MutableStateFlow(0L)
+        val dossier = WordDossier(
+            id = WordId(1), lemma = "cordial", pos = "adj", ipa = null, syllableText = "cor·dial",
+            syllableCount = 2, stressPattern = "10", firstEra = null, etymologySummary = null,
+            senses = listOf(WordSense(0, "Warm and friendly.", emptyList(), null)),
+            morphemes = emptyList(), doublets = emptyList(),
+        )
+        every { repo.wordOfTheDay(any()) } returns "cordial"
+        every { repo.lookupDossier(any()) } returns dossier
+        every { repo.findRhymes(any(), any(), any()) } returns emptyList()
+        every { repo.getOntology(any(), any()) } returns emptyList()
+        every { repo.starterSeedWordCount() } returns null
+        every { repo.peekQuarantineNotice() } returns null
+        every { repo.offlineBytesForWord(any()) } throws RuntimeException("cannot open offline_cache.db")
+        val app = mockk<Application>(relaxed = true)
+        val vm = DossierViewModel(app, repo, testDispatcher, epochDayProvider = { 20_001L })
+        advanceUntilIdle()
+        assertEquals("cordial", vm.uiState.value.dossier?.lemma)
+        assertNull(vm.uiState.value.error)
+        assertNull(vm.uiState.value.offlineBytes)
+    }
+
     // P4: after process death the VM restores the saved word instead of
     // reloading the Word of the Day.
     @Test fun `saved word restores instead of Word of the Day after process death`() = runTest(testDispatcher) {
