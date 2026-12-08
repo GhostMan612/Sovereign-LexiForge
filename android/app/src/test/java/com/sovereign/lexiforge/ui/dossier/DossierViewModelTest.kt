@@ -446,6 +446,83 @@ class DossierViewModelTest {
         assertNull(vm.uiState.value.offlineBytes)
     }
 
+    // W8: the offline-availability predicate rides in UiState — online
+    // means available even when the word is not installed.
+    @Test fun `isAvailableOffline is true when online`() = runTest(testDispatcher) {
+        val repo = mockk<LexiconRepository>()
+        every { repo.generation } returns MutableStateFlow(0L)
+        val dossier = WordDossier(
+            id = WordId(1), lemma = "cordial", pos = "adj", ipa = null, syllableText = "cor·dial",
+            syllableCount = 2, stressPattern = "10", firstEra = null, etymologySummary = null,
+            senses = listOf(WordSense(0, "Warm and friendly.", emptyList(), null)),
+            morphemes = emptyList(), doublets = emptyList(),
+        )
+        every { repo.wordOfTheDay(any()) } returns "cordial"
+        every { repo.lookupDossier(any()) } returns dossier
+        every { repo.findRhymes(any(), any(), any()) } returns emptyList()
+        every { repo.getOntology(any(), any()) } returns emptyList()
+        every { repo.starterSeedWordCount() } returns null
+        every { repo.peekQuarantineNotice() } returns null
+        every { repo.isAvailableOffline(any(), any()) } returns true
+        val app = mockk<Application>(relaxed = true)
+        val vm = DossierViewModel(app, repo, testDispatcher, epochDayProvider = { 20_001L }, isOnlineProvider = { true })
+        advanceUntilIdle()
+        assertEquals("cordial", vm.uiState.value.dossier?.lemma)
+        assertNull(vm.uiState.value.error)
+        assertTrue(vm.uiState.value.isAvailableOffline)
+    }
+
+    // W8: offline and not installed means not available.
+    @Test fun `isAvailableOffline is false when offline and not installed`() = runTest(testDispatcher) {
+        val repo = mockk<LexiconRepository>()
+        every { repo.generation } returns MutableStateFlow(0L)
+        val dossier = WordDossier(
+            id = WordId(1), lemma = "cordial", pos = "adj", ipa = null, syllableText = "cor·dial",
+            syllableCount = 2, stressPattern = "10", firstEra = null, etymologySummary = null,
+            senses = listOf(WordSense(0, "Warm and friendly.", emptyList(), null)),
+            morphemes = emptyList(), doublets = emptyList(),
+        )
+        every { repo.wordOfTheDay(any()) } returns "cordial"
+        every { repo.lookupDossier(any()) } returns dossier
+        every { repo.findRhymes(any(), any(), any()) } returns emptyList()
+        every { repo.getOntology(any(), any()) } returns emptyList()
+        every { repo.starterSeedWordCount() } returns null
+        every { repo.peekQuarantineNotice() } returns null
+        every { repo.isAvailableOffline(any(), any()) } returns false
+        val app = mockk<Application>(relaxed = true)
+        val vm = DossierViewModel(app, repo, testDispatcher, epochDayProvider = { 20_001L })
+        advanceUntilIdle()
+        assertEquals("cordial", vm.uiState.value.dossier?.lemma)
+        assertNull(vm.uiState.value.error)
+        assertFalse(vm.uiState.value.isAvailableOffline)
+    }
+
+    // W8: an unreadable predicate degrades to false and never fails the load.
+    @Test fun `isAvailableOffline failure degrades to false without failing the load`() = runTest(testDispatcher) {
+        val repo = mockk<LexiconRepository>()
+        every { repo.generation } returns MutableStateFlow(0L)
+        val dossier = WordDossier(
+            id = WordId(1), lemma = "cordial", pos = "adj", ipa = null, syllableText = "cor·dial",
+            syllableCount = 2, stressPattern = "10", firstEra = null, etymologySummary = null,
+            senses = listOf(WordSense(0, "Warm and friendly.", emptyList(), null)),
+            morphemes = emptyList(), doublets = emptyList(),
+        )
+        every { repo.wordOfTheDay(any()) } returns "cordial"
+        every { repo.lookupDossier(any()) } returns dossier
+        every { repo.findRhymes(any(), any(), any()) } returns emptyList()
+        every { repo.getOntology(any(), any()) } returns emptyList()
+        every { repo.starterSeedWordCount() } returns null
+        every { repo.peekQuarantineNotice() } returns null
+        // isAvailableOffline deliberately unstubbed: the VM guard must
+        // fail closed instead of failing the load.
+        val app = mockk<Application>(relaxed = true)
+        val vm = DossierViewModel(app, repo, testDispatcher, epochDayProvider = { 20_001L })
+        advanceUntilIdle()
+        assertEquals("cordial", vm.uiState.value.dossier?.lemma)
+        assertNull(vm.uiState.value.error)
+        assertFalse(vm.uiState.value.isAvailableOffline)
+    }
+
     // P4: after process death the VM restores the saved word instead of
     // reloading the Word of the Day.
     @Test fun `saved word restores instead of Word of the Day after process death`() = runTest(testDispatcher) {

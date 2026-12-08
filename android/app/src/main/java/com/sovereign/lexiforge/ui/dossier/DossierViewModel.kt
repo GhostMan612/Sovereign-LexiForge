@@ -196,6 +196,12 @@ class DossierViewModel internal constructor(
     private val epochDayProvider: () -> Long,
     private val voiceOutput: VoiceOutputEngine? = null,
     private val isAutoReadEnabled: () -> Boolean = { false },
+    // W8: online check for the offline-availability predicate
+    // ([LexiconRepository.isAvailableOffline]). Defaults to false —
+    // fail closed — so tests and any caller that does not wire
+    // connectivity read as offline; production wiring of
+    // ConnectivityObserver.isOnlineNow lives in LexiForgeApp.
+    private val isOnlineProvider: () -> Boolean = { false },
     // P4: restores the last viewed word after process death. Null in unit
     // tests that construct the VM directly (defaults to WOTD).
     private val savedStateHandle: SavedStateHandle? = null,
@@ -281,6 +287,11 @@ class DossierViewModel internal constructor(
          * ([LexiconRepository.offlineBytesForWord]) — null when the
          * word has no cached assets or the total could not be read. */
         val offlineBytes: Long?
+        /** W8: the offline-availability predicate for the loaded word
+         * ([LexiconRepository.isAvailableOffline]) — online OR
+         * installed in the lexicon. False when there is no dossier
+         * or the check could not run. */
+        val isAvailableOffline: Boolean
         /** W6 section model: the dossier as a lead + fixed body slots,
          * derived from [dossier]/[rhymes]/[ontology] — empty when there
          * is no dossier. The screen renders its sections from this list. */
@@ -306,6 +317,7 @@ class DossierViewModel internal constructor(
             override val companionsLoading get() = content.companionsLoading
             override val offlineSavedAt get() = content.offlineSavedAt
             override val offlineBytes get() = content.offlineBytes
+            override val isAvailableOffline get() = content.isAvailableOffline
         }
 
         data class Ready(
@@ -324,6 +336,7 @@ class DossierViewModel internal constructor(
             override val companionsLoading: Boolean = false,
             override val offlineSavedAt: String? = null,
             override val offlineBytes: Long? = null,
+            override val isAvailableOffline: Boolean = false,
         ) : UiState {
             override val isLoading = false
             override val error: String? = null
@@ -348,6 +361,7 @@ class DossierViewModel internal constructor(
             override val companionsLoading get() = content.companionsLoading
             override val offlineSavedAt get() = content.offlineSavedAt
             override val offlineBytes get() = content.offlineBytes
+            override val isAvailableOffline get() = content.isAvailableOffline
         }
     }
 
@@ -515,6 +529,22 @@ class DossierViewModel internal constructor(
         throw error
     } catch (_: Exception) {
         null
+    }
+
+    /**
+     * W8: the offline-availability predicate for the loaded word
+     * ([LexiconRepository.isAvailableOffline]), fed by
+     * [isOnlineProvider]. A plain guarded read like
+     * [currentOfflineBytes]: any failure (including an unstubbed mock
+     * in tests) yields false — fail closed — rather than failing the
+     * load.
+     */
+    private suspend fun currentOfflineAvailability(lemma: String): Boolean = try {
+        withContext(ioDispatcher) { lexicon.isAvailableOffline(lemma, isOnlineProvider()) }
+    } catch (error: kotlinx.coroutines.CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        false
     }
 
     /** Dismisses the quarantine notice for this session (the quarantined file itself is deleted on the next successful re-download). */
@@ -697,6 +727,7 @@ class DossierViewModel internal constructor(
         val seedWords = currentStarterSeedWords()
         val offlineSavedAt = currentOfflineSavedDate()
         val offlineBytes = currentOfflineBytes(dossier.id)
+        val isAvailableOffline = currentOfflineAvailability(dossier.lemma)
         _uiState.update {
             it.asReady().copy(
                 word = dossier.lemma,
@@ -711,6 +742,7 @@ class DossierViewModel internal constructor(
                 companionsLoading = true,
                 offlineSavedAt = offlineSavedAt,
                 offlineBytes = offlineBytes,
+                isAvailableOffline = isAvailableOffline,
             )
         }
         kotlin.coroutines.coroutineContext.ensureActive()
@@ -768,6 +800,7 @@ class DossierViewModel internal constructor(
                     companionsLoading = false,
                     offlineSavedAt = offlineSavedAt,
                     offlineBytes = offlineBytes,
+                    isAvailableOffline = isAvailableOffline,
                     companionNote = when {
                     rhymesFailure != null && ontologyFailure != null ->
                         "Rhymes and related words couldn't be loaded."

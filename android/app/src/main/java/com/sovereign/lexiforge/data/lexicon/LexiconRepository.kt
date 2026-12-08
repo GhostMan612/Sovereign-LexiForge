@@ -837,6 +837,20 @@ class LexiconRepository internal constructor(
     }
 
     /**
+     * W8 (REA auto-copy — Wikipedia `PageAvailableOfflineHandler.check`,
+     * Apache-2.0): the ONE place that decides whether a word is
+     * available offline — every UI decision goes through it. Online OR
+     * installed in the lexicon. The installed lexicon never un-avails
+     * (a tier download never removes it), so there is no `saving` term
+     * as in Wikipedia's `check` (Wikipedia's per-page save queue has no
+     * LexiForge analogue: W3 was not adopted, and there is no history
+     * store for a `checkHistory` analogue — W5 note). Guarded: a
+     * lookup failure reads as not available, never a throw.
+     */
+    fun isAvailableOffline(word: String, isOnline: Boolean): Boolean =
+        isOnline || runCatching { lookupDossier(word) != null }.getOrDefault(false)
+
+    /**
      * Deterministic daily pick over frequent lowercase alphabetic content words with both
      * syllable_text and etymology_summary populated, bounded by primary key id so cold launch
      * stays fast on both 175k slim and 933k full lexicons.
