@@ -272,4 +272,21 @@ class StudioDaoJvmTest {
         assertNull(dao.getNodeById(MapNodeId(999)))
         Unit
     }
+
+    @Test
+    fun `deleteMap removes the map and cascades its nodes edges and lyrics`() = runBlocking {
+        dao.ensureMap(MapId(21))
+        dao.pinWord(MapId(21), "cordial")
+        dao.replaceLyrics(
+            MapId(21),
+            listOf(LyricLineEntity(mapId = MapId(21), lineOrder = 0, text = "line")),
+        )
+        assertTrue(dao.observeNodes(MapId(21)).first().isNotEmpty())
+        dao.deleteMap(MapId(21))
+        assertNull(dao.getMap(MapId(21)))
+        assertTrue(dao.observeNodes(MapId(21)).first().isEmpty())
+        assertTrue(dao.observeEdges(MapId(21)).first().isEmpty())
+        assertTrue(dao.observeLyrics(MapId(21)).first().isEmpty())
+        Unit
+    }
 }

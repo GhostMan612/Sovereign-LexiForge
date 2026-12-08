@@ -15,6 +15,8 @@ import com.sovereign.lexiforge.data.studio.MapEdgeEntity
 import com.sovereign.lexiforge.data.studio.MapId
 import com.sovereign.lexiforge.data.studio.MapNodeEntity
 import com.sovereign.lexiforge.data.studio.MapNodeId
+import com.sovereign.lexiforge.data.studio.StudioCollectionSaveState
+import com.sovereign.lexiforge.data.studio.StudioSaveStatus
 import com.sovereign.lexiforge.studio.FlowBarAnalysis
 import com.sovereign.lexiforge.studio.FlowGridEngine
 import com.sovereign.lexiforge.studio.FlowPattern
@@ -162,6 +164,22 @@ class StudioViewModel internal constructor(
     val isSpeaking = app.voiceOutput.isSpeaking
     val sfxEnabled = app.soundscape.sfxEnabled
 
+    /**
+     * W3 — save-queue states for Studio collections (one per map), held in
+     * memory: the state machine itself lives in [StudioCollectionSaveState]
+     * and is pure; persisting it as Room columns needs a StudioDatabase
+     * version bump + migration (follow-up, not this PR). The map row already
+     * in Room is the saved word set, so a map that opens successfully starts
+     * SAVED; the queue/delete transitions below drive the worker that would
+     * (re)save or purge it.
+     */
+    private val _saveStates: MutableStateFlow<Map<MapId, StudioCollectionSaveState>> =
+        MutableStateFlow(emptyMap())
+    val saveStates: StateFlow<Map<MapId, StudioCollectionSaveState>> = _saveStates.asStateFlow()
+
+    /** Current save-queue state for [mapId], or null if never queued/tracked. */
+    fun saveState(mapId: MapId): StudioCollectionSaveState? = _saveStates.value[mapId]
+
     private var saveJob: Job? = null
     private var analysisJob: Job? = null
     private val bpmSaveMutex = Mutex()
@@ -181,6 +199,18 @@ class StudioViewModel internal constructor(
                 if (!bpmEdited) {
                     app.metronome.setBpm(map.bpm ?: 92)
                     _uiState.update { it.withContent { copy(bpm = app.metronome.bpm.value) } }
+                }
+                // W3: the map row already in Room is the saved word set, so
+                // the collection opens SAVED, offline (LexiForge is
+                // offline-first; there is no download toggle to default from).
+                _saveStates.update { states ->
+                    states + (mapId to StudioCollectionSaveState(
+                        mapId = mapId,
+                        offline = true,
+                        status = StudioSaveStatus.SAVED,
+                        mtime = map.updatedAt,
+                        atime = map.updatedAt,
+                    ))
                 }
             }.onFailure {
                 if (it is CancellationException) throw it
@@ -313,6 +343,71 @@ class StudioViewModel internal constructor(
             }.onFailure {
                 if (it is CancellationException) throw it
                 _uiState.update { state -> state.asError("Could not delete node: ${it.message}") }
+            }
+        }
+    }
+
+    // -- W3: collection save queue -------------------------------------------
+    // Each transition is a pure [StudioCollectionSaveState] step applied to
+    // the in-memory queue. An illegal step throws IllegalArgumentException
+    // from the state class; [updateSaveState] turns that into an Error
+    // banner instead of a crash.
+
+    private inline fun updateSaveState(
+        crossinline transform: (Map<MapId, StudioCollectionSaveState>) -> Map<MapId, StudioCollectionSaveState>,
+    ) {
+        runCatching { _saveStates.update(transform) }
+            .onFailure {
+                if (it is CancellationException) throw it
+                _uiState.update { state -> state.asError("Collection save failed: ${it.message}") }
+            }
+    }
+
+    /** Queue a collection to save its word set offline (creates the state if new). */
+    fun queueCollectionForSave(mapId: MapId) = updateSaveState { states ->
+        val current = states[mapId] ?: StudioCollectionSaveState(mapId = mapId)
+        states + (mapId to current.queueForSave())
+    }
+
+    /** Mark a queued (re-)save complete. No-op when the collection is untracked. */
+    fun markCollectionSaved(mapId: MapId) = updateSaveState { states ->
+        val current = states[mapId] ?: return@updateSaveState states
+        states + (mapId to current.markSaved())
+    }
+
+    /** Queue an already-saved collection to re-save (forced refresh). */
+    fun queueCollectionForForcedSave(mapId: MapId) = updateSaveState { states ->
+        val current = states[mapId] ?: return@updateSaveState states
+        states + (mapId to current.queueForForcedSave())
+    }
+
+    /** Queue a collection for deletion; [purgeDeletedCollections] executes it. */
+    fun queueCollectionForDelete(mapId: MapId) = updateSaveState { states ->
+        val current = states[mapId] ?: StudioCollectionSaveState(mapId = mapId)
+        states + (mapId to current.queueForDelete())
+    }
+
+    /** Take a collection out of / into the offline set (Wikipedia `markPagesForOffline`). */
+    fun setCollectionOffline(mapId: MapId, offline: Boolean) = updateSaveState { states ->
+        val current = states[mapId] ?: return@updateSaveState states
+        states + (mapId to current.setOffline(offline))
+    }
+
+    /**
+     * Execute every QUEUE_FOR_DELETE state: delete the map row (nodes, edges
+     * and lyrics cascade) and drop the state. Mirrors Wikipedia's
+     * `purgeDeletedPages()`.
+     */
+    fun purgeDeletedCollections() {
+        val queued = _saveStates.value.values.filter { it.isQueuedForDelete }
+        if (queued.isEmpty()) return
+        viewModelScope.launch(ioDispatcher) {
+            runCatching {
+                queued.forEach { dao.deleteMap(it.mapId) }
+                _saveStates.update { states -> states - queued.map { it.mapId }.toSet() }
+            }.onFailure {
+                if (it is CancellationException) throw it
+                _uiState.update { state -> state.asError("Could not delete collection: ${it.message}") }
             }
         }
     }
