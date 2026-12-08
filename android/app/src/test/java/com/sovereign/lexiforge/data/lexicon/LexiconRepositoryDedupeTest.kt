@@ -95,38 +95,38 @@ class LexiconRepositoryDedupeTest {
     @Test fun `findRhymes dedupes multi-POS and mixed-case lemmas preferring tier then lowercase then freq_rank`() {
         val repo = buildRepo { st ->
             // Seed word: melancholy (primary='EH L AH N K AA L IY', tail='AA L IY', tail_vowels='AA IY')
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_count, stress_pattern, freq_rank) VALUES (1, 'melancholy', 'melancholy', 'noun', 4, '1020', 46099)")
-            st.execute("INSERT INTO phonetics (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset) VALUES (1, 0, 'M EH1 L AH0 N K AA2 L IY0', 'EH L AH N K AA L IY', 'AA L IY', 'EH AH AA IY', 'AA IY', '', 'M')")
+            makeWord(st, 1, "melancholy", "noun", freqRank = 46099, syllableCount = 4, stressPattern = "1020")
+            makePhonetics(st, 1, "M EH1 L AH0 N K AA2 L IY0", "EH L AH N K AA L IY", "AA L IY", "EH AH AA IY", "AA IY", "", "M")
 
             // PERFECT tier rhyme (beats all TAIL rhymes even if higher freq_rank)
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_count, stress_pattern, freq_rank) VALUES (2, 'unmelancholy', 'unmelancholy', 'adj', 5, '01020', 70000)")
-            st.execute("INSERT INTO phonetics (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset) VALUES (2, 0, 'AH0 N M EH1 L AH0 N K AA2 L IY0', 'EH L AH N K AA L IY', 'AA L IY', 'AH EH AH AA IY', 'AA IY', '', '')")
+            makeWord(st, 2, "unmelancholy", "adj", freqRank = 70000, syllableCount = 5, stressPattern = "01020")
+            makePhonetics(st, 2, "AH0 N M EH1 L AH0 N K AA2 L IY0", "EH L AH N K AA L IY", "AA L IY", "AH EH AH AA IY", "AA IY", "", "")
 
             // Capitalized Holly has LOWER freq_rank (35000) and smaller id (10) than lowercase holly (41200, id 11):
             // lowercase 'holly' must still win at equal TAIL tier.
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_count, stress_pattern, freq_rank) VALUES (10, 'Holly', 'holly', 'name', 2, '10', 35000)")
-            st.execute("INSERT INTO phonetics (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset) VALUES (10, 0, 'HH AA1 L IY0', 'AA L IY', 'AA L IY', 'AA IY', 'AA IY', '', 'HH')")
+            makeWord(st, 10, "Holly", "name", freqRank = 35000, syllableCount = 2, stressPattern = "10")
+            makePhonetics(st, 10, "HH AA1 L IY0", "AA L IY", "AA L IY", "AA IY", "AA IY", "", "HH")
 
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_count, stress_pattern, freq_rank) VALUES (11, 'holly', 'holly', 'noun', 2, '10', 41200)")
-            st.execute("INSERT INTO phonetics (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset) VALUES (11, 0, 'HH AA1 L IY0', 'AA L IY', 'AA L IY', 'AA IY', 'AA IY', '', 'HH')")
+            makeWord(st, 11, "holly", "noun", freqRank = 41200, syllableCount = 2, stressPattern = "10")
+            makePhonetics(st, 11, "HH AA1 L IY0", "AA L IY", "AA L IY", "AA IY", "AA IY", "", "HH")
 
             // Multi-POS molly (noun + verb) plus capitalized Molly -> must appear exactly once as lowercase 'molly' (id 20).
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_count, stress_pattern, freq_rank) VALUES (20, 'molly', 'molly', 'noun', 2, '10', 41300)")
-            st.execute("INSERT INTO phonetics (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset) VALUES (20, 0, 'M AA1 L IY0', 'AA L IY', 'AA L IY', 'AA IY', 'AA IY', '', 'M')")
+            makeWord(st, 20, "molly", "noun", freqRank = 41300, syllableCount = 2, stressPattern = "10")
+            makePhonetics(st, 20, "M AA1 L IY0", "AA L IY", "AA L IY", "AA IY", "AA IY", "", "M")
 
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_count, stress_pattern, freq_rank) VALUES (21, 'molly', 'molly', 'verb', 2, '10', 41300)")
-            st.execute("INSERT INTO phonetics (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset) VALUES (21, 0, 'M AA1 L IY0', 'AA L IY', 'AA L IY', 'AA IY', 'AA IY', '', 'M')")
+            makeWord(st, 21, "molly", "verb", freqRank = 41300, syllableCount = 2, stressPattern = "10")
+            makePhonetics(st, 21, "M AA1 L IY0", "AA L IY", "AA L IY", "AA IY", "AA IY", "", "M")
 
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_count, stress_pattern, freq_rank) VALUES (22, 'Molly', 'molly', 'name', 2, '10', 41300)")
-            st.execute("INSERT INTO phonetics (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset) VALUES (22, 0, 'M AA1 L IY0', 'AA L IY', 'AA L IY', 'AA IY', 'AA IY', '', 'M')")
+            makeWord(st, 22, "Molly", "name", freqRank = 41300, syllableCount = 2, stressPattern = "10")
+            makePhonetics(st, 22, "M AA1 L IY0", "AA L IY", "AA L IY", "AA IY", "AA IY", "", "M")
 
             // Proper-noun-only Ali (TAIL tier) -> survives after lowercase TAIL words, ahead of SLANT words.
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_count, stress_pattern, freq_rank) VALUES (30, 'Ali', 'ali', 'name', 2, '10', 36900)")
-            st.execute("INSERT INTO phonetics (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset) VALUES (30, 0, 'AA1 L IY0', 'AA L IY', 'AA L IY', 'AA IY', 'AA IY', '', '')")
+            makeWord(st, 30, "Ali", "name", freqRank = 36900, syllableCount = 2, stressPattern = "10")
+            makePhonetics(st, 30, "AA1 L IY0", "AA L IY", "AA L IY", "AA IY", "AA IY", "", "")
 
             // SLANT tier lowercase word
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, syllable_count, stress_pattern, freq_rank) VALUES (40, 'body', 'body', 'noun', 2, '10', 12000)")
-            st.execute("INSERT INTO phonetics (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset) VALUES (40, 0, 'B AA1 D IY0', 'AA D IY', 'AA D IY', 'AA IY', 'AA IY', '', 'B')")
+            makeWord(st, 40, "body", "noun", freqRank = 12000, syllableCount = 2, stressPattern = "10")
+            makePhonetics(st, 40, "B AA1 D IY0", "AA D IY", "AA D IY", "AA IY", "AA IY", "", "B")
         }
 
         val rhymes = repo.findRhymes("melancholy", limit = 20)
@@ -147,32 +147,32 @@ class LexiconRepositoryDedupeTest {
     @Test fun `getOntology, reverseSearch, and findRootCousins dedupe by lemma_lower preferring lowercase`() {
         val repo = buildRepo { st ->
             // Source word + ontology neighbors (Sorrow name + sorrow noun + sorrow verb)
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'melancholy', 'melancholy', 'noun', 46099)")
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (2, 'Sorrow', 'sorrow', 'name', 1000)")
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (3, 'sorrow', 'sorrow', 'noun', 1100)")
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (4, 'sorrow', 'sorrow', 'verb', 1100)")
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (5, 'sadness', 'sadness', 'noun', 1800)")
-            st.execute("INSERT INTO ontology_edges VALUES (1, 2, 'SYN', 'wikt')")
-            st.execute("INSERT INTO ontology_edges VALUES (1, 3, 'SYN', 'wikt')")
-            st.execute("INSERT INTO ontology_edges VALUES (1, 4, 'SYN', 'wikt')")
-            st.execute("INSERT INTO ontology_edges VALUES (1, 5, 'SYN', 'wikt')")
+            makeWord(st, 1, "melancholy", "noun", freqRank = 46099)
+            makeWord(st, 2, "Sorrow", "name", freqRank = 1000)
+            makeWord(st, 3, "sorrow", "noun", freqRank = 1100)
+            makeWord(st, 4, "sorrow", "verb", freqRank = 1100)
+            makeWord(st, 5, "sadness", "noun", freqRank = 1800)
+            makeOntologyEdge(st, 1, 2)
+            makeOntologyEdge(st, 1, 3)
+            makeOntologyEdge(st, 1, 4)
+            makeOntologyEdge(st, 1, 5)
 
             // Reverse search duplicates: capitalized Holly + lowercase holly noun + verb
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (10, 'Holly', 'holly', 'name', 35000)")
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (11, 'holly', 'holly', 'noun', 41200)")
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (12, 'holly', 'holly', 'verb', 41200)")
-            st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (10, 'Holly', 'Prickly evergreen shrub with red berries.')")
-            st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (11, 'holly', 'Prickly evergreen shrub with red berries.')")
-            st.execute("INSERT INTO lexicon_fts (word_id, lemma, definitions) VALUES (12, 'holly', 'To decorate with prickly evergreen shrub.')")
+            makeWord(st, 10, "Holly", "name", freqRank = 35000)
+            makeWord(st, 11, "holly", "noun", freqRank = 41200)
+            makeWord(st, 12, "holly", "verb", freqRank = 41200)
+            makeFtsEntry(st, 10, "Holly", "Prickly evergreen shrub with red berries.")
+            makeFtsEntry(st, 11, "holly", "Prickly evergreen shrub with red berries.")
+            makeFtsEntry(st, 12, "holly", "To decorate with prickly evergreen shrub.")
 
             // Root cousins duplicates: Cordial (capitalized) + cordial (lowercase) under PIE *ker
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (20, 'Cordial', 'cordial', 'name', 2000)")
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (21, 'cordial', 'cordial', 'adj', 3400)")
-            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (100, 'ine-pro', 'Proto-Indo-European', '*ker', 'heart', NULL)")
-            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (101, 'en', 'Modern English', 'Cordial', NULL, 20)")
-            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (102, 'en', 'Modern English', 'cordial', NULL, 21)")
-            st.execute("INSERT INTO etymology_edges VALUES (101, 100, 'der')")
-            st.execute("INSERT INTO etymology_edges VALUES (102, 100, 'der')")
+            makeWord(st, 20, "Cordial", "name", freqRank = 2000)
+            makeWord(st, 21, "cordial", "adj", freqRank = 3400)
+            makeEtymologyNode(st, 100, "ine-pro", "Proto-Indo-European", "*ker", "heart", null)
+            makeEtymologyNode(st, 101, "en", "Modern English", "Cordial", null, 20)
+            makeEtymologyNode(st, 102, "en", "Modern English", "cordial", null, 21)
+            makeEtymologyEdge(st, 101, 100, "der")
+            makeEtymologyEdge(st, 102, 100, "der")
         }
 
         val synonyms = repo.getOntology(WordId(1), "SYN")
@@ -198,8 +198,8 @@ class LexiconRepositoryDedupeTest {
         // adoption stays Glenn's call and this test pins the current
         // behaviour.
         val repo = buildRepo { st ->
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'ﬁsh', 'ﬁsh', 'noun', 100)")
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (2, 'fish', 'fish', 'noun', 200)")
+            makeWord(st, 1, "ﬁsh", "noun", freqRank = 100)
+            makeWord(st, 2, "fish", "noun", freqRank = 200)
         }
         assertEquals(WordId(1), repo.lookupDossier("ﬁsh")?.id)
         assertEquals(WordId(2), repo.lookupDossier("fish")?.id)
@@ -208,13 +208,13 @@ class LexiconRepositoryDedupeTest {
 
     @Test fun `lookupDossier doublets resolve in both directions (PF-m9)`() {
         val repo = buildRepo { st ->
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'fragile', 'fragile', 'adj', 100)")
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (2, 'frail', 'frail', 'adj', 200)")
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (3, 'guard', 'guard', 'noun', 300)")
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (4, 'ward', 'ward', 'noun', 400)")
+            makeWord(st, 1, "fragile", "adj", freqRank = 100)
+            makeWord(st, 2, "frail", "adj", freqRank = 200)
+            makeWord(st, 3, "guard", "noun", freqRank = 300)
+            makeWord(st, 4, "ward", "noun", freqRank = 400)
             // Each pair is stored once, a-arm only.
-            st.execute("INSERT INTO doublet_pairs VALUES (1, 2, 'fragilis')")
-            st.execute("INSERT INTO doublet_pairs VALUES (3, 4, NULL)")
+            makeDoubletPair(st, 1, 2, "fragilis")
+            makeDoubletPair(st, 3, 4, null)
         }
 
         // The UNION ALL rewrite serves the a-arm from the PK and the b-arm
@@ -229,7 +229,7 @@ class LexiconRepositoryDedupeTest {
 
     @Test fun `findRootCousins limit truncates in SQL after dedup, default bounds at 100`() {
         val repo = buildRepo { st ->
-            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (200, 'ine-pro', 'Proto-Indo-European', '*ker', 'heart', NULL)")
+            makeEtymologyNode(st, 200, "ine-pro", "Proto-Indo-European", "*ker", "heart", null)
             val lemmas = listOf("alpha" to 1000, "bravo" to 2000, "charlie" to 3000, "delta" to 4000, "echo" to 5000)
             lemmas.forEachIndexed { index, (lemma, rank) ->
                 val wordId = 30L + index
@@ -253,7 +253,7 @@ class LexiconRepositoryDedupeTest {
 
     @Test fun `slow-query tripwire fires for hot queries over the threshold`() {
         val repo = buildRepo { st ->
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'melancholy', 'melancholy', 'noun', 46099)")
+            makeWord(st, 1, "melancholy", "noun", freqRank = 46099)
         }
         // Threshold 0 makes the seam deterministic: every timed query fires,
         // so the test asserts the wiring, not wall-clock slowness.
@@ -275,16 +275,16 @@ class LexiconRepositoryDedupeTest {
 
     @Test fun `traceEtymology returns the ancestor chain keyed by depth with glosses and no word node`() {
         val repo = buildRepo { st ->
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'melancholy', 'melancholy', 'noun', 46099)")
-            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (100, 'en', 'Modern English', 'melancholy', NULL, 1)")
-            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (101, 'enm', 'Middle English', 'melancolie', 'black bile', NULL)")
-            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (102, 'fro', 'Old French', 'melancolie', NULL, NULL)")
-            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (103, 'grc', 'Ancient Greek', 'melankholia', 'black bile', NULL)")
-            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (104, 'ine-pro', 'Proto-Indo-European', '*mel-', 'black, dark', NULL)")
-            st.execute("INSERT INTO etymology_edges VALUES (100, 101, 'der')")
-            st.execute("INSERT INTO etymology_edges VALUES (101, 102, 'der')")
-            st.execute("INSERT INTO etymology_edges VALUES (102, 103, 'der')")
-            st.execute("INSERT INTO etymology_edges VALUES (103, 104, 'der')")
+            makeWord(st, 1, "melancholy", "noun", freqRank = 46099)
+            makeEtymologyNode(st, 100, "en", "Modern English", "melancholy", null, 1)
+            makeEtymologyNode(st, 101, "enm", "Middle English", "melancolie", "black bile", null)
+            makeEtymologyNode(st, 102, "fro", "Old French", "melancolie", null, null)
+            makeEtymologyNode(st, 103, "grc", "Ancient Greek", "melankholia", "black bile", null)
+            makeEtymologyNode(st, 104, "ine-pro", "Proto-Indo-European", "*mel-", "black, dark", null)
+            makeEtymologyEdge(st, 100, 101, "der")
+            makeEtymologyEdge(st, 101, 102, "der")
+            makeEtymologyEdge(st, 102, 103, "der")
+            makeEtymologyEdge(st, 103, 104, "der")
         }
 
         val chain = repo.traceEtymology(WordId(1))
@@ -307,8 +307,8 @@ class LexiconRepositoryDedupeTest {
 
     @Test fun `traceEtymology caps the lineage at depth 10`() {
         val repo = buildRepo { st ->
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'deep', 'deep', 'noun', 100)")
-            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (100, 'en', 'Modern English', 'deep', NULL, 1)")
+            makeWord(st, 1, "deep", "noun", freqRank = 100)
+            makeEtymologyNode(st, 100, "en", "Modern English", "deep", null, 1)
             for (i in 1..12) {
                 st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (${100 + i}, 'x', 'Era $i', 'node$i', NULL, NULL)")
                 st.execute("INSERT INTO etymology_edges VALUES (${99 + i}, ${100 + i}, 'der')")
@@ -326,8 +326,8 @@ class LexiconRepositoryDedupeTest {
         // KG-P1: maxDepth stays 10, not the book's < 3 — etymology chains run
         // word -> ... -> PIE. An 8-hop chain must survive intact.
         val repo = buildRepo { st ->
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'deep', 'deep', 'noun', 100)")
-            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (100, 'en', 'Modern English', 'deep', NULL, 1)")
+            makeWord(st, 1, "deep", "noun", freqRank = 100)
+            makeEtymologyNode(st, 100, "en", "Modern English", "deep", null, 1)
             for (i in 1..8) {
                 st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (${100 + i}, 'x', 'Era $i', 'node$i', NULL, NULL)")
                 st.execute("INSERT INTO etymology_edges VALUES (${99 + i}, ${100 + i}, 'der')")
@@ -345,15 +345,15 @@ class LexiconRepositoryDedupeTest {
         // KG-P1: a -> b -> a must not re-walk. traceEtymology walks up from
         // the word node; findRootCousins walks down from the root node.
         val repo = buildRepo { st ->
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'loop', 'loop', 'noun', 100)")
-            st.execute("INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (2, 'loopy', 'loopy', 'noun', 200)")
-            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (100, 'en', 'Modern English', 'loop', NULL, 1)")
-            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (101, 'x', 'Era', 'node101', NULL, NULL)")
-            st.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (102, 'en', 'Modern English', 'loopy', NULL, 2)")
+            makeWord(st, 1, "loop", "noun", freqRank = 100)
+            makeWord(st, 2, "loopy", "noun", freqRank = 200)
+            makeEtymologyNode(st, 100, "en", "Modern English", "loop", null, 1)
+            makeEtymologyNode(st, 101, "x", "Era", "node101", null, null)
+            makeEtymologyNode(st, 102, "en", "Modern English", "loopy", null, 2)
             // Cycle: 100 -> 101 -> 102 -> 100.
-            st.execute("INSERT INTO etymology_edges VALUES (100, 101, 'der')")
-            st.execute("INSERT INTO etymology_edges VALUES (101, 102, 'der')")
-            st.execute("INSERT INTO etymology_edges VALUES (102, 100, 'der')")
+            makeEtymologyEdge(st, 100, 101, "der")
+            makeEtymologyEdge(st, 101, 102, "der")
+            makeEtymologyEdge(st, 102, 100, "der")
         }
 
         val chain = repo.traceEtymology(WordId(1))
