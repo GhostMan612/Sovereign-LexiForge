@@ -38,6 +38,14 @@ data class LexiconSourceSpec(
     val expectedCompressedBytes: Long,
     val expectedSha256: String?,
     val requiredFreeMb: Long,
+    /**
+     * LC-m9: SHA-256 of the EXPANDED .db (not the .gz). The release
+     * notes publish both hashes; the downloader used to pin only the
+     * gzip hash, so a gzip that unpacked to a different DB passed.
+     * Null means "no expanded-hash pin" — legacy specs and tests that
+     * build specs without it keep working, and the check is skipped.
+     */
+    val expectedExpandedSha256: String? = null,
 )
 
 /** Selectable offline lexicon archives published on GitHub Releases. */
@@ -48,6 +56,8 @@ enum class LexiconTier(
     val expectedCompressedBytes: Long,
     val expectedSha256: String,
     val requiredFreeMb: Long,
+    /** LC-m9: SHA-256 of the expanded .db — see [LexiconSourceSpec.expectedExpandedSha256]. */
+    val expectedExpandedSha256: String,
 ) {
     SLIM(
         displayName = "Slim Lexicon",
@@ -56,6 +66,7 @@ enum class LexiconTier(
         expectedCompressedBytes = LexiconDownloadManager.DEFAULT_SLIM_EXPECTED_BYTES,
         expectedSha256 = LexiconDownloadManager.DEFAULT_SLIM_EXPECTED_SHA256,
         requiredFreeMb = LexiconDownloadManager.SLIM_REQUIRED_FREE_MB,
+        expectedExpandedSha256 = LexiconDownloadManager.DEFAULT_SLIM_EXPECTED_EXPANDED_SHA256,
     ),
     FULL(
         displayName = "Full Lexicon",
@@ -64,6 +75,7 @@ enum class LexiconTier(
         expectedCompressedBytes = LexiconDownloadManager.DEFAULT_FULL_EXPECTED_BYTES,
         expectedSha256 = LexiconDownloadManager.DEFAULT_FULL_EXPECTED_SHA256,
         requiredFreeMb = LexiconDownloadManager.FULL_REQUIRED_FREE_MB,
+        expectedExpandedSha256 = LexiconDownloadManager.DEFAULT_FULL_EXPECTED_EXPANDED_SHA256,
     );
 
     fun toSourceSpec(): LexiconSourceSpec = LexiconSourceSpec(
@@ -71,6 +83,7 @@ enum class LexiconTier(
         expectedCompressedBytes = expectedCompressedBytes,
         expectedSha256 = expectedSha256,
         requiredFreeMb = requiredFreeMb,
+        expectedExpandedSha256 = expectedExpandedSha256,
     )
 }
 
@@ -137,6 +150,9 @@ class LexiconDownloadManager(
         const val DEFAULT_SLIM_EXPECTED_BYTES = 137_961_983L
         const val DEFAULT_SLIM_EXPECTED_SHA256 =
             "dc84583e49f8e084e80bde3c9a791e3b8712c239f4b3ab1fc0d8bfd28fe12c83"
+        /** LC-m9: SHA-256 of the expanded slim DB, as published in docs/releases/v0.2.0-alpha.md. */
+        const val DEFAULT_SLIM_EXPECTED_EXPANDED_SHA256 =
+            "cfc9187f9f336e2746dc741120b4f6e9f59f5dd4f86843dd99f8683ff676cb7b"
         const val SLIM_REQUIRED_FREE_MB = 600L
 
         const val DEFAULT_FULL_ASSET_URL =
@@ -144,6 +160,9 @@ class LexiconDownloadManager(
         const val DEFAULT_FULL_EXPECTED_BYTES = 322_615_004L
         const val DEFAULT_FULL_EXPECTED_SHA256 =
             "a8f56afd452e993c774aa375fce607c479a3293b8b458124d9755ecd88a7ec35"
+        /** LC-m9: SHA-256 of the expanded full DB, as published in docs/releases/v0.2.0-alpha.md. */
+        const val DEFAULT_FULL_EXPECTED_EXPANDED_SHA256 =
+            "4ee76315e40c04def72213233299803b4bac46c6d72da6ca9cd0363c7c8caacd"
         const val FULL_REQUIRED_FREE_MB = 1200L
 
         /**
@@ -528,6 +547,19 @@ class LexiconDownloadManager(
             maxExpandedBytes = spec.requiredFreeMb * 1024L * 1024L,
         )
         compressedFile.delete()
+        // LC-m9: the gzip hash was already verified by the transport;
+        // verify the EXPANDED bytes too, before validation/swap — a
+        // gzip that unpacks to a different DB must not install. The
+        // temp is deleted on mismatch so a failed install leaves no
+        // uninstallable DB behind (the reattach path has no outer
+        // cleanup for it; the foreground path's own delete is a no-op
+        // after this one). Null pin = no check (legacy specs).
+        spec.expectedExpandedSha256?.let { expected ->
+            runCatching { DownloadIntegrity.requireSha256(temporary, expected) }.onFailure {
+                temporary.delete()
+                throw it
+            }
+        }
         // The repository opens this with the same bundled FTS5 driver used
         // at startup; never validate a release DB with the OEM SQLite.
         repository.validateDatabaseFile(temporary)

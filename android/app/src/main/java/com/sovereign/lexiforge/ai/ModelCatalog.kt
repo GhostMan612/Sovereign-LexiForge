@@ -13,6 +13,14 @@ enum class GgufTier(
     val expectedSha256: String,
     val nCtx: Int,
     val description: String,
+    /**
+     * License of the model weights (LC-M1). LITE/BALANCED are Apache-2.0;
+     * PRO is the Qwen Research License (non-commercial only) — surfaced
+     * in the download UI (SettingsSheet) so the restriction is visible
+     * at the point of download, not only in THIRD_PARTY_LICENSES.md.
+     * The PRO disposition itself is still Glenn's call (LC-D1).
+     */
+    val license: String,
     /** Parameter count in billions — the suggester's fit input (0.5 / 1.5 / 3.0). */
     val paramsB: Double,
 ) {
@@ -25,6 +33,7 @@ enum class GgufTier(
         expectedSha256 = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
         nCtx = 1024,
         description = "0.5B · ~0.5 GB · fastest on 4 GB devices",
+        license = "Apache-2.0",
         paramsB = 0.5,
     ),
     BALANCED(
@@ -36,6 +45,7 @@ enum class GgufTier(
         expectedSha256 = "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
         nCtx = 2048,
         description = "1.5B · ~1.1 GB · best quality/size balance",
+        license = "Apache-2.0",
         paramsB = 1.5,
     ),
     PRO(
@@ -47,6 +57,7 @@ enum class GgufTier(
         expectedSha256 = "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d",
         nCtx = 2048,
         description = "3B · ~2.1 GB · highest quality, 8 GB+ devices",
+        license = "Qwen Research License (non-commercial)",
         paramsB = 3.0,
     ),
     ;
