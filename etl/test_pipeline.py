@@ -604,6 +604,63 @@ def test_finalize_db_passes_integrity_and_foreign_key_checks(tmp_path):
     conn.close()
 
 
+def test_finalize_db_writes_embedding_lock_and_size(tmp_path):
+    # KG-m5: the no-embeddings lock; KG-M8: the artifact size at finalize.
+    db_path = tmp_path / "meta.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
+    builder.ingest_kaikki(conn, _heart_jsonl(tmp_path), lambda _: 100)
+    builder.finalize_db(conn)
+    meta = dict(conn.execute("SELECT key, value FROM db_meta").fetchall())
+    assert meta["embedding_model"] == "none"
+    assert meta["embedding_dims"] == "0"
+    conn.close()
+    assert meta["db_size_bytes"] == str(db_path.stat().st_size)
+    assert int(meta["db_size_bytes"]) > 0
+
+
+def test_ingest_kaikki_normalizes_lemma_to_nfc_and_dead_letters_drops(tmp_path):
+    # KG-M7: an NFD lemma ingests as NFC (one row, findable in NFC form);
+    # defect drops land in the dead-letter file with their cause; the
+    # by-design language filter is counted, not dead-lettered.
+    kaikki = tmp_path / "mixed.jsonl"
+    nfd_cafe = "café"
+    entries = [
+        {"lang_code": "en", "word": nfd_cafe, "pos": "noun",
+         "senses": [{"glosses": ["A coffee shop."]}]},
+        {"lang_code": "en", "word": "x" * 46, "pos": "noun",
+         "senses": [{"glosses": ["Too long to store."]}]},
+        {"lang_code": "en", "word": "senseless", "pos": "noun", "senses": []},
+        {"lang_code": "fr", "word": "coeur", "pos": "noun",
+         "senses": [{"glosses": ["Heart."]}]},
+    ]
+    kaikki.write_text(
+        "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries),
+        encoding="utf-8",
+    )
+    conn = sqlite3.connect(tmp_path / "nfc.db")
+    conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
+    dead_letter_path = tmp_path / "drops.jsonl"
+    dead_letter = builder.DeadLetter(dead_letter_path)
+    _lemma_to_ids, stats = builder.ingest_kaikki(conn, kaikki, lambda _: 100, dead_letter=dead_letter)
+    dead_letter.close()
+    assert stats["words"] == 1
+    assert stats["dropped_lemma_too_long"] == 1
+    assert stats["dropped_no_usable_senses"] == 1
+    assert stats["dropped_non_english"] == 1
+    assert [row[0] for row in conn.execute("SELECT lemma FROM words")] == ["café"]
+    assert conn.execute(
+        "SELECT lemma_lower FROM words WHERE lemma = 'café'"
+    ).fetchone()[0] == "café"
+    records = [json.loads(line) for line in dead_letter_path.read_text(encoding="utf-8").splitlines()]
+    assert [(r["cause"], r["lineno"]) for r in records] == [
+        ("lemma_empty_or_too_long", 2),
+        ("no_usable_senses", 3),
+    ]
+    assert dead_letter.counts == {"lemma_empty_or_too_long": 1, "no_usable_senses": 1}
+    conn.close()
+
+
 def test_finalize_db_rejects_dangling_foreign_key(tmp_path):
     conn = sqlite3.connect(tmp_path / "gate_fk.db")
     conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
@@ -1145,6 +1202,6 @@ def test_b04_finalize_db_leaves_user_version_zero(tmp_path):
 def test_b04_lexicon_indexes_drop_redundant_etym_child():
     # SQ-m2: no idx_etym_child — the etymology_edges PK autoindex covers
     # child_id lookups (verified by EXPLAIN QUERY PLAN). The inventory
-    # count is pinned by test_shipped_index_inventory_is_thirteen.
-    assert len(builder.LEXICON_INDEXES) == 13
+    # count is pinned by test_shipped_index_inventory_is_fourteen.
+    assert len(builder.LEXICON_INDEXES) == 14
     assert not any("idx_etym_child" in ddl for ddl in builder.LEXICON_INDEXES)

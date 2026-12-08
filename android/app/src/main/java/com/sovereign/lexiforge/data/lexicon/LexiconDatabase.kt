@@ -70,9 +70,30 @@ internal class BundledLexiconDatabase internal constructor(
     }
 
     companion object {
-        fun openReadOnly(file: File): LexiconDatabase = BundledLexiconDatabase(
-            BundledSQLiteDriver().open(file.absolutePath, SQLITE_OPEN_READONLY or SQLITE_OPEN_FULLMUTEX),
-        )
+        /**
+         * KG-m9: mmap for the read-only lexicon connection. A 256 MiB
+         * window over a 140–700 MB asset lets hot pages stay mapped
+         * instead of re-read; unlike `cache_size` it is OS page cache,
+         * reclaimable under memory pressure, not pinned native heap —
+         * which is why cache_size stays at the SQLite default until the
+         * A/B runbook (docs/benchmarks/cache-size-ab-runbook.md) measures
+         * a winner, while mmap gets a conservative fixed value now.
+         * `query_only` needs no PRAGMA here: SQLITE_OPEN_READONLY already
+         * enforces read-only at the open call, stronger than the pragma.
+         * Best-effort: a platform that refuses the pragma still gets a
+         * working connection at the default (mmap off).
+         */
+        const val MMAP_SIZE_BYTES: Long = 268_435_456L
+
+        fun openReadOnly(file: File): LexiconDatabase {
+            val database = BundledLexiconDatabase(
+                BundledSQLiteDriver().open(file.absolutePath, SQLITE_OPEN_READONLY or SQLITE_OPEN_FULLMUTEX),
+            )
+            runCatching {
+                database.rawQuery("PRAGMA mmap_size = $MMAP_SIZE_BYTES", null).use { it.moveToFirst() }
+            }
+            return database
+        }
     }
 }
 

@@ -1325,13 +1325,12 @@ class LexiconRepository internal constructor(
             }
             val doublets = mutableListOf<String>()
             database.rawQuery(
-                // PF-m9: UNION ALL over the two orientations instead of one
-                // OR-branch. The a-arm SEARCHes the PK covering index
-                // (word_id_a = ?); the b-arm still SCANs it — there is no
-                // idx_doublet_b in the ETL inventory yet, so the
-                // covering-index scan is the documented plan for that arm
-                // (see etl/test_query_plans.py). The GROUP BY dedupes a
-                // word reachable from both arms (or a self-pair).
+                // PF-m9 + SQ-m3: UNION ALL over the two orientations
+                // instead of one OR-branch. The a-arm SEARCHes the PK
+                // covering index (word_id_a = ?); the b-arm SEARCHes
+                // idx_doublet_b (see etl/test_query_plans.py). The GROUP
+                // BY dedupes a word reachable from both arms (or a
+                // self-pair).
                 """SELECT w.lemma,
                           MIN(
                               (CASE WHEN w.lemma = w.lemma_lower THEN 0 ELSE 1 END) * 100000000000000 +

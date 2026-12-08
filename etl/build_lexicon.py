@@ -45,6 +45,7 @@ import re
 import sqlite3
 import sys
 import time
+import unicodedata
 import xml.etree.ElementTree as ET
 from collections import Counter
 from dataclasses import dataclass, field
@@ -95,6 +96,58 @@ def _begin_immediate(conn: sqlite3.Connection) -> None:
     """
     if not getattr(conn, "in_transaction", False):
         conn.cursor().execute("BEGIN IMMEDIATE")
+
+
+def _nfc(value: str) -> str:
+    """Normalize to NFC (KG-M7).
+
+    Kaikki/Wiktionary inputs mix NFC and NFD spellings of the same lemma
+    (e.g. "café" as e + combining acute vs precomposed é). Without this,
+    the same word lands as two rows (UNIQUE(lemma_lower, pos) does not
+    equate the forms) and a lookup in one form misses the other. Applied
+    at the ingest choke points — word lemmas, etymology-node lemmas,
+    morpheme forms — so lemma_lower and every lookup key derive from the
+    normalized form. Glosses/definitions are NOT normalized: they are
+    display text, and normalizing them would rewrite source wording.
+    """
+    return unicodedata.normalize("NFC", value)
+
+
+class DeadLetter:
+    """Build-side dead-letter file (KG-M7).
+
+    Dropped ingest rows are counted in stats (SW-l3) but the rows
+    themselves vanished — a corpus change that halves the lexicon showed
+    up only as a smaller word_count. A DeadLetter preserves the dropped
+    row (source file, 1-based line, cause, payload) as one JSON object
+    per line in ``<out>.dead-letter.jsonl`` next to the built artifact,
+    so drops can be inspected and replayed. Malformed JSON lines still
+    raise (fail-closed) and are NOT dead-lettered: a corrupt input file
+    must abort the build, not silently shed lines.
+
+    None-safe: every ingest call site passes ``dead_letter=None`` by
+    default, so unit tests that ingest without a file behave exactly as
+    before (stats still count the drops).
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.counts: dict[str, int] = {}
+        self._fh = open(path, "w", encoding="utf-8")
+
+    def record(self, *, source: str, lineno: int, cause: str, payload: str) -> None:
+        self.counts[cause] = self.counts.get(cause, 0) + 1
+        self._fh.write(
+            json.dumps(
+                {"source": source, "lineno": lineno, "cause": cause, "payload": payload},
+                ensure_ascii=False,
+            )
+            + "\n"
+        )
+
+    def close(self) -> None:
+        self._fh.close()
+
 
 ERA_BY_LANG = {
     "en": "Modern English",
@@ -152,6 +205,7 @@ def get_or_create_etym_node(
     gloss: str | None = None,
     word_id: int | None = None,
 ) -> int:
+    lemma = _nfc(lemma)
     key = (lang, lemma)
     if key in cache:
         return cache[key]
@@ -174,6 +228,7 @@ def get_or_create_morpheme(
     origin_lang: str | None = None,
     meaning: str | None = None,
 ) -> int:
+    form = _nfc(form)
     key = (form, kind)
     if key in cache:
         return cache[key]
@@ -601,7 +656,7 @@ def syllable_coverage(conn: sqlite3.Connection) -> dict:
 MAX_SENSES_PER_WORD = 8
 
 
-def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn, page_limit: int = -1):
+def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn, page_limit: int = -1, dead_letter: DeadLetter | None = None):
     """Ingest a Kaikki English JSONL dump into words/senses and related tables.
     Returns (lemma_to_ids, stats). Stats counts every drop by cause (SW-l3)
     so a corpus change that halves the lexicon shows up in the build log
@@ -713,16 +768,29 @@ def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn, page_lim
                 stats["dropped_non_english"] += 1
                 continue
 
-            lemma = (entry.get("word") or "").strip()
+            # KG-M7: NFC before any length check, insert, or lookup — an
+            # NFD lemma must not become a second row for an NFC word, and
+            # the 45-char guard must measure the stored form.
+            lemma = _nfc((entry.get("word") or "").strip())
             pos = (entry.get("pos") or "other").strip().lower()
             if not lemma or len(lemma) > 45:
                 stats["dropped_lemma_too_long"] += 1
+                if dead_letter is not None:
+                    dead_letter.record(
+                        source=kaikki_path.name, lineno=lineno,
+                        cause="lemma_empty_or_too_long", payload=lemma,
+                    )
                 continue
 
             senses = entry.get("senses") or []
             real_senses = [s for s in senses if not s.get("form_of") and s.get("glosses")]
             if not real_senses:
                 stats["dropped_no_usable_senses"] += 1
+                if dead_letter is not None:
+                    dead_letter.record(
+                        source=kaikki_path.name, lineno=lineno,
+                        cause="no_usable_senses", payload=lemma,
+                    )
                 continue
 
             ipa = next((s.get("ipa") for s in (entry.get("sounds") or []) if s.get("ipa")), None)
@@ -1245,7 +1313,7 @@ LEXICON_INDEXES: list[str] = [
     # whose leftmost column is child_id, so a dedicated child index was
     # redundant; child-led lookups SEARCH the PK autoindex as a covering
     # index (verified by EXPLAIN QUERY PLAN, see etl/test_query_plans.py).
-    # The inventory count in test_shipped_index_inventory_is_thirteen
+    # The inventory count in test_shipped_index_inventory_is_fourteen
     # moves with this list.
     "CREATE INDEX IF NOT EXISTS idx_etym_parent ON etymology_edges(parent_id)",
     # KG-P2: covering parent-led index for the recursive CTE join
@@ -1253,6 +1321,11 @@ LEXICON_INDEXES: list[str] = [
     "CREATE INDEX IF NOT EXISTS idx_etym_parent_cov ON etymology_edges(parent_id, rel_type, child_id)",
     "CREATE INDEX IF NOT EXISTS idx_etym_word ON etymology_nodes(word_id)",
     "CREATE INDEX IF NOT EXISTS idx_word_morph ON word_morphemes(word_id, position)",
+    # SQ-m3: reverse doublet index. doublet_pairs' PK is
+    # (word_id_a, word_id_b), so the a-arm SEARCHes its autoindex but the
+    # b-arm could only SCAN that covering index (the documented plan until
+    # this index landed). Both arms SEARCH now; see etl/test_query_plans.py.
+    "CREATE INDEX IF NOT EXISTS idx_doublet_b ON doublet_pairs(word_id_b, word_id_a)",
 ]
 
 
@@ -1417,6 +1490,19 @@ def finalize_db(conn: sqlite3.Connection, min_syllable_coverage_pct: float | Non
     cur.execute("INSERT OR REPLACE INTO db_meta VALUES ('built_at', ?)", (datetime.now(timezone.utc).isoformat(),))
     cur.execute("INSERT OR REPLACE INTO db_meta VALUES ('schema_version', ?)", (SCHEMA_VERSION,))
     cur.execute("INSERT OR REPLACE INTO db_meta VALUES ('word_count', ?)", (str(word_count),))
+    # KG-m5: the embedding lock. No embeddings exist yet (KG-M3/D1), so
+    # the values record that explicitly — 'none' / '0' — instead of
+    # leaving the question unasked. The day D1 picks a model, the build
+    # that embeds must write the model id + dims here; a runtime or ETL
+    # check can then refuse a lexicon whose embedding keys do not match
+    # the model that produced its vectors.
+    cur.execute("INSERT OR REPLACE INTO db_meta VALUES ('embedding_model', 'none')")
+    cur.execute("INSERT OR REPLACE INTO db_meta VALUES ('embedding_dims', '0')")
+    # KG-M8 (size gate, measurement half): the artifact size at finalize
+    # time, after VACUUM, in bytes. The enforcing cap needs Glenn's
+    # release-size number and is not invented here — this key is the
+    # ratchet input the cap will gate on.
+    cur.execute("INSERT OR REPLACE INTO db_meta VALUES ('db_size_bytes', ?)", (str(_db_bytes(cur)),))
     conn.commit()
 
 
@@ -1700,7 +1786,7 @@ def _insert_word_entry(
     staged context's freq_fn, so a wordfreq-less staged build degrades
     exactly like the legacy build (sentinel ranks, finalize refuses).
     """
-    lemma = (lemma or "").strip()
+    lemma = _nfc((lemma or "").strip())
     if not lemma or len(lemma) > 45:
         return None
     pos = (pos or "other").strip().lower()
@@ -1760,7 +1846,10 @@ def parse_kaikki_input(conn, path, source, ctx, *, charset="utf-8", page_limit=-
     cannot vary). Returns the ingest stats; the source entry count is
     stats["words"].
     """
-    _lemma_to_ids, stats = ingest_kaikki(conn, Path(path), ctx["freq_fn"], page_limit=page_limit)
+    _lemma_to_ids, stats = ingest_kaikki(
+        conn, Path(path), ctx["freq_fn"],
+        page_limit=page_limit, dead_letter=ctx.get("dead_letter"),
+    )
     for lemma, ids in _lemma_to_ids.items():
         ctx["lemma_to_ids"].setdefault(lemma, []).extend(ids)
     source.entries = stats["words"]
@@ -1778,6 +1867,7 @@ def parse_tab_separated(conn, path, source, ctx, *, charset="utf-8", page_limit=
     """
     _begin_immediate(conn)
     stats = {"lines": 0, "entries": 0, "dropped_malformed": 0, "dropped_lemma": 0}
+    dead_letter = ctx.get("dead_letter")
     for _lineno, raw_line in _read_text_lines(Path(path), charset):
         line = raw_line.rstrip("\n")
         if stats["lines"] >= page_limit >= 0:
@@ -1788,6 +1878,11 @@ def parse_tab_separated(conn, path, source, ctx, *, charset="utf-8", page_limit=
         fields = line.split("\t")
         if len(fields) < 2:
             stats["dropped_malformed"] += 1
+            if dead_letter is not None:
+                dead_letter.record(
+                    source=Path(path).name, lineno=_lineno,
+                    cause="malformed_line_no_tab", payload=line,
+                )
             continue
         if len(fields) >= 3:
             lemma, pos, definition = fields[0], fields[1], "\t".join(fields[2:])
@@ -1798,6 +1893,11 @@ def parse_tab_separated(conn, path, source, ctx, *, charset="utf-8", page_limit=
         word_id = _insert_word_entry(conn, ctx, lemma, pos, [definition])
         if word_id is None:
             stats["dropped_lemma"] += 1
+            if dead_letter is not None:
+                dead_letter.record(
+                    source=Path(path).name, lineno=_lineno,
+                    cause="lemma_empty_or_too_long", payload=lemma.strip(),
+                )
         else:
             stats["entries"] += 1
     conn.commit()
@@ -1816,6 +1916,7 @@ def parse_chemnitz(conn, path, source, ctx, *, charset="utf-8", page_limit=-1, f
     """
     _begin_immediate(conn)
     stats = {"lines": 0, "entries": 0, "dropped_malformed": 0, "dropped_lemma": 0}
+    dead_letter = ctx.get("dead_letter")
     for _lineno, raw_line in _read_text_lines(Path(path), charset):
         line = raw_line.rstrip("\n")
         if stats["lines"] >= page_limit >= 0:
@@ -1825,6 +1926,11 @@ def parse_chemnitz(conn, path, source, ctx, *, charset="utf-8", page_limit=-1, f
             continue
         if "::" not in line:
             stats["dropped_malformed"] += 1
+            if dead_letter is not None:
+                dead_letter.record(
+                    source=Path(path).name, lineno=_lineno,
+                    cause="malformed_line_no_separator", payload=line,
+                )
             continue
         left, right = line.split("::", 1)
         if flip_columns:
@@ -1833,6 +1939,11 @@ def parse_chemnitz(conn, path, source, ctx, *, charset="utf-8", page_limit=-1, f
         word_id = _insert_word_entry(conn, ctx, left, "other", definitions)
         if word_id is None:
             stats["dropped_lemma"] += 1
+            if dead_letter is not None:
+                dead_letter.record(
+                    source=Path(path).name, lineno=_lineno,
+                    cause="lemma_empty_or_too_long", payload=left.strip(),
+                )
         else:
             stats["entries"] += 1
     conn.commit()
@@ -2207,13 +2318,18 @@ def run_staged_build(
     build_path = out.with_name(out.name + ".tmp")
     if build_path.exists():
         build_path.unlink()
+    # KG-M7: dead-letter file next to the artifact; initialized before
+    # the try so the failure path can always close/unlink it.
+    dead_letter_path = out.with_name(out.name + ".dead-letter.jsonl")
+    dead_letter: DeadLetter | None = None
     try:
         conn = sqlite3.connect(build_path)
         conn.executescript("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY;")
         conn.executescript(Path(schema).read_text(encoding="utf-8"))
 
         timings: dict[str, float] = {}
-        ctx: dict = {"lemma_to_ids": {}, "freq_fn": freq_fn}
+        dead_letter = DeadLetter(dead_letter_path)
+        ctx: dict = {"lemma_to_ids": {}, "freq_fn": freq_fn, "dead_letter": dead_letter}
         sources: list[EntrySource] = []
         for staged in inputs:
             parser = INPUT_PARSERS.get(staged.format)
@@ -2252,7 +2368,16 @@ def run_staged_build(
         _print_peak_rss()
         word_count = conn.execute("SELECT COUNT(*) FROM words").fetchone()[0]
         conn.close()
+        dead_letter.close()
+        if dead_letter.counts:
+            print(f"dead-letter: {dead_letter.counts} -> {dead_letter_path}")
     except BaseException:
+        if dead_letter is not None:
+            try:
+                dead_letter.close()
+            except Exception:
+                pass
+        dead_letter_path.unlink(missing_ok=True)
         build_path.unlink(missing_ok=True)
         raise
     os.replace(build_path, out)
@@ -2443,6 +2568,13 @@ def build(args, freq_fn) -> None:
     build_path = args.out.with_name(args.out.name + ".tmp")
     if build_path.exists():
         build_path.unlink()
+    # KG-M7: the dead-letter file lives next to the artifact
+    # (<out>.dead-letter.jsonl); a failed build unlinks the .tmp DB
+    # and the dead-letter dies with it, so a stale file can never be
+    # mistaken for the current build's drops. Initialized before the
+    # try so the failure path can always close/unlink it.
+    dead_letter_path = args.out.with_name(args.out.name + ".dead-letter.jsonl")
+    dead_letter: DeadLetter | None = None
     try:
         # LC-M5: verify pinned input hashes before ingesting anything.
         pinned: dict[str, str] = {}
@@ -2456,8 +2588,10 @@ def build(args, freq_fn) -> None:
         conn.executescript(args.schema.read_text(encoding="utf-8"))
 
         timings: dict[str, float] = {}
+        dead_letter = DeadLetter(dead_letter_path)
         lemma_to_ids, _kaikki_stats = timed_stage(
-            timings, "ingest_kaikki", lambda: ingest_kaikki(conn, args.kaikki, freq_fn)
+            timings, "ingest_kaikki",
+            lambda: ingest_kaikki(conn, args.kaikki, freq_fn, dead_letter=dead_letter),
         )
         timed_stage(timings, "ingest_cmudict", lambda: ingest_cmudict(conn, args.cmudict, lemma_to_ids))
         if not args.skip_oewn:
@@ -2485,7 +2619,16 @@ def build(args, freq_fn) -> None:
         print(f"stage total: {sum(timings.values()):.2f}s")
         _print_peak_rss()
         conn.close()
+        dead_letter.close()
+        if dead_letter.counts:
+            print(f"dead-letter: {dead_letter.counts} -> {dead_letter_path}")
     except BaseException:
+        if dead_letter is not None:
+            try:
+                dead_letter.close()
+            except Exception:
+                pass
+        dead_letter_path.unlink(missing_ok=True)
         build_path.unlink(missing_ok=True)
         raise
     os.replace(build_path, args.out)

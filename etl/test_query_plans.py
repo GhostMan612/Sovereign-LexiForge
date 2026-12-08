@@ -22,7 +22,7 @@ joined plan. Two plans in this repo would trip it (the doublet query and
   must be allow-listed per query with a reason, never silently ignored.
 
 The index inventory under test is ``build_lexicon.LEXICON_INDEXES`` — the
-13 indexes ``finalize_db`` creates in the shipped asset — not
+14 indexes ``finalize_db`` creates in the shipped asset — not
 ``etl/schema.sql``, which carries zero ``CREATE INDEX`` (H-SQ-2).
 
 What this gate does NOT prove
@@ -417,14 +417,15 @@ DOUBLET_SQL = """SELECT w.lemma,
 # ---------------------------------------------------------------------------
 
 
-def test_shipped_index_inventory_is_thirteen(plan_db):
+def test_shipped_index_inventory_is_fourteen(plan_db):
     """Pin the inventory count: 12 + KG-P2's two covering indexes
     (idx_onto_rev, idx_etym_parent_cov) = 14, minus SQ-m2's redundant
-    idx_etym_child drop = 13. SQ-P3's drop moved this deliberately, not
-    silently: the etymology_edges PK (child_id, parent_id, rel_type)
-    already autoindexes child_id, and child-led lookups SEARCH that
-    autoindex as a covering index (verified by EXPLAIN QUERY PLAN)."""
-    assert len(builder.LEXICON_INDEXES) == 13
+    idx_etym_child drop = 13, plus SQ-m3's idx_doublet_b = 14. SQ-P3's
+    drop moved this deliberately, not silently: the etymology_edges PK
+    (child_id, parent_id, rel_type) already autoindexes child_id, and
+    child-led lookups SEARCH that autoindex as a covering index
+    (verified by EXPLAIN QUERY PLAN)."""
+    assert len(builder.LEXICON_INDEXES) == 14
     names = {ddl.split()[5] for ddl in builder.LEXICON_INDEXES}
     assert names == {
         "idx_words_lemma",
@@ -440,6 +441,7 @@ def test_shipped_index_inventory_is_thirteen(plan_db):
         "idx_etym_parent_cov",
         "idx_etym_word",
         "idx_word_morph",
+        "idx_doublet_b",
     }
     for name in names:
         assert plan_db.execute(
@@ -558,19 +560,19 @@ def test_synonym_leg_searches(plan_db):
 
 
 def test_doublet_union_all_searches_a_arm(plan_db):
-    """PF-m9 (C2-B03): the doublet query is UNION ALL over the two
-    orientations instead of one OR-branch. The a-arm SEARCHes the PK
-    covering index (word_id_a = ?); the b-arm still SCANs it — there is
-    no idx_doublet_b in the ETL inventory yet (follow-up), so the
-    covering-index scan is the documented plan for that arm, not a bare
-    table scan. "SCAN p" is the UNION ALL co-routine, allow-listed as a
+    """PF-m9 (C2-B03) + SQ-m3 (C2-B16): the doublet query is UNION ALL
+    over the two orientations instead of one OR-branch. The a-arm
+    SEARCHes the PK covering index (word_id_a = ?); the b-arm SEARCHes
+    idx_doublet_b (word_id_b = ?) — the reverse index SQ-m3 added, so
+    the covering-index scan that used to be the documented plan for that
+    arm is gone. "SCAN p" is the UNION ALL co-routine, allow-listed as a
     materialized subquery, not a base table. SQ-M5's corrected gate
     passes both forms; the book's `assert "SCAN" not in plan` would
     still reject this plan.
     """
     lines = plan_detail_lines(plan_db, DOUBLET_SQL, ("1", "1"))
     assert any("SEARCH d USING COVERING INDEX" in line for line in lines)
-    assert any("SCAN d USING COVERING INDEX" in line for line in lines)
+    assert any("SEARCH d USING COVERING INDEX idx_doublet_b" in line for line in lines)
     assert_plan_gate(
         lines,
         query_name="doublet lookup",
