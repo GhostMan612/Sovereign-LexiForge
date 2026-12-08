@@ -246,6 +246,12 @@ class FastPathRouter(
      * phrase (leading "the" stripped) for "word for" phrasings.
      */
     private fun looseReverseQuery(clean: String): String? {
+        // MC-m15: "another word for X" / "other word for X" is a synonym
+        // request, not a reverse search — ontologyIntent claims it, and
+        // the unanchored "word for" pattern below would otherwise steal
+        // it in the prefetch (the strict matchers never see it: the
+        // domain intent falls through to these loose detectors).
+        if (clean.contains("another word for") || clean.contains("other word for")) return null
         Regex("""\bword for\s+(.+)""").find(clean)?.let {
             val query = it.groupValues[1].trim().removePrefix("the ").trim()
             if (query.isNotBlank()) return query

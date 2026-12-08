@@ -330,4 +330,13 @@ class FastPathRouterTest {
         assertEquals("get_etymology", call?.name)
         assertEquals(mapOf("word" to "melancholy"), call?.args)
     }
+
+    // C2-B14 (MC-m15): "another word for X" is a synonym request —
+    // the loose reverse detector's unanchored "word for" pattern used
+    // to steal it in the prefetch and answer reverse_search.
+    @Test fun `another word for X prefetches synonyms, not reverse search`() {
+        val call = router.detectPrefetch("another word for cordial", null)
+        assertEquals("get_ontology", call?.name)
+        assertEquals(mapOf("word" to "cordial", "relation" to "SYN"), call?.args)
+    }
 }
