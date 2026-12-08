@@ -39,7 +39,9 @@ android {
         // releases (docs/releases/v0.2.0-alpha.md).
         versionName = "0.2.0-alpha"
 
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // TQ-m7: testInstrumentationRunner removed — dead config, :app has
+        // no androidTest/ source set for it to run. The device E2E leg
+        // (docs/qa/device-e2e-leg.md, QA-M14) re-adds it live, with the dir.
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -121,6 +123,19 @@ android {
             version = libs.versions.cmake.get()
         }
     }
+}
+
+// TQ-m9 / S12 Route A: forward the shuffle seed into the JVM test JVMs.
+// Absent (the CI default) the runner keeps the current order; the workflow
+// step sets LEXIFORGE_SHUFFLE_SEED per run. See SeededOrderRunner +
+// docs/decisions/jvm-test-shuffle-spec-2026-12-08.md. (UnitTestOptions has
+// no systemProperty API, so this goes on the Gradle Test task, not in
+// testOptions.)
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    systemProperty(
+        "lexiforge.shuffle.seed",
+        System.getenv("LEXIFORGE_SHUFFLE_SEED") ?: "",
+    )
 }
 
 dependencies {

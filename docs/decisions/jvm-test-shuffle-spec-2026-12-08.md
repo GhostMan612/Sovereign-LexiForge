@@ -193,3 +193,45 @@ Route B.
 - `android/gradle/libs.versions.toml:28` (JUnit 4.13.2), `.github/workflows/ci.yml`
   (`android-unit-tests` job, single unshuffled invocation), `etl/requirements-dev.txt`
   (`pytest-randomly==5.1.0`) — all read live on main `06cd7b06`.
+
+## 10. B13 status (8 Dec 2026, C2-B12/B13 — the test-code half, landed)
+
+**What landed (C2-B13):**
+
+- `SeededOrderRunner` (`android/app/src/test/.../qa/SeededOrderRunner.kt`):
+  a `BlockJUnit4ClassRunner` subclass overriding `computeTestMethods()`
+  (protected — verified against junit-team/junit4 r4.13.2 source). No seed
+  = the base order, untouched; `lexiforge.shuffle.seed` set = the methods
+  shuffled with `kotlin.random.Random(seed)`, deterministic per seed.
+  `TestClass.getAnnotatedMethods()` sorts with its own comparator before
+  the override sees the list, so the no-seed path is bit-for-bit the
+  current behaviour regardless of reflection order.
+- `SeededOrderRunnerTest`: no-seed order == plain `BlockJUnit4ClassRunner`
+  order; same seed == same order (a permutation of the base); seeds 1..6
+  produce more than one order; a non-numeric seed is ignored like no seed.
+- Plumbing: `app/build.gradle.kts` forwards `LEXIFORGE_SHUFFLE_SEED`
+  into the `Test` tasks as `lexiforge.shuffle.seed` (empty = unset).
+  `UnitTestOptions` has no `systemProperty` API, so this lives on the
+  Gradle `Test` task, not in `testOptions`.
+
+**What did NOT land — and why:**
+
+- **No class is wired to the runner.** JUnit 4 has no suite-wide runner
+  hook: the only application is per-class `@RunWith`, i.e. annotation
+  churn across ~40 test classes, and the Robolectric classes already
+  carry their own runner, so one annotation cannot cover the suite. That
+  is exactly the §5 Route B trigger ("the sorter cannot be applied
+  suite-wide without per-class annotations") — the wiring question is
+  Glenn's route call, not something to settle by annotating half the
+  suite in this PR.
+- **No shuffle proof is claimed.** The negative control (§7.1) and the
+  3-seed suite runs (§6.4) need a Gradle run with the seed set; this VM
+  has no Android SDK/Gradle, and CI runs the suite once, unshuffled,
+  until the workflow step (Glenn-applies, §3.2) sets
+  `LEXIFORGE_SHUFFLE_SEED` per run. TQ-m9 stays OPEN until those runs
+  exist. A green CI run on this PR proves the runner compiles and its
+  own unit test passes — nothing about the suite's order-independence.
+- **ETL half: closed.** `pytest-randomly==5.1.0` is in
+  `etl/requirements-dev.txt` (PR #142); the `--randomly-seed=last`
+  shape from Pack 9 works as printed on the ETL side. Only the JVM half
+  is open.
