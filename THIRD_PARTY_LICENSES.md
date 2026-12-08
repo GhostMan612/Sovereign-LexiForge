@@ -50,12 +50,13 @@ the app's outputs are used to train or improve a distributed model.
 
 | Component | Pin | License | Source |
 |---|---|---|---|
-| llama.cpp | FetchContent `GIT_TAG v1.0.0-b12359-b1b770d` (`android/app/src/main/cpp/CMakeLists.txt`) — tag only, no commit-SHA pin (LC-M3 pin half; LC-P10 / GC-M1 owns the pin) | MIT — © 2023-2024 The ggml authors | https://github.com/ggml-org/llama.cpp |
+| llama.cpp | FetchContent `GIT_TAG b1b770d90d94cad9e9ea5b993bdbc383a522fb28` (`android/app/src/main/cpp/CMakeLists.txt`) — full commit SHA, resolves tag `v1.0.0-b12359-b1b770d` (verified live via the GitHub API at apply time; closes the LC-M3 pin half) | MIT — © 2023-2024 The ggml authors | https://github.com/ggml-org/llama.cpp |
 | Bundled SQLite (via `androidx.sqlite:sqlite-bundled:2.6.2`) | SQLite **3.50.1** (verified from the published AAR; not 3.46.0) | Public Domain | https://sqlite.org |
 
 The llama.cpp LICENSE lives only in the Gradle build directory at
 configure time; this file is the in-repo record of its MIT terms and
-copyright line until LC-P10 pins the fetch by commit SHA.
+copyright line. The fetch is pinned by full commit SHA (see the row above),
+so the fetched source is bit-identical by construction.
 
 ## 3. Android / Kotlin dependencies (Gradle, `android/app/build.gradle.kts`)
 
