@@ -12,12 +12,8 @@ import app.cash.turbine.test
 import com.sovereign.lexiforge.studio.FlowPattern
 import com.sovereign.lexiforge.ui.theme.AppBackgroundTheme
 import io.mockk.*
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -26,6 +22,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.IOException
 
 /**
  * P9 DataStore half (T1-10): the store under test is now a real Preferences
@@ -45,21 +42,23 @@ import java.io.File
  * SharedPreferencesMigration therefore runs exactly once per class run, sees
  * no legacy keys, and never runs again (DataStore init tasks are RunOnce);
  * deleting the datastore dir in setUp cannot reset the live instance's
- * in-memory cache. [resetSettingsDataStore] closes the old instance and
- * nulls the delegate singleton in setUp so each test gets a fresh DataStore
- * and a fresh migration bound to this test's Application — that is what
- * makes the migration tests hermetic. The close is not optional: DataStore
- * 1.3.0's FileStorage keeps a process-wide `activeFiles` set and its
- * createConnection does `check(!activeFiles.contains(path))`, so dropping
- * the singleton without closing the old instance makes the NEXT DataStore
- * for the same file throw IllegalStateException at FileStorage.kt:52 —
- * CI run 48036650284 (74 failures across AiSettingsTest,
- * BackgroundThemeSettingsTest, and every Room DAO test class sharing the
- * sandbox, whose onCreate also loads settings). Cancelling the old
- * instance's scope closes its storage connection and clears the path;
- * [resetSettingsDataStore] waits for that close before nulling the
- * singleton, so no second instance is ever created while the first is
- * still registered.
+ * in-memory cache. [resetSettingsDataStore] nulls the delegate singleton in
+ * setUp so each test gets a fresh DataStore and a fresh migration bound to
+ * this test's Application — that is what makes the migration tests hermetic.
+ * Nulling alone is NOT enough: DataStore 1.3.0's FileStorage keeps a
+ * process-wide `activeFiles` set and its createConnection does
+ * `check(!activeFiles.contains(path))`, so a second DataStore for the same
+ * file throws IllegalStateException at FileStorage.kt:52 while the first
+ * instance is still registered — CI run 48036650284 (74 failures across
+ * AiSettingsTest, BackgroundThemeSettingsTest, and every Room DAO test
+ * class sharing the sandbox, whose onCreate also loads settings).
+ * [resetSettingsDataStore] therefore also removes the settings file from
+ * `activeFiles` (see [clearSettingsDataStoreRegistration]) before nulling
+ * the singleton. Cancelling the old instance's scope is NOT the way to
+ * clear it: the singleton delegate shares one scope Job with every
+ * DataStore it builds (getContextFromScope passes the delegate's Job
+ * through), so cancelling it would poison every later instance, which
+ * would be born with a cancelled scope.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -93,14 +92,15 @@ class AiSettingsTest {
      * DataStore upgrade that changes the singleton shape breaks the test
      * instead of silently re-introducing order dependence.
      *
-     * The old instance is CLOSED before the singleton is nulled — see
-     * [closeSettingsDataStore]. Nulling without closing was the 74
-     * failures of CI run 48036650284: FileStorage's process-wide
-     * `activeFiles` set still held the old instance's file, so the next
-     * DataStore for `lexiforge_settings` threw IllegalStateException at
-     * FileStorage.kt:52 (`check(!activeFiles.contains(path))`), in this
-     * class and in every other class sharing the Robolectric sandbox
-     * (including the Room DAO tests, whose onCreate loads settings).
+     * Nulling the singleton also requires clearing the old instance's
+     * registration — see [clearSettingsDataStoreRegistration]. Nulling
+     * without clearing was the 74 failures of CI run 48036650284:
+     * FileStorage's process-wide `activeFiles` set still held the old
+     * instance's file, so the next DataStore for `lexiforge_settings`
+     * threw IllegalStateException at FileStorage.kt:52
+     * (`check(!activeFiles.contains(path))`), in this class and in every
+     * other class sharing the Robolectric sandbox (including the Room DAO
+     * tests, whose onCreate loads settings).
      */
     private fun resetSettingsDataStore() {
         try {
@@ -111,8 +111,8 @@ class AiSettingsTest {
             delegateField.isAccessible = true
             val delegate = delegateField.get(null) ?: return
             val instanceField = delegate.javaClass.getDeclaredField("INSTANCE").apply { isAccessible = true }
-            val oldInstance = instanceField.get(delegate) ?: return
-            closeSettingsDataStore(oldInstance)
+            if (instanceField.get(delegate) == null) return
+            clearSettingsDataStoreRegistration()
             instanceField.set(delegate, null)
         } catch (e: ReflectiveOperationException) {
             throw AssertionError(
@@ -124,55 +124,73 @@ class AiSettingsTest {
     }
 
     /**
-     * Cancels the old DataStore's scope and waits for it to close, so its
-     * file leaves FileStorage's process-wide `activeFiles` set before a
-     * new DataStore for the same file is created.
+     * Removes the settings file from DataStore 1.3.0 FileStorage's
+     * process-wide `activeFiles` set, so the next DataStore for the same
+     * file can be created after [resetSettingsDataStore] nulls the
+     * singleton. FileStorage.createConnection registers
+     * `produceFile().canonicalFile.absolutePath` on first use and refuses
+     * a second DataStore for a registered path (`check` at
+     * FileStorage.kt:52); the old instance's connection is never closed
+     * (DataStore has no public close API), so the registration must be
+     * dropped explicitly. The old instance is unreachable garbage after
+     * this test method's Application is discarded — it holds no open file
+     * handle (FileStorage opens files per read/write) and its `data` flow
+     * is never collected again — so dropping the registration cannot let
+     * a live second writer touch the file.
      *
-     * DataStore has no public close API (DataStoreImpl: "there is no close
-     * API"); the only way to release a file is to cancel the scope the
-     * instance was built with. Cancelling the scope runs the writeActor's
-     * onComplete, which closes the storage connection, whose onClose
-     * removes the path from `activeFiles` (all synchronous inside the
-     * scope's completion, so [Job.join] returning means the path is
-     * clear). The instance is a `PreferenceDataStore` wrapper around the
-     * `DataStoreImpl`; the chain is `delegate` -> `scope` -> Job.
-     * Fails loudly if any link is renamed, and if the scope does not
-     * close within 10 s — a hung close must fail the test, not hang CI.
+     * Why not cancel the old instance's scope instead (the remedy the
+     * FileStorage error message suggests)? The singleton delegate shares
+     * ONE scope Job with every DataStore it builds — the factory passes
+     * the delegate's Job through getContextFromScope into DataStoreImpl —
+     * so cancelling it would leave the delegate's scope cancelled and
+     * every later DataStore born dead. That was the first attempt at this
+     * fix (CI run 48041083037, attempt 1); it never got past its own
+     * reflection — the factory double-wraps the impl
+     * (`PreferenceDataStore(PreferenceDataStore(DataStoreImpl))`), so the
+     * unwrap chain was wrong — and even with the chain fixed it would
+     * have poisoned the shared Job.
+     *
+     * The path is computed exactly as FileStorage does: the preferences
+     * file is `filesDir/datastore/lexiforge_settings.preferences_pb`
+     * (preferencesDataStoreFile), canonicalized. The removal runs under
+     * FileStorage's own `activeFilesLock`, and the post-condition is
+     * checked — a path that cannot be cleared fails the test here
+     * instead of surfacing as a FileStorage throw in the next test.
+     * Fails loudly if the FileStorage statics are renamed.
      */
-    private fun closeSettingsDataStore(oldInstance: Any) {
+    private fun clearSettingsDataStoreRegistration() {
         try {
-            val impl = oldInstance.javaClass.declaredFields
-                .firstOrNull { it.name == "delegate" }
-                ?.apply { isAccessible = true }
-                ?.get(oldInstance)
-                ?: throw NoSuchFieldException("no delegate field on ${oldInstance.javaClass.name}")
-            val scope = impl.javaClass.declaredFields
-                .firstOrNull { it.name == "scope" }
-                ?.apply { isAccessible = true }
-                ?.get(impl) as? CoroutineScope
-                ?: throw NoSuchFieldException("no scope field on ${impl.javaClass.name}")
-            val job = scope.coroutineContext[Job]
-                ?: throw IllegalStateException("settings DataStore scope has no Job")
-            job.cancel()
-            runBlocking {
-                withTimeout(10_000) { job.join() }
+            val fileStorageClass = Class.forName("androidx.datastore.core.FileStorage")
+            val activeFilesField = fileStorageClass.getDeclaredField("activeFiles").apply { isAccessible = true }
+            @Suppress("UNCHECKED_CAST")
+            val activeFiles = activeFilesField.get(null) as MutableSet<String>
+            val lockField = fileStorageClass.getDeclaredField("activeFilesLock").apply { isAccessible = true }
+            val lock = lockField.get(null)
+                ?: throw IllegalStateException("FileStorage.activeFilesLock is null")
+            val path = File(File(context.filesDir, "datastore"), "lexiforge_settings.preferences_pb")
+                .canonicalFile.absolutePath
+            synchronized(lock) {
+                activeFiles.remove(path)
+                check(!activeFiles.contains(path)) {
+                    "Settings DataStore file is still registered in FileStorage.activeFiles: $path"
+                }
             }
         } catch (e: ReflectiveOperationException) {
             throw AssertionError(
-                "Could not close the old settings DataStore; the next DataStore for the " +
-                    "same file would throw at FileStorage.kt:52 (see resetSettingsDataStore KDoc).",
-                e,
-            )
-        } catch (e: TimeoutCancellationException) {
-            throw AssertionError(
-                "Old settings DataStore scope did not close within 10 s; the next DataStore " +
-                    "for the same file would throw at FileStorage.kt:52.",
+                "Could not clear the settings DataStore file registration; the next DataStore " +
+                    "for the same file would throw at FileStorage.kt:52 (see resetSettingsDataStore KDoc).",
                 e,
             )
         } catch (e: IllegalStateException) {
             throw AssertionError(
-                "Could not close the old settings DataStore; the next DataStore for the " +
-                    "same file would throw at FileStorage.kt:52 (see resetSettingsDataStore KDoc).",
+                "Could not clear the settings DataStore file registration; the next DataStore " +
+                    "for the same file would throw at FileStorage.kt:52 (see resetSettingsDataStore KDoc).",
+                e,
+            )
+        } catch (e: IOException) {
+            throw AssertionError(
+                "Could not clear the settings DataStore file registration; the next DataStore " +
+                    "for the same file would throw at FileStorage.kt:52 (see resetSettingsDataStore KDoc).",
                 e,
             )
         }
