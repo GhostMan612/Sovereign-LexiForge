@@ -306,16 +306,40 @@ class StudioDaoJvmTest {
     @Test
     fun `map-scoped edge delete searches the mapId index instead of scanning`() {
         // SQ-m5: the bare OR-delete SCANs map_edges (only Index("mapId")
-        // exists); the scoped delete must SEARCH that index.
-        db.openHelper.writableDatabase.query(
+        // exists); the scoped delete must SEARCH that index. Seed a
+        // realistic table first (50 maps x 40 edges) + ANALYZE: on an
+        // empty table the planner has no statistics and may scan either
+        // way, so the plan is only meaningful with rows present.
+        val sqlite = db.openHelper.writableDatabase
+        for (map in 1..50) {
+            sqlite.execSQL(
+                "INSERT INTO mind_maps (id, title, mode, updatedAt) VALUES (?, 'm', 'song', 0)",
+                arrayOf<Any?>(map),
+            )
+            for (node in 1..20) {
+                sqlite.execSQL(
+                    "INSERT INTO map_nodes (mapId, label, x, y, nodeType) VALUES (?, ?, 0, 0, 'rhyme')",
+                    arrayOf<Any?>(map, "w$map-$node"),
+                )
+            }
+            for (edge in 1..40) {
+                sqlite.execSQL(
+                    "INSERT INTO map_edges (mapId, srcNodeId, dstNodeId) VALUES (?, ?, ?)",
+                    arrayOf<Any?>(map, (map - 1) * 20 + edge, (map - 1) * 20 + edge + 1),
+                )
+            }
+        }
+        sqlite.execSQL("ANALYZE")
+        sqlite.query(
             "EXPLAIN QUERY PLAN DELETE FROM map_edges WHERE mapId = ? AND (srcNodeId = ? OR dstNodeId = ?)",
-            arrayOf<Any?>(1, 1, 1),
+            arrayOf<Any?>(2, 25, 25),
         ).use { cursor ->
             val plan = buildString {
                 while (cursor.moveToNext()) append(cursor.getString(3)).append('\n')
             }
-            assertTrue(plan.contains("SEARCH map_edges USING INDEX"))
-            assertFalse(plan.contains("SCAN map_edges"))
+            println("SQ-m5 plan:\n$plan")
+            assertTrue("expected SEARCH via mapId index, got:\n$plan", plan.contains("SEARCH map_edges USING INDEX"))
+            assertFalse("expected no table scan, got:\n$plan", plan.contains("SCAN map_edges"))
         }
         Unit
     }
