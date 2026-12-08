@@ -34,6 +34,9 @@ import org.junit.rules.TemporaryFolder
 class OpenAiCompatibleLlmProviderTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    // SE-m11: grounded lexicon content travels as its own user-role message
+    // (data, not instructions) — the system message carries instructions +
+    // Soul only, and the request is the final user message.
     @Test fun `optional cloud uses the same saved Soul and dynamic context without copying files`() {
         val store = PersonaMemoryStore(File(temporary.root, "persona"))
         store.saveFile(PersonaFile.SOUL, "A concise lyric etymologist")
@@ -42,13 +45,27 @@ class OpenAiCompatibleLlmProviderTest {
         val context = JSONObject().put("creative_context", store.contextSlice("Greek", "night", 97, "2-1-4-2")).toString()
         val provider = OpenAiCompatibleLlmProvider(personaStore = store)
         val body = JSONObject(provider.buildRequestBody("Compose a hook", context, emptyList()))
-        val system = body.getJSONArray("messages").getJSONObject(0).getString("content")
+        val messages = body.getJSONArray("messages")
+        val system = messages.getJSONObject(0).getString("content")
         assertTrue(system.contains("Soul:\nA concise lyric etymologist"))
-        assertTrue(system.contains("dark chorus"))
-        assertTrue(system.contains("Greek roots"))
-        assertTrue(system.contains("bpm=97"))
-        assertEquals("Compose a hook", body.getJSONArray("messages").getJSONObject(1).getString("content"))
+        assertFalse(system.contains("dark chorus"))
+        assertFalse(system.contains("Greek roots"))
+        assertFalse(system.contains("bpm=97"))
+        val grounded = messages.getJSONObject(1).getString("content")
+        assertTrue(grounded.contains("Grounded tool context"))
+        assertTrue(grounded.contains("dark chorus"))
+        assertTrue(grounded.contains("Greek roots"))
+        assertTrue(grounded.contains("bpm=97"))
+        assertEquals("Compose a hook", messages.getJSONObject(2).getString("content"))
         assertFalse(body.has("tools"))
+    }
+
+    @Test fun `empty tool context sends no grounded-context message`() {
+        val provider = OpenAiCompatibleLlmProvider()
+        val body = JSONObject(provider.buildRequestBody("Compose a hook", "{}", emptyList()))
+        val messages = body.getJSONArray("messages")
+        assertEquals(2, messages.length())
+        assertEquals("Compose a hook", messages.getJSONObject(1).getString("content"))
     }
 
     private companion object {
