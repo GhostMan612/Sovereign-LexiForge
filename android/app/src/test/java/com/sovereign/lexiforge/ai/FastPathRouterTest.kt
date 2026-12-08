@@ -24,6 +24,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.junit.runners.Parameterized
+import org.junit.runners.Parameterized.Parameters
 import java.io.File
 
 class FastPathRouterTest {
@@ -62,21 +65,6 @@ class FastPathRouterTest {
         assertEquals("That preference is already in memory.", repeat?.spokenReply)
         assertEquals("- I love Bone Thugs triplet flows\n", store.readFile(PersonaFile.MEMORY))
     }
-
-    private fun melancholy() = WordDossier(
-        id = WordId(1),
-        lemma = "melancholy",
-        pos = "adj",
-        ipa = "/ˈmɛl.ən.kɒl.i/",
-        syllableText = "mel·an·chol·y",
-        syllableCount = 4,
-        stressPattern = "1020",
-        firstEra = null,
-        etymologySummary = null,
-        senses = listOf(WordSense(0, "a gloomy mood", emptyList(), null)),
-        morphemes = emptyList(),
-        doublets = emptyList(),
-    )
 
     @Test
     fun `define command is answered from local lexicon without double speaking`() = runTest {
@@ -338,5 +326,85 @@ class FastPathRouterTest {
         val call = router.detectPrefetch("another word for cordial", null)
         assertEquals("get_ontology", call?.name)
         assertEquals(mapOf("word" to "cordial", "relation" to "SYN"), call?.args)
+    }
+}
+
+// QA-M7: file-scope fixture so the boundary matrix below can use it too
+// (it was a private method on FastPathRouterTest; the call sites are
+// unchanged — a top-level private fun in the same file resolves identically).
+private fun melancholy() = WordDossier(
+    id = WordId(1),
+    lemma = "melancholy",
+    pos = "adj",
+    ipa = "/ˈmɛl.ən.kɒl.i/",
+    syllableText = "mel·an·chol·y",
+    syllableCount = 4,
+    stressPattern = "1020",
+    firstEra = null,
+    etymologySummary = null,
+    senses = listOf(WordSense(0, "a gloomy mood", emptyList(), null)),
+    morphemes = emptyList(),
+    doublets = emptyList(),
+)
+
+// -- QA-M7: parametrized boundary matrix -----------------------------------
+//
+// JUnit 4 has no @ParameterizedTest; the JUnit 4-native runner is
+// @RunWith(Parameterized::class). The matrix pins the router's boundary
+// behaviour — a word present vs absent, "this" with vs without an
+// on-screen word, an unknown utterance — in one table instead of N
+// near-identical tests. Every row's expected value is already proven by a
+// named test above (or, for the null rows, by detectIntent returning null
+// before any lexicon call); the matrix is the boundary table, not new
+// behaviour. A junit-jupiter migration is NOT part of this: the JVM
+// shuffle spec (docs/decisions/jvm-test-shuffle-spec-2026-12-08.md §5)
+// gates Route B (JUnit 5) on evidence from Route A and on Glenn's route
+// call, so the boundary matrices stay on the JUnit 4 runner until that
+// decision lands.
+@RunWith(Parameterized::class)
+class FastPathRouterBoundaryMatrixTest(
+    private val utterance: String,
+    private val activeWord: String?,
+    private val expectedReply: String?,
+) {
+    companion object {
+        @JvmStatic
+        @Parameters(name = "{0} (on-screen={1}) -> {2}")
+        fun data(): Collection<Array<Any?>> = listOf(
+            arrayOf("define melancholy", null, "melancholy: a gloomy mood"),
+            arrayOf("define this", "melancholy", "melancholy: a gloomy mood"),
+            arrayOf("define this", null, null),
+            arrayOf("define", null, null),
+            arrayOf("what does melancholy mean", null, "melancholy: a gloomy mood"),
+            arrayOf("rhymes with melancholy", null, "No rhymes found for melancholy in lexicon."),
+            arrayOf("rhymes for this", "melancholy", "No rhymes found for melancholy in lexicon."),
+            arrayOf("rhymes for this", null, null),
+            arrayOf("pin the mind map", null, null),
+            arrayOf("open melancholy", null, "Opened the dossier for melancholy."),
+            arrayOf("sound out melancholy", null, "melancholy"),
+            arrayOf("pronounce melancholy", null, "melancholy"),
+            arrayOf("synonyms for melancholy", null, "Synonyms for melancholy: gloomy, sorrowful."),
+            arrayOf("tell me something strange", null, null),
+        )
+    }
+
+    @Test fun `boundary row answers or falls through as pinned`() = runTest {
+        val lexicon = mockk<LexiconRepository>()
+        val voice = mockk<VoiceOutputEngine>(relaxed = true)
+        val pinned = mutableListOf<String>()
+        val opened = mutableListOf<Pair<String, NavigationTarget>>()
+        every { lexicon.lookupDossier("melancholy") } returns melancholy()
+        every { lexicon.findRhymes(any(), any(), any()) } returns emptyList()
+        every { lexicon.getOntology(any(), "SYN") } returns listOf(
+            OntologyNeighbor(WordId(2), "gloomy", "SYN"),
+            OntologyNeighbor(WordId(3), "sorrowful", "SYN"),
+        )
+        val router = FastPathRouter(
+            lexicon, voice,
+            onPinWord = { word -> pinned += word; Result.success(Unit) },
+            onOpenWord = { word, target -> opened += word to target },
+        )
+        val turn = router.tryHandle(utterance, activeWord)
+        assertEquals(expectedReply, turn?.spokenReply)
     }
 }
