@@ -19,7 +19,7 @@ SUBPROCESS_CALLS = ("run", "Popen", "call", "check_output", "check_call")
 
 
 def _unbounded_calls(path: Path) -> list[str]:
-    tree = ast.parse(path.read_text(), filename=str(path))
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     bad = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):

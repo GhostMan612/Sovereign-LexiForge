@@ -4,6 +4,7 @@
 
 """Assertions for the compact seed lexicon produced by build_seed_db.py."""
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -175,9 +176,10 @@ def test_b17_seed_build_leaves_previous_artifact_untouched_on_failure(tmp_path, 
     with pytest.raises(RuntimeError, match="simulated finalize failure"):
         build(SCHEMA, out)
     assert out.read_bytes() == before
-    conn = sqlite3.connect(out)
-    assert conn.execute("SELECT COUNT(*) FROM words").fetchone()[0] == len(SEED_WORDS)
-    conn.close()
+    # closing(): the connection must be released before tmp_path cleanup on
+    # Windows, where an open DB blocks deletion (WinError 32).
+    with closing(sqlite3.connect(out)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM words").fetchone()[0] == len(SEED_WORDS)
     assert not tmp_path.joinpath("lexicon.db.tmp").exists()
 
 

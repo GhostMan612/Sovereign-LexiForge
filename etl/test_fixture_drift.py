@@ -240,11 +240,11 @@ def parse_fixture(kotlin_text: str) -> dict[str, tuple[str, ...]]:
 
 
 def test_fixtures_match_production_schema():
-    production = parse_schema(SCHEMA_SQL.read_text())
+    production = parse_schema(SCHEMA_SQL.read_text(encoding="utf-8"))
     assert production, "etl/schema.sql parsed to zero tables"
     for fixture_file in FIXTURE_FILES:
         assert fixture_file.exists(), f"fixture file missing: {fixture_file}"
-        fixture = parse_fixture(fixture_file.read_text())
+        fixture = parse_fixture(fixture_file.read_text(encoding="utf-8"))
         missing = sorted(set(production) - set(fixture))
         extra = sorted(set(fixture) - set(production))
         assert not missing, (
