@@ -255,6 +255,22 @@ class LexiconDownloadManager(
     }
 
     /**
+     * Turn 4 cancel-race fix: stop the engine runner for [downloadId] SYNCHRONOUSLY, on the calling thread.
+     * [cancel]/[pause] used to only launch the row cancel/pause in a separate coroutine, so a held response
+     * arriving before that coroutine ran copied + committed, and the install then swapped in the new DB even
+     * though the state already read Cancelled (LexiconDownloadManagerTest:1040 failed on the same family as
+     * ModelDownloadManagerTest:791 on #208). [com.sovereign.lexiforge.ai.download.DownloadRuns.stop] sets the
+     * live stop signal immediately, so the engine's copy loop and commit gate abort instead of installing.
+     * The async row transition still runs afterwards and lands the row in CANCELLED/PAUSED. A no-op when no
+     * runner is registered. Callers only pass a non-null id, which implies the host is already built (the id
+     * is set after [controller.start]).
+     */
+    private fun stopEngineNow(downloadId: String?) {
+        if (downloadId == null) return
+        host.runs.stop(downloadId)
+    }
+
+    /**
      * SW-j5: cancels the in-flight lexicon download, if any.
      * The partials are deleted (the old behaviour — a cancelled lexicon
      * download never resumed) and the row is CANCELLED. The cancelled job
@@ -264,6 +280,8 @@ class LexiconDownloadManager(
     fun cancel() {
         val job = synchronized(jobLock) { currentJob } ?: return
         val id = synchronized(jobLock) { currentDownloadId }
+        // Synchronous stop first: the async controller.cancel below may land after a held response arrives.
+        stopEngineNow(id)
         if (id != null) {
             downloadScope.launch { runCatching { controller.cancel(id) } }
             // Synchronous part cleanup: the async controller.cancel above may
@@ -279,6 +297,8 @@ class LexiconDownloadManager(
     fun pause() {
         val job = synchronized(jobLock) { currentJob } ?: return
         val id = synchronized(jobLock) { currentDownloadId }
+        // Synchronous stop first, same race as [cancel].
+        stopEngineNow(id)
         if (id != null) downloadScope.launch { runCatching { controller.pause(id) } }
         if (!job.isActive) return
         job.cancel()

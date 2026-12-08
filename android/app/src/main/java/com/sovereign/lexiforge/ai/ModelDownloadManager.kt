@@ -178,6 +178,21 @@ class ModelDownloadManager internal constructor(
         }
     }
 
+    /**
+     * Turn 4 cancel-race fix: stop the engine runner for [downloadId] SYNCHRONOUSLY, on the calling thread.
+     * [cancel] used to only launch the row pause in a separate coroutine, so a held response arriving before
+     * that coroutine ran copied + committed — installing the file even though the state already read
+     * Cancelled (ModelDownloadManagerTest:791 failed 3/3 on #208). [com.sovereign.lexiforge.ai.download.DownloadRuns.stop]
+     * sets the live stop signal immediately, so the engine's copy loop and commit gate abort instead of
+     * installing. The async row transition (pause/cancel) still runs afterwards and lands the row in
+     * PAUSED/CANCELLED. A no-op when no runner is registered. Callers only pass a non-null id, which implies
+     * the host is already built (the id is set after [controller.start]).
+     */
+    private fun stopEngineNow(downloadId: String?) {
+        if (downloadId == null) return
+        host.runs.stop(downloadId)
+    }
+
     @Synchronized
     fun download(tier: GgufTier, requiredFreeMb: Long = requiredFreeMbFor(tier)) {
         downloadInternal(tier, shared = false, requiredFreeMb)
@@ -252,6 +267,7 @@ class ModelDownloadManager internal constructor(
         synchronized(jobLock) {
             val active = currentJob?.takeIf { it.isActive }
             if (active != null && currentTier != tier) {
+                stopEngineNow(currentDownloadId)
                 currentDownloadId?.let { id -> managerScope.launch { runCatching { controller.pause(id) } } }
                 active.cancel()
                 currentJob = null
@@ -551,6 +567,8 @@ class ModelDownloadManager internal constructor(
      * P4: cancel the in-flight download. The row is PAUSED (not cancelled) —
      * the `.part` is kept for resume, exactly as the old `currentCall?.cancel()`
      * did. The state publishes Cancelled; [resume] restarts the same row.
+     * The engine runner is stopped synchronously first (see [stopEngineNow]):
+     * a held response arriving after cancel must not copy + commit the file.
      */
     @Synchronized
     fun cancel() {
@@ -559,6 +577,7 @@ class ModelDownloadManager internal constructor(
         cancelRequestedAtMs.set(System.currentTimeMillis())
         val id = synchronized(jobLock) { currentDownloadId }
         val job = synchronized(jobLock) { currentJob }
+        stopEngineNow(id)
         if (id != null) managerScope.launch { runCatching { controller.pause(id) } }
         if (job == null || !job.isActive) {
             _state.value = DownloadState.Cancelled
@@ -621,6 +640,7 @@ class ModelDownloadManager internal constructor(
         val wasInFlightTarget = synchronized(jobLock) { currentTier?.fileName == fileName }
         if (wasInFlightTarget) {
             val id = synchronized(jobLock) { currentDownloadId }
+            stopEngineNow(id)
             if (id != null) managerScope.launch { runCatching { controller.pause(id) } }
             synchronized(jobLock) {
                 currentJob?.cancel()
