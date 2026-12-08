@@ -112,5 +112,72 @@ class AssetPackResourcesTest {
             assertEquals(dimensions.second, ByteBuffer.wrap(bytes, 20, 4).int)
         }
     }
+
+    @Test fun `splash theme wires the crest and the launcher drawable`() {
+        // P6 template layers 1 + 2: the Splash theme (parent
+        // Theme.SplashScreen) carries the system-splash icon/background and
+        // the layer-list windowBackground; the manifest puts MainActivity on
+        // it; MainActivity switches back to the app theme in onCreate.
+        val themes = xml(File(res, "values/themes.xml"))
+        val styles = themes.getElementsByTagName("style")
+        var splash: org.w3c.dom.Element? = null
+        for (i in 0 until styles.length) {
+            val style = styles.item(i) as org.w3c.dom.Element
+            if (style.getAttribute("name") == "Theme.SovereignLexiForge.Splash") splash = style
+        }
+        assertNotNull("Splash theme must exist", splash)
+        assertEquals("Theme.SplashScreen", splash!!.getAttribute("parent"))
+        val items = mutableMapOf<String, String>()
+        val children = splash.getElementsByTagName("item")
+        for (i in 0 until children.length) {
+            val item = children.item(i) as org.w3c.dom.Element
+            items[item.getAttribute("name")] = item.textContent.trim()
+        }
+        assertEquals("@drawable/splash_background", items["android:windowBackground"])
+        assertEquals("#0B0D12", items["windowSplashScreenBackground"])
+        assertEquals("@drawable/emblem_lexiforge_crest", items["windowSplashScreenAnimatedIcon"])
+        assertEquals("#0B0D12", items["windowSplashScreenIconBackgroundColor"])
+
+        // Layer-list: ObsidianBg base + the centred vector crest.
+        val layerList = xml(File(res, "drawable/splash_background.xml"))
+        assertEquals("layer-list", layerList.documentElement.tagName)
+        val solids = layerList.getElementsByTagName("solid")
+        assertEquals(1, solids.length)
+        assertEquals(
+            "#0B0D12",
+            solids.item(0).attributes.getNamedItemNS(androidNamespace, "color").nodeValue,
+        )
+        var crestItem = false
+        val layerItems = layerList.getElementsByTagName("item")
+        for (i in 0 until layerItems.length) {
+            val attrs = layerItems.item(i).attributes
+            if (attrs.getNamedItemNS(androidNamespace, "drawable")?.nodeValue == "@drawable/emblem_lexiforge_crest") {
+                crestItem = true
+                assertEquals("center", attrs.getNamedItemNS(androidNamespace, "gravity").nodeValue)
+            }
+        }
+        assertTrue("splash_background must centre the crest", crestItem)
+        val crest = xml(File(res, "drawable/emblem_lexiforge_crest.xml"))
+        assertEquals("vector", crest.documentElement.tagName)
+        assertTrue(crest.getElementsByTagName("path").length > 0)
+
+        // Manifest: MainActivity launches on the Splash theme.
+        val manifest = xml(File(main, "AndroidManifest.xml"))
+        val activities = manifest.getElementsByTagName("activity")
+        assertEquals(1, activities.length)
+        assertEquals(
+            "@style/Theme.SovereignLexiForge.Splash",
+            activities.item(0).attributes.getNamedItemNS(androidNamespace, "theme").nodeValue,
+        )
+
+        // MainActivity switches back to the app theme after
+        // installSplashScreen() captures the splash config and before
+        // super.onCreate().
+        val activitySrc = File(main, "java/com/sovereign/lexiforge/MainActivity.kt").readText()
+        val installAt = activitySrc.indexOf("installSplashScreen()")
+        val switchAt = activitySrc.indexOf("setTheme(R.style.Theme_SovereignLexiForge)")
+        val superAt = activitySrc.indexOf("super.onCreate(savedInstanceState)")
+        assertTrue(installAt >= 0 && switchAt > installAt && superAt > switchAt)
+    }
 }
 
