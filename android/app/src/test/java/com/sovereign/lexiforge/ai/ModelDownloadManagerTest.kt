@@ -4,6 +4,8 @@
 package com.sovereign.lexiforge.ai
 
 import android.content.Context
+import com.sovereign.lexiforge.ai.download.DiskFullDuringDownload
+import com.sovereign.lexiforge.ai.download.testEngineHostFactory
 import com.sovereign.lexiforge.data.lexicon.DownloadIntegrity
 import com.sovereign.lexiforge.data.lexicon.DownloadIntegrityTest
 import app.cash.turbine.test
@@ -35,7 +37,6 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 class ModelDownloadManagerTest {
@@ -92,6 +93,7 @@ class ModelDownloadManagerTest {
 
         val corruptBytes = DownloadIntegrityTest.ggufBytes(version = 1, extraBytes = 16)
         val manager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
             context = context,
             client = mockClient(corruptBytes, contentLength = corruptBytes.size.toLong()),
             freeStorageMb = { 10_000L },
@@ -114,6 +116,7 @@ class ModelDownloadManagerTest {
 
         // Chunked/unknown Content-Length (-1) with truncated payload must be rejected against tier expectedBytes.
         val failingManager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
             context = context,
             client = mockClient(truncated, contentLength = -1L),
             freeStorageMb = { 10_000L },
@@ -126,6 +129,7 @@ class ModelDownloadManagerTest {
 
         // Chunked/unknown Content-Length (-1) with exact tier expectedBytes & valid header installs atomically.
         val okManager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
             context = context,
             client = mockClient(fullValid, contentLength = -1L),
             freeStorageMb = { 10_000L },
@@ -149,6 +153,7 @@ class ModelDownloadManagerTest {
         val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
         val valid = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 40)
         val manager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
             context = context,
             client = mockClient(valid, contentLength = valid.size + 10L),
             freeStorageMb = { 10_000L },
@@ -168,6 +173,7 @@ class ModelDownloadManagerTest {
         // stay valid, so only the streamed SHA-256 can catch the tamper.
         val tampered = valid.copyOf().apply { this[30] = (this[30].toInt() xor 0xFF).toByte() }
         val manager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
             context = context,
             client = mockClient(tampered, contentLength = tampered.size.toLong()),
             freeStorageMb = { 10_000L },
@@ -196,6 +202,7 @@ class ModelDownloadManagerTest {
             every { DownloadIntegrity.validateGguf(any(), any()) } answers { callOriginal() }
             every { DownloadIntegrity.requireSha256(any(), any()) } answers { callOriginal() }
             val manager = ModelDownloadManager(
+                engineHostFactory = testEngineHostFactory(),
                 context = context,
                 client = mockClient(valid, contentLength = valid.size.toLong()),
                 freeStorageMb = { 10_000L },
@@ -221,6 +228,7 @@ class ModelDownloadManagerTest {
         val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
         val valid = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 40)
         val manager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
             context = context,
             client = mockClient(valid, contentLength = valid.size.toLong()),
             freeStorageMb = { 10_000L },
@@ -242,6 +250,7 @@ class ModelDownloadManagerTest {
     ): ModelDownloadManager {
         val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
         return ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
             context = context,
             client = blockingClient(valid, valid.size.toLong(), gate),
             freeStorageMb = { freeMb.get() },
@@ -290,7 +299,11 @@ class ModelDownloadManagerTest {
     @Test fun `delete rejects dot, dot-dot, empty, and path-shaped names`() {
         val filesDir = temporary.newFolder("model_delete_guard")
         val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
-        val manager = ModelDownloadManager(context = context, client = mockClient(ByteArray(0), 0L))
+        val manager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
+            context = context,
+            client = mockClient(ByteArray(0), 0L),
+        )
         // Plant a real model first so a misdirected delete would have a target.
         File(manager.modelDir, "keep.gguf").apply { writeText("x") }
         listOf("", ".", "..", "a/b", "a\\b", "model.gguf/..").forEach { name ->
@@ -338,6 +351,7 @@ class ModelDownloadManagerTest {
                     }
                     .build()
                 val manager = ModelDownloadManager(
+                    engineHostFactory = testEngineHostFactory(),
                     context = context,
                     client = client,
                     freeStorageMb = { 10_000L },
@@ -424,6 +438,7 @@ class ModelDownloadManagerTest {
         val half = full.size / 2
         partFile(modelsDir).writeBytes(full.copyOfRange(0, half))
         val manager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
             context = context,
             client = rangeClient(full),
             freeStorageMb = { 10_000L },
@@ -449,6 +464,7 @@ class ModelDownloadManagerTest {
         val other = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 7L, kvCount = 3L, extraBytes = 300_000)
         partFile(modelsDir).writeBytes(other.copyOfRange(0, other.size / 2))
         val manager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
             context = context,
             client = mockClient(full, contentLength = full.size.toLong()),
             freeStorageMb = { 10_000L },
@@ -471,6 +487,7 @@ class ModelDownloadManagerTest {
         val half = full.size / 2
         partFile(modelsDir).writeBytes(full.copyOfRange(0, half))
         val manager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
             context = context,
             client = rangeClient(full, dropTailBytes = 10),
             freeStorageMb = { 10_000L },
@@ -495,6 +512,7 @@ class ModelDownloadManagerTest {
         val served = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 40)
         partFile(modelsDir).writeBytes(served.copyOfRange(0, served.size / 2))
         val manager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
             context = context,
             client = rangeClient(served),
             freeStorageMb = { 10_000L },
@@ -519,6 +537,7 @@ class ModelDownloadManagerTest {
         partFile(modelsDir).writeBytes(full.copyOfRange(0, half))
         // 206 whose Content-Range claims to start at 0 while we resumed at half.
         val manager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
             context = context,
             client = rangeClient(full, contentRangeOverride = "bytes 0-${full.size - 1}/${full.size}"),
             freeStorageMb = { 10_000L },
@@ -548,6 +567,7 @@ class ModelDownloadManagerTest {
         val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
         val valid = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 40)
         val blocked = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
             context = context,
             client = mockClient(valid, contentLength = valid.size.toLong()),
             freeStorageMb = { 981L },
@@ -561,6 +581,7 @@ class ModelDownloadManagerTest {
         assertTrue((failure as DownloadState.Failed).message.contains("982"))
 
         val allowed = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
             context = context,
             client = mockClient(valid, contentLength = valid.size.toLong()),
             freeStorageMb = { 982L },
@@ -577,17 +598,20 @@ class ModelDownloadManagerTest {
         val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
         val modelsDir = File(filesDir, "models").apply { mkdirs() }
         val full = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 300_000)
-        // First free-space read (pre-flight) is ample; every later read
-        // reports a full disk, so the mid-write re-check trips.
-        val reads = AtomicInteger(0)
+        // P4: the mid-download disk-full check moved into the engine — the
+        // test host's space guard throws (simulating a full disk) at the
+        // first 1 KB check boundary, while the pre-flight stays ample.
         val manager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(
+                spaceGuard = { _, _, _ -> throw DiskFullDuringDownload("Disk filled during download") },
+                spaceCheckIntervalBytes = 1024L,
+            ),
             context = context,
             client = mockClient(full, contentLength = full.size.toLong()),
-            freeStorageMb = { if (reads.incrementAndGet() == 1) 10_000L else 0L },
+            freeStorageMb = { 10_000L },
             expectedBytesForTier = { full.size.toLong() },
             expectedSha256ForTier = { sha256Hex(full) },
             isNetworkMetered = { false },
-            spaceCheckIntervalBytes = 1024L,
         )
         manager.download(GgufTier.LITE, requiredFreeMb = 1)
         val terminal = awaitTerminal(manager)
@@ -605,6 +629,7 @@ class ModelDownloadManagerTest {
         val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
         val valid = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 40)
         val manager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
             context = context,
             client = mockClient(valid, contentLength = valid.size.toLong()),
             freeStorageMb = { 10_000L },
@@ -629,6 +654,7 @@ class ModelDownloadManagerTest {
         val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
         val valid = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 40)
         val manager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
             context = context,
             client = mockClient(valid, contentLength = valid.size.toLong()),
             freeStorageMb = { 10_000L },
@@ -652,6 +678,7 @@ class ModelDownloadManagerTest {
         val filesDir = temporary.newFolder("model_offline")
         val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
         val manager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
             context = context,
             client = mockClient(ByteArray(0), 0),
             freeStorageMb = { 10_000L },
@@ -679,6 +706,7 @@ class ModelDownloadManagerTest {
         every { store.hasGrant() } returns true
         coEvery { store.installVerifiedFile(any(), any(), any()) } returns mockk()
         return ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
             context = context,
             client = client,
             freeStorageMb = { 10_000L },
@@ -731,6 +759,7 @@ class ModelDownloadManagerTest {
         val bytes = DownloadIntegrityTest.ggufBytes(version = 3, extraBytes = 8)
         val gate = CountDownLatch(1)
         val manager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(),
             context = context,
             client = blockingClient(bytes, contentLength = bytes.size.toLong(), gate = gate),
             freeStorageMb = { 10_000L },
