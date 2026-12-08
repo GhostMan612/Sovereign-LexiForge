@@ -45,6 +45,7 @@ package com.sovereign.lexiforge.ai
 import kotlinx.coroutines.runBlocking
 import okhttp3.Headers
 import okhttp3.Interceptor
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -468,6 +469,8 @@ class OfflineCacheInterceptor(private val store: OfflineCacheStore) : Intercepto
     ): Response {
         val contentType = response.header("Content-Type", "*/*")!!
         val contentLength = response.header("Content-Length", "-1")!!.toLong()
+        // A successful response with no body has nothing to cache.
+        val body = response.body ?: return response
         val cacheDir = store.cacheDir
         cacheDir.mkdirs()
         val filePath = store.pathFor(request.url.toString(), lang, contentType).absolutePath
@@ -483,7 +486,7 @@ class OfflineCacheInterceptor(private val store: OfflineCacheStore) : Intercepto
             path = filePath,
             sha256 = "",
         )
-        val cacheWritingSource = CacheWritingSource(response.body.source(), sink, entry, request, response)
+        val cacheWritingSource = CacheWritingSource(body.source(), sink, entry, request, response)
         return response.newBuilder()
             .body(CacheWritingResponseBody(cacheWritingSource, contentType, contentLength))
             .build()
