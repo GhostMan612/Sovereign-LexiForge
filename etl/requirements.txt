@@ -11,7 +11,7 @@
 # has none of these installed, so nothing there was pinned from; pytest
 # itself is pinned in requirements-dev.txt to 9.2.0, matching that venv.
 # To re-pin: repeat the fresh-venv install + freeze, and run the ETL suite.
-wn==1.1.1
-wordfreq==3.1.1
+wn==1.1.1  # LC-m13: MIT (Copyright (c) 2020 Michael Wayne Goodman); accesses Open English WordNet data (CC-BY 4.0).
+wordfreq==3.1.1  # LC-m13: Apache-2.0 (code); Zipf-rank data CC BY-SA 4.0 — see THIRD_PARTY_LICENSES.md §5.
 pyphen==0.19.0  # LC-P9 (LC-D2): license election — LGPL-2.1-or-later (of GPL-2.0-or-later OR LGPL-2.1-or-later OR MPL-1.1). Build-time only.
 

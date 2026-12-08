@@ -43,5 +43,38 @@
   "play_store": [
     "play_store/play_store_icon_512x512.png",
     "play_store/play_store_feature_graphic_1024x500.png"
-  ]
+  ],
+  "provenance": {
+    "note": "LC-m3: per-class source/license for the pack. 'generated' means produced in-repo by the named script (MIT, repo license); 'supplied' means it arrived with the visual asset pack and its author/license is not recorded in-repo — LC-m3 stays open for those.",
+    "era_crests": {
+      "source": "supplied — Sovereign LexiForge visual asset pack (PR #45), master-owned",
+      "license": "unrecorded (LC-m3 open)",
+      "detail": "Android vector resources. NOT the output of etl/generate_visual_assets.py: that generator is archived and would overwrite these with legacy procedural art if forced (see its main())."
+    },
+    "adaptive_launcher": {
+      "source": "supplied — Sovereign LexiForge visual asset pack (PR #45), master-owned",
+      "license": "unrecorded (LC-m3 open)"
+    },
+    "emblem": {
+      "source": "supplied — Sovereign LexiForge visual asset pack (PR #45), master-owned",
+      "license": "unrecorded (LC-m3 open)"
+    },
+    "screens_and_backgrounds": {
+      "source": "supplied bitmaps — Sovereign LexiForge visual asset pack",
+      "license": "unrecorded (LC-m3 open)"
+    },
+    "play_store": {
+      "source": "supplied bitmaps — Sovereign LexiForge visual asset pack",
+      "license": "unrecorded (LC-m3 open)"
+    },
+    "fonts": {
+      "source": "bundled typefaces — Inter 3.019, Noto Serif 2.004, Noto Sans Mono 2.006",
+      "license": "SIL Open Font License 1.1 (see android/app/src/main/assets/licenses/fonts-OFL-1.1.txt)"
+    },
+    "sfx_cues": {
+      "source": "generated in-repo by etl/generate_audio_assets.py (numpy synthesis + ffmpeg libvorbis encode, manifests/tcs_audio_manifest.json)",
+      "license": "MIT (repo license)",
+      "detail": "Six cues in android/app/src/main/res/raw/ (sfx_word_open, sfx_node_bloom, sfx_pin_snap, sfx_syllable_tick, sfx_voice_wake, sfx_voice_done). Regeneration verified 2026-12-08: 4/6 reproduce PCM-identically from the current script + imageio-ffmpeg 0.8.2 (ffmpeg 9.0.2); sfx_word_open and sfx_pin_snap differ in decoded PCM (both use the seeded noise click — the synthesis has changed since the shipped files were generated, or they were hand-tweaked; numpy-version drift ruled out: identical PCM across numpy 2.4.6/2.5.5). LC-m3 stays open for those two cues' exact provenance."
+    }
+  }
 }

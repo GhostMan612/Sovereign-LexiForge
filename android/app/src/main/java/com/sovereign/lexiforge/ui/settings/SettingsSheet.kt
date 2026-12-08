@@ -574,7 +574,7 @@ fun SettingsSheet(
                         Text("CPU features: ${spec.cpuFeatures.joinToString(", ")}", color = InkMuted)
                     }
                     Spacer(Modifier.height(8.dp))
-                    Text("Recommended: ${spec.tier.label} — ${spec.tier.description}", color = LivingGold)
+                    Text("Recommended: ${spec.tier.label} — ${spec.tier.description} — ${spec.tier.license}", color = LivingGold)
                     Spacer(Modifier.height(8.dp))
                     // Shared GGUF store (spec §2, §10): one .Sovereign_GGUFs
                     // folder shared by every Sovereign app. Models download

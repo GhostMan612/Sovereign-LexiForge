@@ -1113,6 +1113,40 @@ def test_b02_record_input_provenance(tmp_path):
     conn.close()
 
 
+def test_b02_record_input_provenance_writes_license_rows(tmp_path):
+    # LC-M4 / LC-P4: per-source license terms reach the artifact as
+    # `etl_license:<name>` db_meta rows (plain strings).
+    kaikki = tmp_path / "kaikki-sample.jsonl"
+    kaikki.write_bytes(b"kaikki bytes")
+    cmu = tmp_path / "cmudict.dict"
+    cmu.write_bytes(b"cmu bytes")
+    conn = _b02_conn(tmp_path)
+    builder.record_input_provenance(
+        conn,
+        [("kaikki", kaikki), ("cmudict", cmu)],
+        pinned={},
+        extra={"oewn": "oewn:2024"},
+    )
+    meta = dict(conn.execute("SELECT key, value FROM db_meta"))
+    assert meta["etl_license:kaikki"] == "CC BY-SA 4.0 + GFDL 1.3"
+    assert meta["etl_license:cmudict"] == "BSD-2-Clause"
+    assert meta["etl_license:oewn"] == "CC-BY 4.0"
+    conn.close()
+
+
+def test_b02_record_source_licenses_warns_on_unknown_name(tmp_path, capsys):
+    # An unmapped source name gets no row and a loud warning — never a
+    # silent omission, never a failed build (staged names are
+    # operator-supplied).
+    conn = _b02_conn(tmp_path)
+    builder.record_source_licenses(conn, ["kaikki", "mystery-corpus"])
+    meta = dict(conn.execute("SELECT key, value FROM db_meta"))
+    assert meta["etl_license:kaikki"] == "CC BY-SA 4.0 + GFDL 1.3"
+    assert "etl_license:mystery-corpus" not in meta
+    assert "mystery-corpus" in capsys.readouterr().out
+    conn.close()
+
+
 def test_b02_build_main_records_provenance(tmp_path, monkeypatch):
     # OE-M4 end to end: builder.main() records the legacy inputs.
     out = tmp_path / "lexicon.db"
@@ -1205,3 +1239,224 @@ def test_b04_lexicon_indexes_drop_redundant_etym_child():
     # count is pinned by test_shipped_index_inventory_is_fourteen.
     assert len(builder.LEXICON_INDEXES) == 14
     assert not any("idx_etym_child" in ddl for ddl in builder.LEXICON_INDEXES)
+
+
+# ---------------------------------------------------------------- C2-B17
+# SQ-m6 for slim_from_full: the derivation connection opens with
+# isolation_level=None (autocommit) so every write rides an explicit
+# transaction (apply_mobile_slim opens BEGIN IMMEDIATE up front;
+# finalize_db commits its own phases). SQ-m7 for slim was already safe
+# (.tmp + replace, DP-P1) — no change; the seed half is in test_seed_db.py.
+
+
+def test_b17_slim_from_full_uses_explicit_transaction(tmp_path, monkeypatch):
+    import slim_from_full
+
+    seen: list[str] = []
+    opened: dict[str, object] = {}
+    real_connect = sqlite3.connect
+
+    def traced(path, *args, **kwargs):
+        conn = real_connect(path, *args, **kwargs)
+        opened[str(path)] = conn.isolation_level
+        conn.set_trace_callback(seen.append)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", traced)
+    seed = build(pipeline.HERE / "schema.sql", tmp_path / "full.db")
+    out = tmp_path / "slim.db"
+    monkeypatch.setattr(sys, "argv", ["slim_from_full.py", "--full", str(seed), "--out", str(out)])
+    slim_from_full.main()
+    assert opened[str(tmp_path / "slim.db.tmp")] is None
+    assert "BEGIN IMMEDIATE" in seen
+
+
+# ---------------------------------------------------------------- C2-B21
+# DP-M4 (manifest pass-through), DP-m5 (slim equivalence), DP-m9
+# (sqlite_version probe), OE-m8 (fetcher User-Agent).
+
+
+def test_b21_download_sends_product_user_agent(tmp_path, monkeypatch):
+    # OE-m8: the fetcher used to send bare urlopen() requests with no
+    # User-Agent (default "Python-urllib/3.x"). The header must name the
+    # product, matching HttpClients.USER_AGENT on the Android side.
+    monkeypatch.setattr(pipeline, "RAW", tmp_path)
+    seen: dict[str, str] = {}
+    payload = gzip.compress(b"valid corpus\n" * 100)
+
+    def fake_urlopen(request, *args, **kwargs):
+        seen["user-agent"] = request.get_header("User-agent")
+        return response(payload)
+
+    monkeypatch.setattr(pipeline.urllib.request, "urlopen", fake_urlopen)
+    pipeline.download("corpus.gz", "https://example.invalid/corpus.gz")
+    assert seen["user-agent"] == pipeline.FETCH_USER_AGENT == "Sovereign-LexiForge-ETL/0.2.0-alpha"
+
+
+def test_b21_report_prints_sqlite_versions(tmp_path, monkeypatch, capsys):
+    # DP-m9: the report names the SQLite actually executing the probe
+    # queries — runtime library version and the python module's linked
+    # version. They agree in CPython; a mismatch would mean the probe
+    # ran against a different SQLite than the module reports.
+    prepare_report(tmp_path, monkeypatch, 0)
+    pipeline.report()
+    out = capsys.readouterr().out
+    assert f"sqlite: runtime {sqlite3.sqlite_version} (python sqlite3 {sqlite3.sqlite_version})" in out
+    conn = sqlite3.connect(tmp_path / "probe.db")
+    runtime, module = pipeline.sqlite_versions(conn)
+    assert runtime == module == sqlite3.sqlite_version
+    assert runtime
+    conn.close()
+
+
+def test_b21_fetch_passes_input_manifest_to_build(tmp_path, monkeypatch):
+    # DP-M4: --input-manifest must reach the build_lexicon.py command
+    # (which verifies it before ingesting, B02) — previously the
+    # fetcher never passed one through, so a fetched build ingested
+    # whatever the mirrors served, pinned by nothing.
+    monkeypatch.setattr(pipeline, "RAW", tmp_path)
+    manifest = tmp_path / "inputs.json"
+    manifest.write_text("{}", encoding="utf-8")
+    commands: list[list[str]] = []
+    monkeypatch.setattr(pipeline, "download", lambda name, url: tmp_path / name)
+    monkeypatch.setattr(pipeline, "run_checked", lambda cmd, *a, **kw: commands.append(list(cmd)))
+    monkeypatch.setattr(pipeline, "report", lambda: None)
+    monkeypatch.setattr(pipeline, "gzip_db", lambda: None)
+    monkeypatch.setattr(sys, "argv", [
+        "fetch_and_build_full.py", "--input-manifest", str(manifest),
+    ])
+    pipeline.main()
+    build_cmds = [cmd for cmd in commands if any("build_lexicon.py" in part for part in cmd)]
+    assert len(build_cmds) == 1
+    assert "--input-manifest" in build_cmds[0]
+    assert build_cmds[0][build_cmds[0].index("--input-manifest") + 1] == str(manifest)
+    # And without the flag the build command carries no manifest arg.
+    commands.clear()
+    monkeypatch.setattr(sys, "argv", ["fetch_and_build_full.py"])
+    pipeline.main()
+    build_cmds = [cmd for cmd in commands if any("build_lexicon.py" in part for part in cmd)]
+    assert len(build_cmds) == 1
+    assert "--input-manifest" not in build_cmds[0]
+
+
+def test_b21_mobile_slim_build_stamps_profile(tmp_path, monkeypatch):
+    # DP-m5 (fix pin): the staged --mobile-slim build must stamp
+    # db_meta profile='mobile-slim', the same row slim_from_full.py
+    # writes — otherwise the two slim paths ship DBs that differ in
+    # db_meta.
+    cmu = tmp_path / "cmu.dict"
+    cmu.write_text("", encoding="utf-8")
+    out = tmp_path / "lexicon.db"
+    monkeypatch.setitem(
+        sys.modules, "wordfreq",
+        SimpleNamespace(zipf_frequency=lambda word, lang: 5.0),
+    )
+    monkeypatch.setattr(sys, "argv", [
+        "build_lexicon.py",
+        "--kaikki", str(_heart_jsonl(tmp_path)),
+        "--cmudict", str(cmu),
+        "--schema", str(pipeline.HERE / "schema.sql"),
+        "--out", str(out),
+        "--skip-oewn",
+        "--allow-no-wordfreq",
+        "--min-syllable-coverage", "0",
+        "--mobile-slim",
+    ])
+    builder.main()
+    conn = sqlite3.connect(out)
+    assert conn.execute("SELECT value FROM db_meta WHERE key = 'profile'").fetchone()[0] == "mobile-slim"
+    conn.close()
+
+
+def _b21_slim_fixture_conn(tmp_path, name):
+    # Four words: one top-ranked, one kept by phonetics, one kept as an
+    # explicit extra, one dropped — with edges/morphemes/etymology rows
+    # touching the dropped word so pruning is observable. Every word
+    # with a phonetics row carries syllable_text, so the staged path's
+    # 85% syllable-coverage gate passes (2/2 = 100%).
+    conn = sqlite3.connect(tmp_path / name)
+    conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
+    conn.executemany(
+        "INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank, syllable_text) VALUES (?, ?, ?, 'noun', ?, ?)",
+        [
+            (1, "common", "common", 10, "com·mon"),
+            (2, "phonetic", "phonetic", 500000, "pho·net·ic"),
+            (3, "extra", "extra", 600000, "ex·tra"),
+            (4, "dropped", "dropped", 900000, "dropped"),
+        ],
+    )
+    for wid, lemma in [(1, "common"), (2, "phonetic"), (3, "extra"), (4, "dropped")]:
+        conn.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (?, 0, ?)", (wid, f"def {lemma}"))
+    for wid, arpabet in [
+        (1, "K AA1 M AH0 N"),
+        (2, "F AH0 N EH1 T IH0 K"),
+    ]:
+        conn.execute(
+            """INSERT INTO phonetics
+               (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset)
+               VALUES (?, 0, ?, 'EH T IH K', 'EH T IH K', 'AH EH IH', 'EH IH', 'K', 'F')""",
+            (wid, arpabet),
+        )
+    conn.execute("INSERT INTO ontology_edges VALUES (1, 4, 'SYN', 'wikt')")
+    conn.execute("INSERT INTO doublet_pairs VALUES (1, 4, 'shared')")
+    conn.execute("INSERT INTO morphemes (id, form, kind) VALUES (1, 'drop-', 'root')")
+    conn.execute("INSERT INTO word_morphemes VALUES (4, 1, 0)")
+    conn.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (10, 'en', 'Modern English', 'dropped', NULL, 4)")
+    conn.execute("INSERT INTO etymology_nodes (id, lang_code, era_label, lemma, gloss, word_id) VALUES (11, 'ine-pro', 'Proto-Indo-European', '*dhrebh-', 'drop', NULL)")
+    conn.execute("INSERT INTO etymology_edges VALUES (10, 11, 'inh')")
+    conn.commit()
+    return conn
+
+
+def _b21_slim_snapshot(conn):
+    snap = {
+        "words": sorted(row[0] for row in conn.execute("SELECT lemma FROM words")),
+        "etym_node_10_word": conn.execute("SELECT word_id FROM etymology_nodes WHERE id = 10").fetchone()[0],
+        # built_at (timestamp) and db_size_bytes (page layout) are
+        # run-dependent, not content — excluded; everything else in
+        # db_meta must match exactly.
+        "db_meta": dict(conn.execute(
+            "SELECT key, value FROM db_meta WHERE key NOT IN ('built_at', 'db_size_bytes')"
+        )),
+    }
+    for table in ("senses", "phonetics", "ontology_edges", "doublet_pairs",
+                  "word_morphemes", "etymology_nodes", "etymology_edges", "pie_roots"):
+        snap[table] = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+    return snap
+
+
+def test_b21_slim_paths_produce_identical_artifacts(tmp_path):
+    # DP-m5 (equivalence): the staged --mobile-slim build and the
+    # slim_from_full.py derivation run the same filter over the same
+    # full DB — the shipped artifacts must be identical. The staged
+    # sequence mirrors run_staged_build (apply_mobile_slim with the
+    # default top_ranked, finalize_db with the staged 85.0 coverage
+    # gate, then the profile stamp); the derivation sequence mirrors
+    # slim_from_full.main (copy is incidental — the source is preserved
+    # — then apply_mobile_slim, finalize_db with the gate unset, then
+    # the profile stamp).
+    conn_a = _b21_slim_fixture_conn(tmp_path, "a.db")
+    builder.apply_mobile_slim(conn_a, top_ranked=1, extra_words=("extra",))
+    builder.finalize_db(conn_a, 85.0)
+    conn_a.execute("INSERT OR REPLACE INTO db_meta VALUES ('profile', 'mobile-slim')")
+    conn_a.commit()
+    snap_a = _b21_slim_snapshot(conn_a)
+    conn_a.close()
+
+    conn_b = _b21_slim_fixture_conn(tmp_path, "b.db")
+    builder.apply_mobile_slim(conn_b, top_ranked=1, extra_words=("extra",))
+    builder.finalize_db(conn_b)
+    conn_b.execute("INSERT OR REPLACE INTO db_meta VALUES ('profile', 'mobile-slim')")
+    conn_b.commit()
+    snap_b = _b21_slim_snapshot(conn_b)
+    conn_b.close()
+
+    assert snap_a["words"] == ["common", "extra", "phonetic"]
+    assert snap_a == snap_b
+    assert snap_a["db_meta"]["profile"] == "mobile-slim"
+    assert snap_a["db_meta"]["word_count"] == "3"
+    assert snap_a["ontology_edges"] == 0
+    assert snap_a["doublet_pairs"] == 0
+    assert snap_a["word_morphemes"] == 0
+    assert snap_a["etym_node_10_word"] is None
+    assert snap_a["pie_roots"] == 1
