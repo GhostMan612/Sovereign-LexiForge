@@ -687,6 +687,30 @@ def test_finalize_db_creates_covering_edge_indexes(tmp_path):
     conn.close()
 
 
+# PF-m12: finalize_db() runs PRAGMA optimize after ANALYZE, so the built
+# DB carries query-planner stats the app's planner can use.
+def test_finalize_db_populates_query_planner_stats(tmp_path):
+    conn = sqlite3.connect(tmp_path / "stats.db")
+    conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
+    conn.executemany(
+        "INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (?, ?, ?, 'noun', ?)",
+        [(i, f"w{i}", f"w{i}", i) for i in range(1, 101)],
+    )
+    conn.executemany(
+        "INSERT INTO senses (word_id, sense_order, definition) VALUES (?, 0, 'def')",
+        [(i,) for i in range(1, 101)],
+    )
+    builder.finalize_db(conn)
+    # ANALYZE + PRAGMA optimize leave planner stats behind; a build that
+    # skipped them would ship an empty sqlite_stat1 and force the planner
+    # to guess at index-vs-scan costs.
+    assert conn.execute("SELECT COUNT(*) FROM sqlite_stat1").fetchone()[0] > 0
+    assert conn.execute(
+        "SELECT COUNT(*) FROM sqlite_stat1 WHERE tbl = 'words'"
+    ).fetchone()[0] >= 1
+    conn.close()
+
+
 # DP-P1: atomic build output — a failed build leaves the previous DB alone.
 def test_build_main_leaves_previous_db_untouched_on_mid_build_failure(tmp_path, monkeypatch):
     out = tmp_path / "lexicon.db"
