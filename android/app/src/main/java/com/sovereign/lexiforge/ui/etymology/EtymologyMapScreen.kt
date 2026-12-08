@@ -329,6 +329,15 @@ fun EtymologyMapScreen(
             fontWeight = FontWeight.Bold,
             modifier = Modifier.align(Alignment.CenterHorizontally).padding(12.dp),
         )
+        // OE-M5: a * form is a scholarly reconstruction, not an attested
+        // word — the map shows reconstructions alongside attested forms,
+        // so the legend states the distinction the nodes themselves do not.
+        Text(
+            "* marks a reconstructed form — scholarly reconstruction, not an attested word.",
+            color = InkMuted,
+            fontSize = 12.sp,
+            modifier = Modifier.align(Alignment.CenterHorizontally).padding(horizontal = 16.dp),
+        )
         if (showLoading) Text("Tracing lineage…", color = InkMuted, modifier = Modifier.padding(horizontal = 16.dp))
         errorMessage?.let { Text(it, color = InkMuted, modifier = Modifier.padding(horizontal = 16.dp)) }
 

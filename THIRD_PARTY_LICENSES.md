@@ -52,17 +52,26 @@ with Qwen" / "Improved using Qwen" display when outputs train or improve a
 distributed model) has no counterpart in the app today — it binds only if
 the app's outputs are used to train or improve a distributed model.
 
+The tier licenses are also surfaced in-app at the model-download screen
+(`GgufTier.license` in `ModelCatalog.kt`, shown in the "Recommended"
+line — LC-M1), so the PRO restriction is visible at the point of
+download, not only here.
+
 ## 2. Native code (built into the APK)
 
 | Component | Pin | License | Source |
 |---|---|---|---|
-| llama.cpp | FetchContent `GIT_TAG b1b770d90d94cad9e9ea5b993bdbc383a522fb28` (`android/app/src/main/cpp/CMakeLists.txt`) — full commit SHA, resolves tag `v1.0.0-b12359-b1b770d` (verified live via the GitHub API at apply time; closes the LC-M3 pin half) | MIT — © 2023-2024 The ggml authors | https://github.com/ggml-org/llama.cpp |
+| llama.cpp | FetchContent `GIT_TAG b1b770d90d94cad9e9ea5b993bdbc383a522fb28` (`android/app/src/main/cpp/CMakeLists.txt`) — full commit SHA, resolves tag `v1.0.0-b12359-b1b770d` (verified live via the GitHub API at apply time; closes the LC-M3 pin half) | MIT — © 2023-2026 The ggml authors | https://github.com/ggml-org/llama.cpp |
 | Bundled SQLite (via `androidx.sqlite:sqlite-bundled:2.6.2`) | SQLite **3.50.1** (verified from the published AAR; not 3.46.0) | Public Domain | https://sqlite.org |
 
 The llama.cpp LICENSE lives only in the Gradle build directory at
 configure time; this file is the in-repo record of its MIT terms and
-copyright line. The fetch is pinned by full commit SHA (see the row above),
-so the fetched source is bit-identical by construction.
+copyright line. The full text is vendored at
+`android/app/src/main/assets/licenses/llama.cpp-MIT.txt`, copied
+verbatim from the LICENSE at the pinned commit (verified live via the
+GitHub API 2026-12-08 — LC-M3 MIT half closed). The fetch is pinned by
+full commit SHA (see the row above), so the fetched source is
+bit-identical by construction.
 
 ## 3. Android / Kotlin dependencies (Gradle, `android/app/build.gradle.kts`)
 
@@ -71,7 +80,7 @@ KSP 2.2.10-2.0.2) are Apache-2.0.
 
 | Dependency | Version | License |
 |---|---|---|
-| `androidx.compose:compose-bom` | 2025.01.00 | Apache-2.0 — the five BOM-resolved artifacts (`ui`, `ui-graphics`, `ui-tooling-preview`, `material3`, `material-icons-extended`) carry no version in-repo; their exact versions are tool-resolved (LC-m7) |
+| `androidx.compose:compose-bom` | 2025.01.00 | Apache-2.0 — BOM-resolved versions, verified live from the Google Maven POM 2026-12-08 (LC-m7): `ui` 1.7.6, `ui-graphics` 1.7.6, `ui-tooling-preview` 1.7.6, `material3` 1.3.1, `material-icons-extended` 1.7.6, `ui-tooling` (debug only) 1.7.6 |
 | `androidx.core:core-ktx` | 1.15.0 | Apache-2.0 |
 | `androidx.core:core-splashscreen` | 1.0.1 | Apache-2.0 |
 | `androidx.tracing:tracing-ktx` | 1.3.0 | Apache-2.0 |
@@ -97,7 +106,7 @@ for this hand-written inventory.
 | `junit:junit` | 4.13.2 | EPL-1.0 — test-only; no distribution obligation in the APK |
 | `io.mockk:mockk` | 1.13.12 | Apache-2.0 |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-test` | 1.9.0 | Apache-2.0 |
-| `org.json:json` | 20240303 | Public Domain (per the 20240303 POM; the historical JSON License — "Good, not Evil" — does not appear in it). Test-classpath only: main-source `org.json` imports resolve against `android.jar`. The jar-embedded LICENSE text was not inspected — one read closes LC-m2. |
+| `org.json:json` | 20240303 | Public Domain (per the 20240303 POM; the historical JSON License — "Good, not Evil" — does not appear in it). Test-classpath only: main-source `org.json` imports resolve against `android.jar`. The jar itself (78,332 bytes, 42 files) contains no embedded LICENSE/NOTICE/COPYING file (inspected 2026-12-08 — LC-m2 closed); the POM declares Public Domain with the license URL https://github.com/stleary/JSON-java/blob/master/LICENSE, and the jar MANIFEST's `Bundle-License` points to the same URL. |
 | `com.squareup.okhttp3:mockwebserver` | 4.12.0 | Apache-2.0 |
 | `org.xerial:sqlite-jdbc` | 3.46.1.3 | Apache-2.0 |
 
@@ -115,11 +124,30 @@ Summary of directs:
 | `Pillow` | 13.0.0 | MIT-CMU (dev) |
 | `numpy` | 2.4.6 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 (dev) |
 | `soundfile` | 0.14.0 | BSD-3-Clause (dev) |
-| `imageio-ffmpeg` | 0.8.2 | BSD-2-Clause (package) + LGPL FFmpeg binary, build-host only (dev) |
+| `imageio-ffmpeg` | 0.8.2 | BSD-2-Clause (package) + **GPL-3.0 FFmpeg binary**, build-host only (dev) |
 
-The QLoRA training set (`torch`, `transformers`, `peft`, `trl`,
-`datasets`, `bitsandbytes`, `accelerate`) is unversioned and unrecorded —
-LC-m6 / LC-P11 owns the pinning. No AGPL anywhere. No CC-BY-NC anywhere.
+The imageio-ffmpeg binary's license class was corrected 2026-12-08
+(LC-m12): the 0.8.2 wheel ships ffmpeg 9.0.2 built with
+`--enable-gpl --enable-version3` (GPL-3.0), verified live via
+`ffmpeg -buildconf` — the earlier "LGPL FFmpeg binary" record was
+wrong. The binary is build-host only (it encodes the SFX OGGs in
+`etl/generate_audio_assets.py`); it is never shipped in the APK, and
+a GPL tool's output is not a GPL derivative, so the class changes
+nothing about the shipped artifacts — it only has to be recorded
+correctly. Pinned by a change-detector test in
+`etl/test_generate_audio_assets.py` (`test_bundled_ffmpeg_license_class_is_gpl`),
+which fails if a future imageio-ffmpeg version ships a
+differently-licensed binary. (pip-licenses sees BSD-2-Clause for the
+package itself; the GPL binary is a separate, manually verified
+record.)
+
+The QLoRA training set is pinned in `etl/requirements-train.txt`
+(LC-m6 / LC-P11): torch 2.15.0, transformers 5.27.0, peft 0.22.0,
+trl 1.19.0, datasets 5.2.0, bitsandbytes 0.50.2, accelerate 1.16.0
+(latest on PyPI 2026-12-08, mutually compatible per the declared
+ranges; training-only, CUDA host — no CI job installs it, and the pins
+are PyPI-metadata resolution, NOT install-verified — see the file
+header). No AGPL anywhere. No CC-BY-NC anywhere.
 
 ## 5. Lexicon data (ETL inputs → bundled `lexicon.db`)
 
@@ -133,31 +161,44 @@ LC-m6 / LC-P11 owns the pinning. No AGPL anywhere. No CC-BY-NC anywhere.
 The shipped lexicon's `db_meta` records `built_at`, `schema_version`,
 `word_count`, plus `etl_source:*` provenance rows (input name, format,
 SHA-256, entry count — written by `build_lexicon.py`
-`record_input_provenance` since C2-B02) — source identity and version now
-reach the artifact; per-source license terms still do not (LC-P4 owns
-that half; LC-M5's provenance half is closed by the B02 rows).
+`record_input_provenance` since C2-B02) — and, since C2-B22,
+`etl_license:<name>` rows carrying each source's license terms
+(written by `record_source_licenses`, called from both the staged and
+legacy provenance writers — LC-M4 / LC-P4 closed: source identity,
+version, AND license terms now reach the artifact).
 
 ## 6. Fonts (bundled, in-APK attribution already landed)
 
 | Family | License | Notes |
 |---|---|---|
 | Inter 3.019 (Regular, Medium, SemiBold, Bold) | SIL Open Font License 1.1 | © 2016-2020 The Inter Project Authors. Full text packaged at `android/app/src/main/assets/licenses/fonts-OFL-1.1.txt`, readable in-app via Settings → Appearance → "Font licenses". |
-| Noto Serif, Noto Sans Mono (© 2015 Google LLC) | SIL Open Font License 1.1 | Same packaged notice. Noto version numbers unstated in the notice; no Reserved Font Name declared for either family (LC-m1 / LC-P12 owns the hardening). |
+| Noto Serif 2.004, Noto Sans Mono 2.006 (© 2015 Google LLC) | SIL Open Font License 1.1 | Same packaged notice. Versions read from the bundled files' name tables (LC-m1, 2026-12-08); no Reserved Font Name declared for either family (verified against the upstream OFL texts — LC-m1 / LC-P12 closed). |
 
 ## 7. Visual + audio assets
 
 - **Supplied bitmaps** (splash / loading / backgrounds / emblem / launcher
-  PNGs, Play Store graphics) and the **six SFX cues** in `res/raw/`
-  (`sfx_word_open`, `sfx_node_bloom`, `sfx_pin_snap`,
-  `sfx_syllable_tick`, `sfx_voice_wake`, `sfx_voice_done`): supplied in
-  the Sovereign LexiForge visual asset pack; **no source, author, or
-  license is recorded in-repo** (LC-m3 — open). The vectors and SFX
-  generation scripts are procedural and hand-authored
-  (`etl/generate_visual_assets.py`, `etl/generate_audio_assets.py`).
-  If the pack was authored in-house the record is a one-line statement
-  away; if any bitmap is third-party, the exposure is unquantified.
-- **Era crests** (`res/drawable/crest_*.xml`): Android vector resources
-  authored for this app.
+  PNGs, Play Store graphics) and the **era crests** (`res/drawable/crest_*.xml`,
+  adaptive launcher): supplied in the Sovereign LexiForge visual asset
+  pack (PR #45, master-owned); **no author or license is recorded
+  in-repo** (LC-m3 — open for the bitmaps and crests). Per-class
+  provenance is recorded in `docs/assets-pack-13-manifest.json`
+  ("provenance"). Note the crests are NOT the output of
+  `etl/generate_visual_assets.py` — that generator is archived and
+  would overwrite them with legacy procedural art if forced.
+- **Six SFX cues** in `res/raw/` (`sfx_word_open`, `sfx_node_bloom`,
+  `sfx_pin_snap`, `sfx_syllable_tick`, `sfx_voice_wake`, `sfx_voice_done`):
+  synthesized in-repo by `etl/generate_audio_assets.py` (numpy synthesis
+  + ffmpeg libvorbis encode, MIT). Regeneration verified 2026-12-08:
+  4/6 reproduce PCM-identically from the current script +
+  imageio-ffmpeg 0.8.2 (ffmpeg 9.0.2); `sfx_word_open` and
+  `sfx_pin_snap` differ in decoded PCM (both use the seeded noise
+  click; numpy-version drift ruled out — identical PCM across numpy
+  2.4.6/2.5.5 — so the synthesis changed since the shipped files were
+  generated, or they were hand-tweaked). LC-m3 stays open for those
+  two cues' exact provenance. The generator itself was fixed in the
+  same pass: its ffmpeg temp file must end in `.ogg` (ffmpeg 9 cannot
+  infer the muxer from a `.ogg.tmp` name), or regeneration fails
+  outright.
 
 ## 8. What this file does not cover
 

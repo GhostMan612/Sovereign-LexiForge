@@ -2,7 +2,10 @@
 
 Record of every Python package the ETL installs, with its license. Closes
 LC-m13 (`wn` was UNVERIFIED — it is MIT) and LC-m12 (the imageio-ffmpeg
-FFmpeg binary is recorded as LGPL, build-host only).
+FFmpeg binary is recorded as GPL-3.0, build-host only — corrected
+2026-12-08 from the earlier LGPL record, which was wrong: the 0.8.2
+wheel's ffmpeg 9.0.2 is built with `--enable-gpl --enable-version3`,
+verified live via `ffmpeg -buildconf`).
 
 Method: licenses verified against PyPI metadata on 2026-12-06 for the exact
 versions pinned in `etl/requirements.txt` / `etl/requirements-dev.txt`
@@ -23,7 +26,7 @@ verified is marked UNVERIFIED, not assigned one.
 | `Pillow` | 13.0.0 | MIT-CMU | Dev only (visual-asset generation). |
 | `numpy` | 2.4.6 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | Dev only. Pinned to 2.4.6, not the 2.5.x a 3.12 venv resolves — CI runs Python 3.11. |
 | `soundfile` | 0.14.0 | BSD-3-Clause | Dev only (audio-asset generation). |
-| `imageio-ffmpeg` | 0.8.2 | BSD-2-Clause (package) + **LGPL FFmpeg binary** | Dev only. The package itself is BSD-2-Clause. Its wheels ship a static FFmpeg executable (LGPL configuration, no `--enable-gpl` verification exists — LC-m12). The binary is **build-host only**: `etl/generate_audio_assets.py` shells out to it at asset-generation time; it is never shipped in the APK. |
+| `imageio-ffmpeg` | 0.8.2 | BSD-2-Clause (package) + **GPL-3.0 FFmpeg binary** | Dev only. The package itself is BSD-2-Clause. Its wheels ship a static FFmpeg executable (ffmpeg 9.0.2, `--enable-gpl --enable-version3`, verified via `ffmpeg -buildconf` 2026-12-08 — LC-m12). Pinned by a change-detector test in `etl/test_generate_audio_assets.py` (`test_bundled_ffmpeg_license_class_is_gpl`). The binary is **build-host only**: `etl/generate_audio_assets.py` shells out to it at asset-generation time; it is never shipped in the APK. A GPL tool's output is not a GPL derivative, so the class changes nothing about the shipped OGGs. |
 
 ## First-level transitive dependencies (install-time, default extras, Python 3.11)
 
@@ -51,14 +54,22 @@ declares none outside doc/test extras.
 ## Not covered here
 
 - **QLoRA training set** (`torch`, `transformers`, `peft`, `trl`,
-  `datasets`, `bitsandbytes`, `accelerate`): unversioned, listed only in
-  `etl/train_qlora.py` docstring/`REQUIRED`. No requirements file, no
-  versions, no licenses recorded — LC-m6 / LC-P11 owns the pinning.
+  `datasets`, `bitsandbytes`, `accelerate`): pinned in
+  `etl/requirements-train.txt` (LC-m6 / LC-P11): torch 2.15.0,
+  transformers 5.27.0, peft 0.22.0, trl 1.19.0, datasets 5.2.0,
+  bitsandbytes 0.50.2, accelerate 1.16.0 (latest on PyPI 2026-12-08,
+  mutually compatible per the declared ranges; training-only, CUDA
+  host — no CI job installs it, and the pins are PyPI-metadata
+  resolution, NOT install-verified — see the file header). No
+  licenses recorded per package here yet — a training run must confirm
+  the install first; LC-P11 owns the license pass on the pinned set.
 - **ETL data inputs** (Kaikki dump, CMUdict, Open English WordNet,
   wordfreq data): licensed data, not pip packages. Their licenses live in
   `THIRD_PARTY_LICENSES.md` (LC-P1); the provenance record is LC-P4.
 - **No AGPL anywhere. No CC-BY-NC anywhere.** No GPL/AGPL in the shipped
-  app — the only copyleft in the tree is build-time (`pyphen`, elected LGPL-2.1-or-later, LC-P9)
+  app — the only copyleft in the tree is build-time: `pyphen`, elected
+  LGPL-2.1-or-later (LC-P9), plus the GPL-3.0 FFmpeg binary shipped in
+  the imageio-ffmpeg wheel (build-host only, never in the APK — LC-m12),
   plus data-only CC BY-SA lexicon inputs.
 
 ## Gate status

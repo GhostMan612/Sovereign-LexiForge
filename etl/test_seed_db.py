@@ -150,3 +150,50 @@ def test_fts_reverse_search(db):
 
     assert reverse_search(db, "smell rain")[0][1] == "petrichor"
     assert reverse_search(db, "smell of rain")[0][1] == "petrichor"
+
+
+# ---------------------------------------------------------------- C2-B17
+# SQ-m6 (explicit BEGIN IMMEDIATE + isolation_level=None) and SQ-m7
+# (atomic .tmp + replace) for the seed build. SQ-m5 is the StudioDao
+# OR-delete (Kotlin, StudioDaoJvmTest). The build_lexicon.py MEMORY/OFF
+# lines are SQ-m7-adjacent only as a documented safe-by-construction note
+# (see build_lexicon.py) — the .tmp + replace + integrity gate already
+# contain a crash there.
+
+
+def test_b17_seed_build_leaves_previous_artifact_untouched_on_failure(tmp_path, monkeypatch):
+    import build_seed_db
+
+    out = tmp_path / "lexicon.db"
+    build(SCHEMA, out)
+    before = out.read_bytes()
+
+    def failing_finalize(conn):
+        raise RuntimeError("simulated finalize failure")
+
+    monkeypatch.setattr(build_seed_db, "finalize_db", failing_finalize)
+    with pytest.raises(RuntimeError, match="simulated finalize failure"):
+        build(SCHEMA, out)
+    assert out.read_bytes() == before
+    conn = sqlite3.connect(out)
+    assert conn.execute("SELECT COUNT(*) FROM words").fetchone()[0] == len(SEED_WORDS)
+    conn.close()
+    assert not tmp_path.joinpath("lexicon.db.tmp").exists()
+
+
+def test_b17_seed_build_uses_explicit_transaction(tmp_path, monkeypatch):
+    seen: list[str] = []
+    opened: dict[str, object] = {}
+    real_connect = sqlite3.connect
+
+    def traced(path, *args, **kwargs):
+        conn = real_connect(path, *args, **kwargs)
+        opened[str(path)] = conn.isolation_level
+        conn.set_trace_callback(seen.append)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", traced)
+    out = tmp_path / "lexicon.db"
+    build(SCHEMA, out)
+    assert opened == {str(out.with_name(out.name + ".tmp")): None}
+    assert "BEGIN IMMEDIATE" in seen

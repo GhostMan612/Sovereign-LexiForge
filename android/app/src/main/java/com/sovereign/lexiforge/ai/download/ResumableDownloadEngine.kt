@@ -465,8 +465,19 @@ class ResumableDownloadEngine(
             return Attempt.Finished(End.Completed)
         }
 
-        /** Commit: size check, then the sink's pre-commit verification on the `.part`, then rename into place. A failed verify deletes the part — an unverified file never installs. */
+        /**
+         * Commit: size check, then the sink's pre-commit verification on the `.part`, then rename into place.
+         * A failed verify deletes the part — an unverified file never installs.
+         *
+         * Cancel gate (Turn 4 race fix): the copy loop checks [signal.stopped] after each chunk, but a stop
+         * that lands after the last chunk's check — or while the file is being verified — must still not
+         * install. The signal is checked here, before any install step, and again immediately before the
+         * rename, so a download cancelled at any point up to the rename never commits. [End.Stopped] with a
+         * non-user stop re-queues the row (the manager's async pause/cancel then moves it to
+         * PAUSED/CANCELLED); the `.part` is kept either way.
+         */
         private suspend fun commit(): End {
+            if (signal.stopped) return End.Stopped
             val length = part.length()
             if (dao.writeProgress(row.id, length, totalBytes) == 0) return End.Stopped
             onProgress(length, totalBytes)
@@ -480,6 +491,7 @@ class ResumableDownloadEngine(
                 part.delete()
                 return End.Failed(e.message ?: "Verification failed")
             }
+            if (signal.stopped) return End.Stopped
             if (!part.renameTo(file)) return End.Failed("Could not move the finished download into place")
             return End.Completed
         }

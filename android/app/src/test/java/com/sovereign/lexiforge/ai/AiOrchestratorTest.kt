@@ -813,5 +813,46 @@ class AiOrchestratorTest {
         coVerify(exactly = 2) { llm.complete(any(), any(), any()) }
     }
 
+    // C2-B19 (LA-m2): fitJson serializes stable grounded steps first and
+    // volatile creative_context last, whatever order the keys arrived in —
+    // the order is canonical by construction, not whatever the JSONObject
+    // map implementation happens to iterate.
+    @Test fun `fitJson orders stable steps first and creative context last`() {
+        val scrambled = JSONObject()
+            .put("creative_context", "bpm=97 flowPattern=2-1-4-2")
+            .put("step2", JSONObject().put("tool", "find_rhymes").put("result", "rhyme"))
+            .put("step1", JSONObject().put("tool", "lookup_word").put("result", "heart"))
+            .toString()
+        val fitted = ToolContextBudget.fitJson(scrambled, 1000)
+        val parsed = JSONObject(fitted)
+        assertEquals("heart", parsed.getJSONObject("step1").getString("result"))
+        assertTrue(fitted.indexOf("\"step1\"") < fitted.indexOf("\"step2\""))
+        assertTrue(fitted.indexOf("\"step2\"") < fitted.indexOf("\"creative_context\""))
+    }
+
+    // C2-B19 (LA-m2): the tool context handed to the model on a later hop
+    // leads with the stable grounded steps and puts the volatile
+    // creative_context last, so the native suffix cache can reuse the
+    // unchanged leading tokens instead of re-prefilling the whole suffix.
+    @Test fun `later hops lead with stable steps and put creative context last`() = runTest {
+        val store = PersonaMemoryStore(File(temporary.root, "persona"))
+        store.saveFile(PersonaFile.INTENT, "A dark Greek hook")
+        val telemetry = PersonaTelemetry(97, "2-1-4-2")
+        val aware = AiOrchestrator(router, tools, llm, personaStore = store, liveSession = { telemetry })
+        coEvery { router.tryHandle(any(), any()) } returns null
+        val captured = mutableListOf<String>()
+        val call = ToolCall("lookup_word", mapOf("lemma" to "heart"))
+        coEvery { llm.complete(any(), capture(captured), any()) } returnsMany listOf(
+            LlmResponse(toolCalls = listOf(call)), LlmResponse(content = "A grounded hook."),
+        )
+        coEvery { tools.execute(call) } returns "ok: heart (noun, 1 syl): organ"
+        aware.handleUserUtterance("Compose a hook", "night")
+        assertEquals(2, captured.size)
+        val second = captured[1]
+        assertTrue(second.contains("\"step1\""))
+        assertTrue(second.contains("\"creative_context\""))
+        assertTrue(second.indexOf("\"step1\"") < second.indexOf("\"creative_context\""))
+    }
+
 }
 

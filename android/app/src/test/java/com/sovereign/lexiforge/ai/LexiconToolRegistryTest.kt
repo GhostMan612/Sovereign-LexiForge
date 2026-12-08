@@ -320,6 +320,26 @@ class LexiconToolRegistryTest {
         verify(exactly = 0) { voice.soundItOut(any()) }
     }
 
+    // C2-B20 (SE-m9): speak_word speaks one word. A sentence, a paragraph,
+    // or any crafted string is rejected as invalid_arg and never reaches
+    // the speaker — the model cannot make the device speak arbitrary text.
+    @Test
+    fun `speak_word rejects arbitrary text instead of speaking it`() = runTest {
+        for (bad in listOf(
+            "speak this sentence aloud",
+            "two words",
+            "word\nwith newline",
+            "a".repeat(65),
+            "word!",
+        )) {
+            val result = registry.execute(ToolCall("speak_word", mapOf("word" to bad)))
+            assertTrue("expected invalid_arg for word=$bad, got: $result", result.contains("invalid_arg"))
+            assertTrue("expected a fix hint for word=$bad, got: $result", result.contains("Fix: "))
+        }
+        verify(exactly = 0) { voice.speakNormal(any()) }
+        verify(exactly = 0) { voice.soundItOut(any()) }
+    }
+
     @Test
     fun `pin_to_mindmap rejects an unknown branch_type instead of storing it verbatim`() = runTest {
         val result = registry.execute(

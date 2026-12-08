@@ -88,3 +88,35 @@ def test_publish_ogg_installs_atomically_and_leaves_target_on_bad_tmp(tmp_path):
     with pytest.raises(ValueError, match="has bad magic"):
         audio.publish_ogg(bad, target)
     assert target.read_bytes() == b"OggS" + b"\x00" * 60
+
+
+def test_bundled_ffmpeg_license_class_is_gpl():
+    """LC-m12: the imageio-ffmpeg binary is GPL, not LGPL — pin it.
+
+    imageio-ffmpeg 0.8.2 ships ffmpeg 9.0.2 built with --enable-gpl
+    --enable-version3 (GPL-3.0), verified live via `ffmpeg -buildconf`
+    2026-12-08. THIRD_PARTY_LICENSES.md §4 and etl/LICENSES.md record
+    it as such; this test fails if a future imageio-ffmpeg version
+    ships a differently-licensed binary, so the record gets updated
+    instead of silently going stale. The binary is build-host only
+    (encodes the SFX OGGs); it is never shipped in the APK, and a GPL
+    tool's output is not a GPL derivative — so the license class
+    changes nothing about the shipped artifacts, it only has to be
+    recorded correctly. (pip-licenses sees BSD-2-Clause for the
+    package itself; the GPL binary is a separate, manually verified
+    record — the gate does not see it.)
+    """
+    import subprocess
+
+    import imageio_ffmpeg
+
+    exe = imageio_ffmpeg.get_ffmpeg_exe()
+    conf = subprocess.run(
+        [exe, "-hide_banner", "-buildconf"],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert conf.returncode == 0, f"ffmpeg -buildconf failed: {conf.stderr[:200]}"
+    assert "--enable-gpl" in conf.stdout, (
+        "imageio-ffmpeg's bundled ffmpeg is no longer GPL-built; update "
+        "THIRD_PARTY_LICENSES.md §4 + etl/LICENSES.md (LC-m12)"
+    )

@@ -185,13 +185,28 @@ object HttpClients {
             .build()
     }
 
-    /** Cloud chat-completions client: 30 s connect, 120 s read/write, 180 s call. */
+    /**
+     * Cloud chat-completions client: 30 s connect, 120 s read/write, 180 s call.
+     *
+     * OE-m11: redirects are NOT followed. The baseUrl is user-set and
+     * https-gated (SettingsSheet), but this client POSTs the API key and
+     * the full prompt body — a silently followed redirect could carry
+     * that body to a URL the user never chose (a 307/308 preserves
+     * method + body; OkHttp strips Authorization on a scheme/host
+     * change, but the body is not stripped). A redirect now surfaces
+     * as the 3xx to the provider, which maps non-2xx to HttpError —
+     * the user re-points baseUrl at the final URL instead. The
+     * lexicon/model download clients keep the defaults: downloads
+     * legitimately redirect (e.g. releases -> object storage).
+     */
     fun cloud(shared: OkHttpClient = HttpClients.shared): OkHttpClient =
         shared.newBuilder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(120, TimeUnit.SECONDS)
             .callTimeout(180, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
 
     /** Lexicon download client: 30 s connect, 60 s read. No callTimeout — a 138/323 MB download must not die on a single slow stall (see R6 / P3 for the resume half). */
