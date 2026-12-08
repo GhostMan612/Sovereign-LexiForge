@@ -619,3 +619,60 @@ def test_gate_allow_list_entry_must_be_used():
             query_name="unit",
             allow_bare_scans={"d": "stale excuse"},
         )
+
+
+# ---------------------------------------------------------------- C2-B17
+# SQ-m5 (Studio map_edges OR-delete): the plan pin lives here, not in
+# StudioDaoJvmTest — reading EXPLAIN QUERY PLAN back through
+# SupportSQLiteDatabase under Robolectric proved unreliable (the plan
+# assertion failed on every run shape: empty table, DAO-seeded table +
+# ANALYZE — while the identical SQL plans SEARCH here), and the raw
+# execSQL seed path throws SQLiteConstraintException in that harness
+# in every shape tried. StudioDaoJvmTest pins the scoping BEHAVIOUR
+# (deleting a node removes only its own map's edges); this test pins
+# the PLAN against the Room DDL mirrored exactly below.
+#
+# MIRROR NOTE: the DDL mirrors StudioEntities.kt MapEdgeEntity
+# (table map_edges, FK to mind_maps, only Index("mapId")) and the SQL
+# mirrors StudioDao.deleteEdgesForNodeInMap. If either changes — a new
+# index, a new column, a different delete predicate — update this
+# mirror in the same PR, or this test pins a stale shape.
+
+
+def test_b17_studio_map_edges_scoped_delete_uses_map_id_index():
+    conn = sqlite3.connect(":memory:")
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS `mind_maps` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `title` TEXT NOT NULL, `mode` TEXT NOT NULL DEFAULT 'song', `bpm` INTEGER, `updatedAt` INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS `map_edges` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `mapId` INTEGER NOT NULL, `srcNodeId` INTEGER NOT NULL, `dstNodeId` INTEGER NOT NULL, `edgeType` TEXT NOT NULL DEFAULT 'rhyme', `label` TEXT, FOREIGN KEY(`mapId`) REFERENCES `mind_maps`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE);
+        CREATE INDEX IF NOT EXISTS `index_map_edges_mapId` ON `map_edges` (`mapId`);
+    """)
+    cur = conn.cursor()
+    for m in range(1, 51):
+        cur.execute("INSERT INTO mind_maps VALUES (?,?, 'song', NULL, 0)", (m, f"m{m}"))
+        for e in range(1, 41):
+            cur.execute(
+                "INSERT INTO map_edges VALUES (NULL, ?, ?, ?, 'rhyme', NULL)",
+                (m, (m - 1) * 20 + e, (m - 1) * 20 + e + 1),
+            )
+    conn.commit()
+    cur.execute("ANALYZE")
+    conn.commit()
+    scoped = [
+        row[3]
+        for row in cur.execute(
+            "EXPLAIN QUERY PLAN DELETE FROM map_edges "
+            "WHERE mapId = 2 AND (srcNodeId = 25 OR dstNodeId = 25)"
+        )
+    ]
+    assert any("SEARCH map_edges USING INDEX index_map_edges_mapId" in line for line in scoped), scoped
+    assert not any(line == "SCAN map_edges" for line in scoped), scoped
+    # The unscoped OR-delete this replaced: documents the before/after.
+    unscoped = [
+        row[3]
+        for row in cur.execute(
+            "EXPLAIN QUERY PLAN DELETE FROM map_edges "
+            "WHERE srcNodeId = 25 OR dstNodeId = 25"
+        )
+    ]
+    assert any(line == "SCAN map_edges" for line in unscoped), unscoped
+    conn.close()

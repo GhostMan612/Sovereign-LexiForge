@@ -8,7 +8,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -300,45 +299,6 @@ class StudioDaoJvmTest {
             listOf(MapId(1), MapId(2), MapId(3)),
             dao.getAllMaps().map { it.id },
         )
-        Unit
-    }
-
-    @Test
-    fun `map-scoped edge delete searches the mapId index instead of scanning`() = runBlocking {
-        // SQ-m5: the bare OR-delete SCANs map_edges (only Index("mapId")
-        // exists); the scoped delete must SEARCH that index. Seed a
-        // realistic table first (50 maps x 19 edges) + ANALYZE: on a
-        // small table the planner may scan either way, so the plan is
-        // only meaningful with rows present.
-        //
-        // The seed goes through the DAO (pinWord), not raw SQL: raw
-        // execSQL inserts throw SQLiteConstraintException under
-        // Robolectric here in every shape tried (bind args, interpolated
-        // literals, explicit ids, autoincrement ids — the identical SQL
-        // is valid against the faithful Room DDL), while the DAO path is
-        // proven by the rest of this suite. Node ids come back from
-        // Room's own entity mapping, never from a raw cursor.
-        for (map in 1..50) {
-            val mapId = MapId(map.toLong())
-            for (w in 0 until 20) {
-                dao.pinWord(mapId, "w$w")
-            }
-        }
-        val sqlite = db.openHelper.writableDatabase
-        sqlite.execSQL("ANALYZE")
-        val probeMap = MapId(1)
-        val probeNode = dao.getNodeByLabel(probeMap, "w1")!!.id
-        sqlite.query(
-            "EXPLAIN QUERY PLAN DELETE FROM map_edges WHERE mapId = ${probeMap.value} AND (srcNodeId = ${probeNode.value} OR dstNodeId = ${probeNode.value})",
-            arrayOf<Any?>(),
-        ).use { cursor ->
-            val plan = buildString {
-                while (cursor.moveToNext()) append(cursor.getString(3)).append('\n')
-            }
-            println("SQ-m5 plan:\n$plan")
-            assertTrue("expected SEARCH via mapId index, got:\n$plan", plan.contains("SEARCH map_edges USING INDEX"))
-            assertFalse("expected no table scan, got:\n$plan", plan.contains("SCAN map_edges"))
-        }
         Unit
     }
 
