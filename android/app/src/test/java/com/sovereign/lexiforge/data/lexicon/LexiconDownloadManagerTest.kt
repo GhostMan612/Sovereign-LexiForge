@@ -197,6 +197,82 @@ class LexiconDownloadManagerTest {
         repo.invalidate()
     }
 
+    // -- LC-m9: the expanded DB's hash is pinned, not just the gzip's ----
+    //
+    // The release notes publish both hashes; the downloader used to pin
+    // only the gzip one, so a gzip unpacking to a different DB installed
+    // cleanly. The positive test pins the expanded hash and installs;
+    // the negative test pins a wrong expanded hash and must fail before
+    // the swap, preserving the old DB and leaving no temp behind.
+
+    @Test fun `expanded sha256 pin passes when the unpacked DB matches`() = runTest {
+        val filesDir = temporary.newFolder("files_expanded_ok")
+        val existingDb = File(filesDir, "lexicon.db")
+        createLexiconDb(existingDb, tag = "seed-old")
+
+        val candidateDb = temporary.newFile("candidate.db")
+        createLexiconDb(candidateDb, tag = "mobile-slim-new")
+        val gzBytes = gzipFileBytes(candidateDb)
+
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+        assertEquals("seed-old", repo.readMeta()["profile"])
+
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(Buffer().write(gzBytes)))
+            val manager = LexiconDownloadManager(
+                engineHostFactory = testEngineHostFactory(),
+                context = mockContext(filesDir),
+                repository = repo,
+                tierSpecs = mapOf(
+                    LexiconTier.SLIM to LexiconSourceSpec(
+                        assetUrl = server.url("/lexicon_slim.db.gz").toString(),
+                        expectedCompressedBytes = gzBytes.size.toLong(),
+                        expectedSha256 = sha256(gzBytes),
+                        requiredFreeMb = LexiconTier.SLIM.requiredFreeMb,
+                        expectedExpandedSha256 = sha256(candidateDb.readBytes()),
+                    ),
+                ),
+            )
+            val result = manager.downloadLexicon(LexiconTier.SLIM) {}
+            assertTrue("Expected success, got ${result.exceptionOrNull()}", result.isSuccess)
+            assertEquals("mobile-slim-new", repo.readMeta()["profile"])
+            assertFalse(File(filesDir, "lexicon.db.download").exists())
+        }
+        repo.invalidate()
+    }
+
+    @Test fun `wrong expanded sha256 fails before swap and preserves old DB`() = runTest {
+        val filesDir = temporary.newFolder("files_expanded_bad")
+        createLexiconDb(File(filesDir, "lexicon.db"), tag = "good-seed")
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+
+        val candidate = temporary.newFile("cand.db")
+        createLexiconDb(candidate, tag = "new")
+        val gzBytes = gzipFileBytes(candidate)
+
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(Buffer().write(gzBytes)))
+            val manager = LexiconDownloadManager(
+                engineHostFactory = testEngineHostFactory(),
+                context = mockContext(filesDir),
+                repository = repo,
+                tierSpecs = mapOf(
+                    LexiconTier.SLIM to LexiconSourceSpec(
+                        assetUrl = server.url("/badexpanded.db.gz").toString(),
+                        expectedCompressedBytes = gzBytes.size.toLong(),
+                        expectedSha256 = sha256(gzBytes),
+                        requiredFreeMb = LexiconTier.SLIM.requiredFreeMb,
+                        expectedExpandedSha256 = "0".repeat(64),
+                    ),
+                ),
+            )
+            assertTrue(manager.downloadLexicon(LexiconTier.SLIM).isFailure)
+            assertEquals("good-seed", repo.readMeta()["profile"])
+            assertFalse(File(filesDir, "lexicon.db.download").exists())
+        }
+        repo.invalidate()
+    }
+
     // -- MB-P2: MockWebServer redirect-behaviour evidence for OE-M3 -------
     //
     // Tests only — no production-code change. Records what OkHttp 4.12.0

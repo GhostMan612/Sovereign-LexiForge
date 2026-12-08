@@ -1,6 +1,7 @@
 meta|db_size_bytes|176128
 meta|embedding_dims|0
 meta|embedding_model|none
+meta|etl_license:kaikki|CC BY-SA 4.0 + GFDL 1.3
 meta|etl_source:chemnitz|{"format": "chemnitz", "entries": 2, "file": "chemnitz-sample.txt"}
 meta|etl_source:enwiktionary|{"format": "wiktionary_split", "entries": 1, "file": "en.data"}
 meta|etl_source:kaikki|{"format": "kaikki_jsonl", "entries": 2, "file": "kaikki-sample.jsonl"}

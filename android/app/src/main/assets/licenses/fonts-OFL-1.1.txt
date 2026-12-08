@@ -9,10 +9,20 @@ https://github.com/rsms/inter
 License source for this version:
 https://github.com/rsms/inter/blob/v3.19/LICENSE.txt
 
-Noto Serif (Regular, Italic, Bold, Bold Italic)
-Noto Sans Mono (Regular, Bold)
+Noto Serif (Regular, Italic, Bold, Bold Italic), version 2.004
+Noto Sans Mono (Regular, Bold), version 2.006
 Copyright 2015 Google LLC. All Rights Reserved.
 https://github.com/notofonts
+
+Versions read from the bundled files' name tables (LC-m1, verified
+2026-12-08): Noto Serif 2.004 (all four styles), Noto Sans Mono 2.006
+(both styles). No Reserved Font Name is declared for either family:
+the OFL defines a Reserved Font Name as a name "specified as such
+after the copyright statement(s)", and no such specification exists
+in the upstream OFL texts (google/fonts) for Noto Serif or Noto Sans
+Mono, or in rsms/inter v3.19's LICENSE.txt for Inter — so a Modified
+Version is not barred from using the family names on that ground
+(LC-m1 / LC-P12 hardening closed).
 
 The ten font files supplied in the Sovereign LexiForge visual asset pack
 are bundled without modification. Their embedded license records identify

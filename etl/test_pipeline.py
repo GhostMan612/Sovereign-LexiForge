@@ -1113,6 +1113,40 @@ def test_b02_record_input_provenance(tmp_path):
     conn.close()
 
 
+def test_b02_record_input_provenance_writes_license_rows(tmp_path):
+    # LC-M4 / LC-P4: per-source license terms reach the artifact as
+    # `etl_license:<name>` db_meta rows (plain strings).
+    kaikki = tmp_path / "kaikki-sample.jsonl"
+    kaikki.write_bytes(b"kaikki bytes")
+    cmu = tmp_path / "cmudict.dict"
+    cmu.write_bytes(b"cmu bytes")
+    conn = _b02_conn(tmp_path)
+    builder.record_input_provenance(
+        conn,
+        [("kaikki", kaikki), ("cmudict", cmu)],
+        pinned={},
+        extra={"oewn": "oewn:2024"},
+    )
+    meta = dict(conn.execute("SELECT key, value FROM db_meta"))
+    assert meta["etl_license:kaikki"] == "CC BY-SA 4.0 + GFDL 1.3"
+    assert meta["etl_license:cmudict"] == "BSD-2-Clause"
+    assert meta["etl_license:oewn"] == "CC-BY 4.0"
+    conn.close()
+
+
+def test_b02_record_source_licenses_warns_on_unknown_name(tmp_path, capsys):
+    # An unmapped source name gets no row and a loud warning — never a
+    # silent omission, never a failed build (staged names are
+    # operator-supplied).
+    conn = _b02_conn(tmp_path)
+    builder.record_source_licenses(conn, ["kaikki", "mystery-corpus"])
+    meta = dict(conn.execute("SELECT key, value FROM db_meta"))
+    assert meta["etl_license:kaikki"] == "CC BY-SA 4.0 + GFDL 1.3"
+    assert "etl_license:mystery-corpus" not in meta
+    assert "mystery-corpus" in capsys.readouterr().out
+    conn.close()
+
+
 def test_b02_build_main_records_provenance(tmp_path, monkeypatch):
     # OE-M4 end to end: builder.main() records the legacy inputs.
     out = tmp_path / "lexicon.db"
