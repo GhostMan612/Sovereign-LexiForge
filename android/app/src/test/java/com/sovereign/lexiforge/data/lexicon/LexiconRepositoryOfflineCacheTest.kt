@@ -103,8 +103,7 @@ class LexiconRepositoryOfflineCacheTest {
     private fun repoWithDao(dao: OfflineObjectDao) = LexiconRepository(
         contextWithFilesDir(filesDir),
         { mockk<LexiconDatabase>(relaxed = true) },
-        dao,
-    )
+    ).also { it.offlineObjectDao = dao }
 
     private fun writePair(name: String, content: ByteArray): String {
         cacheDir.mkdirs()

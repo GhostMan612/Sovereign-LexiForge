@@ -37,13 +37,6 @@ import okhttp3.Request
 class LexiconRepository internal constructor(
     private val context: Context,
     private val openReadOnly: (File) -> LexiconDatabase,
-    /**
-     * W2: the refcounted offline-blob DAO, injected for tests. Null in
-     * production, where [offlineCacheDao] builds the real Room database
-     * lazily from [context] (guarded — a build failure degrades to the
-     * file-backed store instead of breaking construction).
-     */
-    private val offlineObjectDao: OfflineObjectDao? = null,
 ) {
     constructor(context: Context) : this(
         context = context,
@@ -757,6 +750,20 @@ class LexiconRepository internal constructor(
             null
         }
     }
+
+    /**
+     * W2: the refcounted offline-blob DAO, set by tests. A property
+     * rather than a constructor parameter so the trailing-lambda
+     * `LexiconRepository(context) { database }` construction used by
+     * the existing tests keeps binding the lambda to [openReadOnly]
+     * (same reason as [quarantineRetryDelayMs]). Null in production,
+     * where [offlineCacheDao] builds the real Room database lazily
+     * from [context] (guarded — a build failure degrades to the
+     * file-backed store instead of breaking construction). Tests set
+     * this before any offline-cache call; the lazy below reads it on
+     * first use.
+     */
+    internal var offlineObjectDao: OfflineObjectDao? = null
 
     /** W1: the file-backed offline store for dossier assets (see [OfflineCacheInterceptor]). */
     private val offlineAssetStore: OfflineCacheStore by lazy {
