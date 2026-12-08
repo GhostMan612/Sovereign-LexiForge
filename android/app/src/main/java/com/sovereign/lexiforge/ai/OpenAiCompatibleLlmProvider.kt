@@ -139,6 +139,11 @@ class OpenAiCompatibleLlmProvider(
             .put("model", model)
             .put("messages", messages)
             .put("temperature", 0.2)
+            // LA-m10: the cloud path previously sent no output cap, so a
+            // cloud model could run past the documented inference default
+            // (docs/02_ONBOARD_AI_AND_VOICE.md §1, maxTokens = 192) that
+            // the on-device path enforces via DEFAULT_MAX_TOKENS.
+            .put("max_tokens", DEFAULT_MAX_TOKENS)
         if (tools.isNotEmpty()) {
             val definitions = JSONArray()
             tools.forEach { spec ->
@@ -193,6 +198,10 @@ class OpenAiCompatibleLlmProvider(
         val JSON_MEDIA_TYPE = "application/json".toMediaType()
         const val DEFAULT_BASE_URL = "https://api.openai.com/v1"
         const val DEFAULT_MODEL = "gpt-4o-mini"
+        // LA-m10: output cap matching the documented inference default
+        // (docs/02_ONBOARD_AI_AND_VOICE.md §1) and the on-device
+        // LocalGgufLlmProvider.DEFAULT_MAX_TOKENS.
+        const val DEFAULT_MAX_TOKENS = 192
         const val SYSTEM_PROMPT =
             "You are LexiForge, an offline-first linguistic and songwriting assistant. " +
                 "Always call the provided tools for definitions, rhymes, ontology and etymology. " +

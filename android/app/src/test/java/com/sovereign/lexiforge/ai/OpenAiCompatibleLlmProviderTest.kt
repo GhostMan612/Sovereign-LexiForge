@@ -72,6 +72,25 @@ class OpenAiCompatibleLlmProviderTest {
         }
     }
 
+    // LA-m10: the cloud path previously sent no output cap. The live
+    // request must carry max_tokens == 192, the documented inference
+    // default (docs/02_ONBOARD_AI_AND_VOICE.md §1) and the on-device
+    // LocalGgufLlmProvider.DEFAULT_MAX_TOKENS.
+    @Test fun `cloud request caps output at max_tokens 192`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(CHAT_RESPONSE))
+            server.start()
+            val provider = OpenAiCompatibleLlmProvider(baseUrl = server.url("/v1").toString())
+            val response = provider.complete("Compose a hook", "{}", emptyList())
+            assertEquals("A short grounded reply.", response.content)
+            val request = server.takeRequest()
+            assertEquals("POST", request.method)
+            assertEquals("/v1/chat/completions", request.path)
+            val body = JSONObject(request.body.readUtf8())
+            assertEquals(192, body.getInt("max_tokens"))
+        }
+    }
+
     @Test fun `M4 cancelling the turn cancels the in-flight HTTP call`() = runBlocking {
         MockWebServer().use { server ->
             val requestReceived = CompletableDeferred<RecordedRequest>()
