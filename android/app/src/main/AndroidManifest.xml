@@ -14,6 +14,10 @@
          a user-initiated job on API 34+, which requires the foreground
          service permission. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- k5: the mic-capture FGS (MicCaptureService) carries
+         foregroundServiceType="microphone"; the permission is normal
+         (auto-granted at install), no runtime prompt. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
     <application
         android:name=".LexiForgeApp"
@@ -48,6 +52,12 @@
         <service
             android:name=".ai.download.DownloadJobService"
             android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
+        <!-- k5: typed mic-capture FGS — holds the mic while a voice turn
+             is live so capture survives backgrounding; not exported. -->
+        <service
+            android:name=".voice.MicCaptureService"
+            android:foregroundServiceType="microphone"
             android:exported="false" />
     </application>
 </manifest>
