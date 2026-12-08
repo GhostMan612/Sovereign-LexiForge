@@ -311,7 +311,11 @@ class StudioDaoJvmTest {
         // small table the planner may scan either way, so the plan is
         // only meaningful with rows present. Never assume explicit ids:
         // insert with autoincrement ids and read them back, so the seed
-        // cannot collide with rows other tests left behind.
+        // cannot collide with rows other tests left behind. All seed
+        // values are interpolated literals, never bind args: execSQL
+        // with bind args throws SQLiteConstraintException under
+        // Robolectric here (two runs proved it), while query() binds
+        // fine — so this test binds nothing at all.
         val sqlite = db.openHelper.writableDatabase
         fun count(table: String): Long {
             sqlite.query("SELECT COUNT(*) FROM $table", arrayOf<Any?>()).use { c ->
@@ -321,7 +325,7 @@ class StudioDaoJvmTest {
         }
         println("SQ-m5 pre-seed counts: maps=${count("mind_maps")} nodes=${count("map_nodes")} edges=${count("map_edges")}")
         repeat(50) {
-            sqlite.execSQL("INSERT INTO mind_maps (title, mode, updatedAt) VALUES ('m', 'song', 0)", arrayOf<Any?>())
+            sqlite.execSQL("INSERT INTO mind_maps (title, mode, updatedAt) VALUES ('m', 'song', 0)")
         }
         val mapIds = mutableListOf<Long>()
         sqlite.query("SELECT id FROM mind_maps ORDER BY id", arrayOf<Any?>()).use { c ->
@@ -329,15 +333,12 @@ class StudioDaoJvmTest {
         }
         for (mapId in mapIds) {
             repeat(20) { n ->
-                sqlite.execSQL(
-                    "INSERT INTO map_nodes (mapId, label, x, y, nodeType) VALUES (?, ?, 0, 0, 'rhyme')",
-                    arrayOf<Any?>(mapId, "w$mapId-$n"),
-                )
+                sqlite.execSQL("INSERT INTO map_nodes (mapId, label, x, y, nodeType) VALUES ($mapId, 'w$mapId-$n', 0, 0, 'rhyme')")
             }
         }
         val nodeIdsByMap = mapIds.associateWith { mid ->
             mutableListOf<Long>().also { list ->
-                sqlite.query("SELECT id FROM map_nodes WHERE mapId = ? ORDER BY id", arrayOf<Any?>(mid)).use { c ->
+                sqlite.query("SELECT id FROM map_nodes WHERE mapId = $mid ORDER BY id", arrayOf<Any?>()).use { c ->
                     while (c.moveToNext()) list.add(c.getLong(0))
                 }
             }
@@ -346,18 +347,15 @@ class StudioDaoJvmTest {
             for (i in 0 until 40) {
                 val src = nodeIds[i % nodeIds.size]
                 val dst = nodeIds[(i + 1) % nodeIds.size]
-                sqlite.execSQL(
-                    "INSERT INTO map_edges (mapId, srcNodeId, dstNodeId) VALUES (?, ?, ?)",
-                    arrayOf<Any?>(mapId, src, dst),
-                )
+                sqlite.execSQL("INSERT INTO map_edges (mapId, srcNodeId, dstNodeId) VALUES ($mapId, $src, $dst)")
             }
         }
         sqlite.execSQL("ANALYZE")
         val probeMap = mapIds.first()
         val probeNode = nodeIdsByMap.getValue(probeMap).first()
         sqlite.query(
-            "EXPLAIN QUERY PLAN DELETE FROM map_edges WHERE mapId = ? AND (srcNodeId = ? OR dstNodeId = ?)",
-            arrayOf<Any?>(probeMap, probeNode, probeNode),
+            "EXPLAIN QUERY PLAN DELETE FROM map_edges WHERE mapId = $probeMap AND (srcNodeId = $probeNode OR dstNodeId = $probeNode)",
+            arrayOf<Any?>(),
         ).use { cursor ->
             val plan = buildString {
                 while (cursor.moveToNext()) append(cursor.getString(3)).append('\n')
