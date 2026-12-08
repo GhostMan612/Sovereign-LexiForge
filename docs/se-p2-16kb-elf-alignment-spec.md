@@ -12,10 +12,11 @@ only be added from Glenn's browser — the token on this VM 403s on
 `.github/workflows/ci.yml`, verified 8 Dec 2026; laptop spec §10.2).
 Until that gate exists, the flags are unverified on-device in CI (the
 prebuilt `libc++_shared.so` cannot take the flag, so only the gate on
-the assembled APK proves the outcome). §2.1's SHA pin did **not** land
-with the flags: `CMakeLists.txt:19` still pins tag
-`v1.0.0-b12359-b1b770d` (verified live, 8 Dec 2026) — re-verify the
-tag-to-SHA resolution at apply time per §2.1, do not re-guess.
+the assembled APK proves the outcome). §2.1's SHA pin has since
+landed: PR #181 (merged 8 Dec 2026, merge commit `461298e5`) pins
+`CMakeLists.txt:19` to the full SHA
+`b1b770d90d94cad9e9ea5b993bdbc383a522fb28` (verified live on `main`
+`850ed573`, 8 Dec 2026).
 
 **Source:** Android security 10-pack audit 2026-12-04, SE-P2 (SE-M1, SE-m4;
 T1 SE-P1). **Rank 1, time-bound: land before the 1 Feb 2027 Play block**
@@ -38,16 +39,22 @@ aligned). **Sequencing:** first, with SE-P1. No dependency on any other SE-P.
   not a replacement. What remains open is the CI `readelf` gate on the
   assembled APK (workflow-scope; see Status above) — the flags alone do
   not prove the prebuilt `libc++_shared.so` is aligned.
-- **SE-m4 — llama.cpp fetched by tag, not SHA.** `CMakeLists.txt:16-21`
-  pins `GIT_TAG v1.0.0-b12359-b1b770d` with `GIT_SHALLOW TRUE`. A tag can be
-  moved or re-created upstream, so the fetched source is not bit-identical
-  by construction. `-DANDROID_STL=c++_shared` pulls the NDK's prebuilt
+- **SE-m4 — llama.cpp fetched by tag, not SHA.** **LANDED (PR #181,
+  merged 8 Dec 2026, merge commit `461298e5`):** `CMakeLists.txt:19`
+  now pins `GIT_TAG b1b770d90d94cad9e9ea5b993bdbc383a522fb28` with
+  `GIT_SHALLOW TRUE` retained (verified live on `main` `850ed573`,
+  8 Dec 2026). `-DANDROID_STL=c++_shared` pulls the NDK's prebuilt
   `libc++_shared.so` into the APK; the 16 KB flag cannot be applied to it
   (prebuilt) — only the `readelf` gate on the final APK covers it.
 
 ## 2. CMake half (code — apply verbatim, then verify via §3)
 
 ### 2.1 Pin `GIT_TAG` to the full commit SHA
+
+**LANDED (PR #181, merged 8 Dec 2026, merge commit `461298e5`):**
+`CMakeLists.txt:19` pins `GIT_TAG b1b770d90d94cad9e9ea5b993bdbc383a522fb28`
+with `GIT_SHALLOW TRUE` retained (verified live on `main` `850ed573`,
+8 Dec 2026) — the pin as specified below.
 
 Resolved at spec time (6 Dec 2026, GitHub API
 `repos/ggml-org/llama.cpp/git/ref/tags/v1.0.0-b12359-b1b770d`) — **do not
@@ -166,10 +173,13 @@ separately, and do not fold it into this spec.
   §H-SE-2, §H-SE-7, §D4.
 - Current state re-verified 8 Dec 2026 against main `06cd7b06`:
   `CMakeLists.txt:33-46` carries the two 16 KB page-size link options
-  (landed `2b5d70f` / PR #79); the §2.2 hardening options and the §2.1
-  SHA pin did not land; `build.gradle.kts` (NDK `27.0.12077973`,
+  (landed `2b5d70f` / PR #79); the §2.2 hardening options did not land
+  in #79; `build.gradle.kts` (NDK `27.0.12077973`,
   `-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON`); no `readelf` gate in
   `.github/workflows/ci.yml`.
+- §2.1 SHA pin re-verified 8 Dec 2026 against main `850ed573`: landed
+  in PR #181 (merge commit `461298e5`) — `CMakeLists.txt:19` pins the
+  full SHA `b1b770d90d94cad9e9ea5b993bdbc383a522fb28`.
 - Original state verified 6 Dec 2026 against main `af315c4`:
   `CMakeLists.txt` (no hardening flags, tag-pinned fetch),
   `build.gradle.kts` (NDK `27.0.12077973`,
