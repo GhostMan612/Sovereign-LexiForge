@@ -6,7 +6,7 @@
 -r requirements.txt
 pytest==9.2.0
 Pillow==13.0.0
-numpy==2.4.6
+numpy==2.5.5
 soundfile==0.14.0
 imageio-ffmpeg==0.8.2
 # PF-7: pytest-benchmark for the deterministic ETL metrics
