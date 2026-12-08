@@ -33,10 +33,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.Locale
+import kotlin.coroutines.coroutineContext
 
 enum class QuickSpawnAction(val label: String, val branchType: String) {
     RHYMES("+ Rhymes", "rhymes"),
@@ -517,28 +519,39 @@ class StudioViewModel internal constructor(
         saveJob = viewModelScope.launch(ioDispatcher) {
             delay(300L)
             runCatching {
-                val count = countSyllables(text)
-                ensureActive()
-                _uiState.update { it.withContent { copy(syllableCount = count.total, estimatedWords = count.estimatedWords) } }
-                // Preserve blank lines: they are verse/stanza breaks, not noise.
-                // Trailing blank lines are just a trailing newline, not a
-                // verse: drop them, and treat blank-only text as zero lines
-                // (SW-j7: "" used to persist one phantom empty row).
-                val lines = text.lines().dropLastWhile { it.isBlank() }.mapIndexed { index, line ->
-                        LyricLineEntity(
-                            mapId = mapId,
-                            lineOrder = index,
-                            text = line,
-                            syllableCount = countSyllables(line).total,
-                        )
-                }
-                ensureActive()
-                dao.replaceLyrics(mapId, lines)
+                persistLyricsNow(text)
             }.onFailure {
                 if (it is CancellationException) throw it
                 _uiState.update { state -> state.asError("Could not save lyrics: ${it.message}") }
             }
         }
+    }
+
+    /**
+     * k8: the debounced persist body, shared by the 300 ms save job and
+     * the [onCleared] flush. Counts syllables, updates the UI counts,
+     * and replaces the lyric rows in Room. Throws on failure; callers
+     * map it to the error banner, except onCleared, which swallows it —
+     * there is no UI left to show it to.
+     */
+    private suspend fun persistLyricsNow(text: String) {
+        val count = countSyllables(text)
+        coroutineContext.ensureActive()
+        _uiState.update { it.withContent { copy(syllableCount = count.total, estimatedWords = count.estimatedWords) } }
+        // Preserve blank lines: they are verse/stanza breaks, not noise.
+        // Trailing blank lines are just a trailing newline, not a
+        // verse: drop them, and treat blank-only text as zero lines
+        // (SW-j7: "" used to persist one phantom empty row).
+        val lines = text.lines().dropLastWhile { it.isBlank() }.mapIndexed { index, line ->
+                LyricLineEntity(
+                    mapId = mapId,
+                    lineOrder = index,
+                    text = line,
+                    syllableCount = countSyllables(line).total,
+                )
+        }
+        coroutineContext.ensureActive()
+        dao.replaceLyrics(mapId, lines)
     }
 
     fun setBpm(bpm: Int) {
@@ -614,6 +627,21 @@ class StudioViewModel internal constructor(
     }
 
     override fun onCleared() {
+        // k8: flush a lyric edit still inside its 300 ms debounce window
+        // instead of dropping it when the ViewModel goes away. The pending
+        // job is cancelled first so the flush is the only writer
+        // (replaceLyrics is @Transaction, so a half-run job is atomic
+        // either way). The process-death-inside-300-ms window remains —
+        // the debounce is deliberate, see onLyricsChange — this covers
+        // navigation-away. The write is one small lyric set on IO; the
+        // Main thread blocks only for its duration.
+        val pending = saveJob?.isActive == true
+        saveJob?.cancel()
+        if (pending) {
+            runBlocking(ioDispatcher) {
+                runCatching { persistLyricsNow(_uiState.value.lyrics) }
+            }
+        }
         stopPocket()
         super.onCleared()
     }
