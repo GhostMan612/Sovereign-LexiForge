@@ -76,13 +76,14 @@ class HttpClientsTest {
             server.start()
             val client = HttpClients.shared.newBuilder()
                 .sslSocketFactory(tls.sslSocketFactory, tls.trustManager)
-                .dns { hostname ->
-                    if (hostname == "huggingface.co") {
-                        listOf(InetAddress.getByName("127.0.0.1"))
-                    } else {
-                        Dns.SYSTEM.lookup(hostname)
-                    }
-                }
+                .dns(object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> =
+                        if (hostname == "huggingface.co") {
+                            listOf(InetAddress.getByName("127.0.0.1"))
+                        } else {
+                            Dns.SYSTEM.lookup(hostname)
+                        }
+                })
                 .build()
             val url = server.url("/").newBuilder().host("huggingface.co").build()
             val failure = assertThrows(SSLPeerUnverifiedException::class.java) {
