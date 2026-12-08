@@ -3,8 +3,6 @@
 
 package com.sovereign.lexiforge.ai
 
-import com.sovereign.lexiforge.data.lexicon.EtymologyNode
-import com.sovereign.lexiforge.data.lexicon.EtymologyNodeId
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.lexicon.OntologyNeighbor
 import com.sovereign.lexiforge.data.lexicon.RhymeMatch
@@ -325,33 +323,6 @@ class FastPathRouterTest {
             runBlocking { cancellingRouter.tryHandle("pin melancholy to my mind map") }
         }
         assertTrue(pinned.isEmpty())
-    }
-
-    // C2-B14 (MC-M5): root-cousins questions were LLM-only — the MC-6
-    // guard kept them out of get_etymology and nothing else caught them.
-    // They now answer here, through the same trace-then-cousins path the
-    // find_root_cousins tool uses. The bare "root" question stays an
-    // etymology question.
-    @Test fun `words sharing the same root answers with root cousins`() = runTest {
-        every { lexicon.lookupDossier("melancholy") } returns melancholy()
-        every { lexicon.traceEtymology(WordId(1)) } returns listOf(
-            EtymologyNode(EtymologyNodeId(10), 1, "inh", "enm", "Middle English", "malencolie", null, null),
-            EtymologyNode(EtymologyNodeId(11), 2, "inh", "fro", "Old French", "melancolie", null, null),
-        )
-        every { lexicon.findRootCousins(EtymologyNodeId(11), limit = 10) } returns listOf(
-            EtymologyNode(EtymologyNodeId(20), 1, "inh", "en", "Modern English", "melancholy", null, WordId(1)),
-            EtymologyNode(EtymologyNodeId(21), 1, "inh", "en", "Modern English", "sorrow", null, WordId(2)),
-        )
-        val turn = router.tryHandle("words sharing the same root as melancholy")
-        assertEquals("Words sharing the root of melancholy include sorrow.", turn?.spokenReply)
-        assertEquals(listOf("sorrow"), turn?.suggestedWords)
-        assertTrue(turn?.toolEvents?.first()?.startsWith("find_root_cousins") == true)
-    }
-
-    @Test fun `root cousins prefetch resolves to find_root_cousins`() {
-        val call = router.detectPrefetch("words sharing the same root as melancholy", null)
-        assertEquals("find_root_cousins", call?.name)
-        assertEquals(mapOf("word" to "melancholy"), call?.args)
     }
 
     @Test fun `what is the root of X stays an etymology question`() {

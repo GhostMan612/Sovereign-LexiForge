@@ -15,11 +15,16 @@ import org.junit.Test
  * golden transcript — a routing regression (a new matcher shadowing an
  * old one, a domain keyword drifting) showed up only as a wrong answer
  * in a live turn. These twelve cases pin the canonical tool call for
- * one utterance per reachable tool, read from
+ * one utterance per reachable (prefetchable) tool, read from
  * `src/test/resources/golden/tool-selection.jsonl` so a new case is a
- * data row, not a code change. The dispatcher error-path half of MC-m15
- * already lives in AiOrchestratorTest (the MC-6 block: over-call, model
- * throws, tool cancels, guard/prefetch throw).
+ * data row, not a code change. The two LLM-only tools
+ * (`trace_etymology`, `find_root_cousins`) are deliberately NOT here:
+ * the fast path must decline those phrasings so the LLM picks them per
+ * the MC-3 pick rule — that boundary is pinned by
+ * ToolSelectionGoldenTest ("trace and root-cousins phrasings stay
+ * LLM-only"). The dispatcher error-path half of MC-m15 already lives
+ * in AiOrchestratorTest (the MC-6 block: over-call, model throws, tool
+ * cancels, guard/prefetch throw).
  *
  * Every case runs through the real [FastPathRouter.detectPrefetch] —
  * the same entry the orchestrator's RAG-lite prefetch and refusal guard

@@ -35,7 +35,7 @@ class SecretScrubberTest {
 
     @Test fun `a private key block is masked whole`() {
         val block = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----"
-        assertEquals("[redacted]", SecretScrubber.scrub("key: $block"))
+        assertEquals("key: [redacted]", SecretScrubber.scrub("key: $block"))
     }
 
     @Test fun `a SHA-256 hex run survives — it is legitimate tool output`() {

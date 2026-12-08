@@ -8,5 +8,5 @@
 {"utterance": "open the dossier for melancholy", "tool": "open_word", "args": {"word": "melancholy", "target": "dossier"}}
 {"utterance": "what is a word for smell of rain", "tool": "reverse_search", "args": {"keywords": "smell of rain"}}
 {"utterance": "remember that I favor dark Greek roots", "tool": "remember_preference", "args": {"fact": "I favor dark Greek roots"}}
-{"utterance": "words sharing the same root as melancholy", "tool": "find_root_cousins", "args": {"word": "melancholy"}}
+{"utterance": "another word for cordial", "tool": "get_ontology", "args": {"word": "cordial", "relation": "SYN"}}
 {"utterance": "what does petrichor mean", "tool": "lookup_word", "args": {"lemma": "petrichor"}}

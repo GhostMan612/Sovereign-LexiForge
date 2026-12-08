@@ -813,21 +813,5 @@ class AiOrchestratorTest {
         coVerify(exactly = 2) { llm.complete(any(), any(), any()) }
     }
 
-    // C2-B14 (MC-M5): the guard answers a refused root-cousins question
-    // with the deterministic cousins reply, like the other action tools.
-    @Test fun `guard answers a refused root-cousins question with the deterministic cousins reply`() = runTest {
-        coEvery { router.tryHandle(any()) } returns null
-        val call = ToolCall("find_root_cousins", mapOf("word" to "melancholy"))
-        every { router.detectPrefetch(any(), any()) } returns call
-        coEvery { tools.execute(call) } returns "ok: sorrow, grief"
-        coEvery { llm.complete(any(), any(), any()) } returns LlmResponse(
-            content = "I'm sorry, but I can't find words sharing a root.",
-        )
-        val result = orchestrator.handleUserUtterance("words sharing the same root as melancholy")
-        assertEquals("Words sharing the root of melancholy include sorrow, grief.", result.spokenReply)
-        assertEquals(listOf("sorrow", "grief"), result.suggestedWords)
-        coVerify(exactly = 1) { tools.execute(call) }
-    }
-
 }
 

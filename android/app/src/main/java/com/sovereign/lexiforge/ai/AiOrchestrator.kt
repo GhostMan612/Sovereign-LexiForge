@@ -342,18 +342,6 @@ class AiOrchestrator(
                     else -> AssistantTurn("I couldn't save that preference.")
                 }
             }
-            "find_root_cousins" -> {
-                val word = call.args["word"] ?: return null
-                val cousins = ToolResult.listItems(result).distinctBy { it.lowercase(Locale.ROOT) }
-                return if (cousins.isEmpty()) {
-                    AssistantTurn("No words share the root of $word in lexicon.", suggestedWords = listOf(word))
-                } else {
-                    AssistantTurn(
-                        "Words sharing the root of $word include ${cousins.take(LexiconToolRegistry.SPOKEN_TOP).joinToString(", ")}.",
-                        suggestedWords = cousins.take(LexiconToolRegistry.CHIP_TOP),
-                    )
-                }
-            }
         }
         val word = call.args["word"] ?: call.args["lemma"] ?: return null
         // MC-2: parse through the envelope. An error or empty-ok result has
@@ -427,20 +415,6 @@ class AiOrchestrator(
             LexiconDomain.SOUND_OUT -> {
                 // speak_word already spoke the word/syllables; nothing extra to say.
                 AssistantTurn(spokenReply = "", suggestedWords = listOf(word))
-            }
-            LexiconDomain.ROOT_COUSINS -> {
-                // Normally answered by the action-tool branch above;
-                // this covers the same result if the domain mapping ever
-                // reaches here, so the reply shape stays identical.
-                val cousins = ToolResult.listItems(result).distinctBy { it.lowercase(Locale.ROOT) }
-                if (cousins.isEmpty()) {
-                    AssistantTurn("No words share the root of $word in lexicon.", suggestedWords = listOf(word))
-                } else {
-                    AssistantTurn(
-                        "Words sharing the root of $word include ${cousins.take(LexiconToolRegistry.SPOKEN_TOP).joinToString(", ")}.",
-                        suggestedWords = cousins.take(LexiconToolRegistry.CHIP_TOP),
-                    )
-                }
             }
         }
     }

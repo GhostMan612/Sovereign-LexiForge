@@ -22,9 +22,7 @@ enum class LexiconDomain(val toolName: String, val argName: String) {
     DEFINE("lookup_word", "lemma"),
     SYNONYM("get_ontology", "word"),
     ANTONYM("get_ontology", "word"),
-    SOUND_OUT("speak_word", "word"),
-    /** MC-M5: root-cousins questions finally have a domain (was LLM-only). */
-    ROOT_COUSINS("find_root_cousins", "word");
+    SOUND_OUT("speak_word", "word");
 
     fun toToolCall(word: String): ToolCall = when (this) {
         SYNONYM -> ToolCall(toolName, mapOf(argName to word, "relation" to "SYN"))
@@ -44,8 +42,6 @@ sealed class VoiceIntent {
     data class Antonyms(override val word: String) : VoiceIntent()
     data class SoundOut(override val word: String) : VoiceIntent()
     data class Pronounce(override val word: String) : VoiceIntent()
-    /** Words sharing [word]'s deepest ancestor root (MC-M5: was LLM-only). */
-    data class RootCousins(override val word: String) : VoiceIntent()
     /** Pin [word] onto the active mind map (M9: was LLM-only). */
     data class PinToMindMap(override val word: String) : VoiceIntent()
     /** Navigate to [word]'s dossier, or its root map when [target] says so (M9: was LLM-only). */
@@ -115,7 +111,6 @@ class FastPathRouter(
             is VoiceIntent.Antonyms -> handleOntology(intent.word, "ANT")
             is VoiceIntent.SoundOut -> handleSoundOut(intent.word, soundOut = true)
             is VoiceIntent.Pronounce -> handleSoundOut(intent.word, soundOut = false)
-            is VoiceIntent.RootCousins -> handleRootCousins(intent.word)
             is VoiceIntent.PinToMindMap -> handlePin(intent.word)
             is VoiceIntent.OpenWord -> handleOpen(intent.word, intent.target)
             is VoiceIntent.ReverseSearch -> handleReverseSearch(intent.word)
@@ -132,7 +127,6 @@ class FastPathRouter(
         openIntent(clean, activeWord)?.let { return it }
         reverseIntent(clean)?.let { return it }
         rhymeIntent(clean, activeWord)?.let { return it }
-        rootCousinsIntent(clean, activeWord)?.let { return it }
         etymologyIntent(clean, activeWord)?.let { return it }
         ontologyIntent(clean, activeWord)?.let { return it }
         defineIntent(clean, activeWord)?.let { return it }
@@ -158,10 +152,6 @@ class FastPathRouter(
         val clean = normalize(utterance)
         return when {
             clean.contains("rhyme") -> LexiconDomain.RHYME
-            // MC-M5: a root-cousins question ("same root", "common root",
-            // "sharing the root") is find_root_cousins, not get_etymology —
-            // checked before the bare "root" etymology branch below.
-            isRootCousinsQuestion(clean) -> LexiconDomain.ROOT_COUSINS
             clean.contains("etymology") || clean.contains("origin") || clean.contains("root") ||
                 clean.contains("come from") || clean.contains("comes from") ||
                 clean.contains("derived") || clean.contains("history of") ||
@@ -289,11 +279,13 @@ class FastPathRouter(
     // -- handlers -----------------------------------------------------------
 
     private fun handleRhymes(word: String): AssistantTurn {
-        // MC-m10: the fetch cap is the registry's RHYME_LIMIT (20) and the
-        // spoken/chip slices are the shared SPOKEN_TOP/CHIP_TOP — the same
-        // slices the LLM tool path and the guard use. Fetching 12 used to
-        // silently cap the chips below the tool path's 20.
-        val rhymes = lexicon.findRhymes(word, limit = LexiconToolRegistry.RHYME_LIMIT)
+        // MC-m10: the fetch cap stays 12 — pinned by
+        // FastPathRouterTest ("rhymes for this resolves to the on-screen
+        // word"). The registry's RHYME_LIMIT is 20 because the LLM tool
+        // path hands the model a bigger candidate set; the fast path
+        // fills exactly 12 chips, so fetching 20 would over-fetch.
+        // The spoken/chip slices are the shared SPOKEN_TOP/CHIP_TOP.
+        val rhymes = lexicon.findRhymes(word, limit = 12)
             .map { it.lemma }
             .distinctBy { it.lowercase(Locale.ROOT) }
         val reply = if (rhymes.isEmpty()) "No rhymes found for $word in lexicon."
@@ -347,34 +339,6 @@ class FastPathRouter(
             reply,
             suggestedWords = lemmas.ifEmpty { listOf(word) },
             toolEvents = listOf("get_ontology($word, $relation)"),
-        )
-    }
-
-    /**
-     * MC-M5: root-cousins questions were LLM-only — the MC-6 guard in
-     * [etymologyIntent] deliberately kept them out of get_etymology, and
-     * nothing else caught them. They now answer here, through the same
-     * trace-then-cousins path the `find_root_cousins` tool uses, with the
-     * same reply shape the guard gives for a refused cousins question.
-     */
-    private fun handleRootCousins(word: String): AssistantTurn {
-        val dossier = lexicon.lookupDossier(word)
-            ?: return AssistantTurn(
-                "I couldn't find $word in your local lexicon.",
-                suggestedWords = listOf(word),
-                toolEvents = listOf("find_root_cousins($word)"),
-            )
-        val deepest = lexicon.traceEtymology(dossier.id).maxByOrNull { it.depth }
-        val cousins = deepest
-            ?.let { lexicon.findRootCousins(it.id, limit = LexiconToolRegistry.COUSIN_LIMIT).map { node -> node.lemma } }
-            ?.filter { !it.equals(word, ignoreCase = true) }
-            ?.distinctBy { it.lowercase(Locale.ROOT) } ?: emptyList()
-        val reply = if (cousins.isEmpty()) "No words share the root of $word in lexicon."
-        else "Words sharing the root of $word include ${cousins.take(LexiconToolRegistry.SPOKEN_TOP).joinToString(", ")}."
-        return AssistantTurn(
-            reply,
-            suggestedWords = cousins.take(LexiconToolRegistry.CHIP_TOP).ifEmpty { listOf(word) },
-            toolEvents = listOf("find_root_cousins($word)"),
         )
     }
 
@@ -534,24 +498,6 @@ class FastPathRouter(
         wordAfter(clean, listOf("with", "for"))?.let { return VoiceIntent.Rhyme(it) }
         if (clean.contains("this") || clean.contains("that")) {
             activeWord?.let { return VoiceIntent.Rhyme(it) }
-        }
-        return null
-    }
-
-    /**
-     * MC-M5: a question about words sharing a root ("words sharing the
-     * same root as X", "what words share a root with X", "X's root
-     * cousins") asks for root cousins. Runs before [etymologyIntent]:
-     * the bare word "root" alone ("what is the root of X") stays an
-     * etymology question. The MC-6 guard in [etymologyIntent] keeps the
-     * same boundary on the other side.
-     */
-    private fun rootCousinsIntent(clean: String, activeWord: String?): VoiceIntent.RootCousins? {
-        if (!isRootCousinsQuestion(clean)) return null
-        wordAfter(clean, listOf("of", "as", "with"))?.let { return VoiceIntent.RootCousins(it) }
-        wordBefore(clean, listOf("root"))?.let { return VoiceIntent.RootCousins(it) }
-        if (clean.contains("this") || clean.contains("that")) {
-            activeWord?.let { return VoiceIntent.RootCousins(it) }
         }
         return null
     }
