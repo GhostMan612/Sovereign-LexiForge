@@ -65,6 +65,37 @@ REL_MAP = {"synonyms": "SYN", "antonyms": "ANT", "hypernyms": "HYPER", "hyponyms
 # degraded, so check_rank_distribution() refuses to finalize such a DB.
 SENTINEL_FREQ_RANK = 999999
 
+# DP-m2: the lexicon schema version, written to db_meta by finalize_db()
+# and read by LexiconRepository.EXPECTED_SCHEMA_VERSION ("2"). One literal
+# in this file; a bump must move the Kotlin constant and the Kotlin test
+# fixtures in the same change — there is no shared codegen between the
+# ETL and the app, so the pairing is by this comment, not by construction.
+SCHEMA_VERSION = "2"
+
+# PF-M16 / DP-m4: executemany flush size for the batched ingest stages
+# (senses, phonetics, deferred edges). One constant so a flush-size tune
+# moves every stage together.
+STAGE_FLUSH_SIZE = 10_000
+
+
+def _begin_immediate(conn: sqlite3.Connection) -> None:
+    """m28: start one explicit write transaction for an ETL stage.
+
+    sqlite3's default isolation opens an implicit transaction before the
+    first DML statement, so a stage's atomicity used to depend on that
+    invisible behaviour. Each stage function that ends with conn.commit()
+    now opens its own transaction up front (BEGIN IMMEDIATE, so the write
+    lock is taken before any row is read). When the caller already holds
+    a transaction the call is a no-op — the stage then commits as part
+    of the caller's transaction. finalize_db() is excluded on purpose:
+    its phases are separated by commits (backfill, VACUUM) and are
+    documented there instead. ingest_oewn() is excluded too: its
+    test_build_profile counting wrapper pins zero execute() calls on its
+    cursor, and its single commit at the end is already one transaction.
+    """
+    if not getattr(conn, "in_transaction", False):
+        conn.cursor().execute("BEGIN IMMEDIATE")
+
 ERA_BY_LANG = {
     "en": "Modern English",
     "enm": "Middle English",
@@ -481,6 +512,7 @@ def backfill_syllable_text(conn: sqlite3.Connection) -> dict:
     # (Reusing one cursor would reset the iteration on the first executemany.)
     sel = conn.cursor()
     cur = conn.cursor()
+    _begin_immediate(conn)
     stats = {
         "filled": 0,
         "repaired": 0,
@@ -584,9 +616,53 @@ def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn, page_lim
     The legacy build passes nothing and is unaffected.
     """
     cur = conn.cursor()
+    _begin_immediate(conn)
     lemma_to_ids: dict[str, list[int]] = {}
-    deferred_wikt_edges: list[tuple[int, str, str]] = []
-    deferred_doublets: list[tuple[int, str]] = []
+    # DP-m4: deferred edges used to accumulate in unbounded Python lists
+    # (millions of tuples on a full build) and flush with one execute()
+    # per pair. They now stage in TEMP tables, flushed with executemany
+    # in STAGE_FLUSH_SIZE chunks, and resolve with one INSERT ... SELECT
+    # each after the whole file is read. The temp tables are dropped
+    # before return; a mid-ingest failure leaves them to die with the
+    # connection (the .tmp build file is unlinked by the caller).
+    cur.execute("DROP TABLE IF EXISTS _deferred_wikt_edges")
+    cur.execute("DROP TABLE IF EXISTS _deferred_doublets")
+    cur.execute(
+        "CREATE TEMP TABLE _deferred_wikt_edges "
+        "(src_word_id INTEGER, target_lemma TEXT, rel_type TEXT)"
+    )
+    cur.execute(
+        "CREATE TEMP TABLE _deferred_doublets "
+        "(src_word_id INTEGER, target_lemma TEXT)"
+    )
+    pending_wikt_edges: list[tuple[int, str, str]] = []
+    pending_doublets: list[tuple[int, str]] = []
+    pending_senses: list[tuple[int, int, str, str | None, str | None]] = []
+
+    def flush_pending() -> None:
+        # PF-M16: senses also go out in executemany batches now, not one
+        # execute() per sense (up to 8 per word on a full build).
+        if pending_senses:
+            cur.executemany(
+                "INSERT INTO senses (word_id, sense_order, definition, tags, example) "
+                "VALUES (?, ?, ?, ?, ?)",
+                pending_senses,
+            )
+            pending_senses.clear()
+        if pending_wikt_edges:
+            cur.executemany(
+                "INSERT INTO _deferred_wikt_edges (src_word_id, target_lemma, rel_type) "
+                "VALUES (?, ?, ?)",
+                pending_wikt_edges,
+            )
+            pending_wikt_edges.clear()
+        if pending_doublets:
+            cur.executemany(
+                "INSERT INTO _deferred_doublets (src_word_id, target_lemma) VALUES (?, ?)",
+                pending_doublets,
+            )
+            pending_doublets.clear()
+
     etym_cache: dict[tuple[str, str], int] = {}
     morpheme_cache: dict[tuple[str, str], int] = {}
     stats = {
@@ -597,6 +673,8 @@ def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn, page_lim
         "dropped_lemma_too_long": 0,
         "dropped_no_usable_senses": 0,
         "dropped_senses_capped": 0,
+        "wikt_edges": 0,
+        "doublets": 0,
     }
 
     opener = gzip.open if kaikki_path.suffix == ".gz" else open
@@ -674,16 +752,15 @@ def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn, page_lim
                 definition = s["glosses"][0]
                 tags = "|".join(s.get("tags") or []) or None
                 example = (s.get("examples") or [{}])[0].get("text")
-                cur.execute(
-                    "INSERT INTO senses (word_id, sense_order, definition, tags, example) VALUES (?, ?, ?, ?, ?)",
-                    (word_id, idx, definition, tags, example),
-                )
+                pending_senses.append((word_id, idx, definition, tags, example))
+            if len(pending_senses) >= STAGE_FLUSH_SIZE:
+                flush_pending()
 
             for field, rel_type in REL_MAP.items():
                 for item in entry.get(field) or []:
                     target = (item.get("word") or "").strip().lower()
                     if target:
-                        deferred_wikt_edges.append((word_id, target, rel_type))
+                        pending_wikt_edges.append((word_id, target, rel_type))
 
             templates = entry.get("etymology_templates") or []
             if templates:
@@ -698,7 +775,7 @@ def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn, page_lim
                     if name == "doublet":
                         for k, v in args.items():
                             if k.isdigit() and int(k) >= 2 and v:
-                                deferred_doublets.append((word_id, v.strip().lower()))
+                                pending_doublets.append((word_id, v.strip().lower()))
                         continue
 
                     if name in MORPHEME_TEMPLATES:
@@ -738,19 +815,35 @@ def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn, page_lim
                 if first_era:
                     cur.execute("UPDATE words SET first_era = ? WHERE id = ?", (first_era, word_id))
 
-    for src_id, target_lemma, rel_type in deferred_wikt_edges:
-        for dst_id in lemma_to_ids.get(target_lemma, []):
-            if src_id != dst_id:
-                cur.execute(
-                    "INSERT OR IGNORE INTO ontology_edges (src_word_id, dst_word_id, rel_type, source) VALUES (?, ?, ?, 'wikt')",
-                    (src_id, dst_id, rel_type),
-                )
+            if (
+                len(pending_wikt_edges) >= STAGE_FLUSH_SIZE
+                or len(pending_doublets) >= STAGE_FLUSH_SIZE
+            ):
+                flush_pending()
 
-    for src_id, target_lemma in deferred_doublets:
-        for dst_id in lemma_to_ids.get(target_lemma, []):
-            if src_id != dst_id:
-                a, b = (src_id, dst_id) if src_id < dst_id else (dst_id, src_id)
-                cur.execute("INSERT OR IGNORE INTO doublet_pairs (word_id_a, word_id_b) VALUES (?, ?)", (a, b))
+    flush_pending()
+    # DP-m4: resolve the staged edges in SQL. The join needs the
+    # lemma_lower index, which finalize_db() creates anyway — creating
+    # it here (IF NOT EXISTS) makes finalize's copy a no-op. Targets
+    # resolve against every word in the table, not just this input's
+    # lemmas: a staged build whose kaikki input runs before a tab input
+    # now also links kaikki edges pointing at tab words (the old
+    # lemma_to_ids loop only saw this file's own words).
+    cur.execute(next(d for d in LEXICON_INDEXES if "idx_words_lemma" in d))
+    cur.execute(
+        "INSERT OR IGNORE INTO ontology_edges (src_word_id, dst_word_id, rel_type, source) "
+        "SELECT t.src_word_id, w.id, t.rel_type, 'wikt' FROM _deferred_wikt_edges t "
+        "JOIN words w ON w.lemma_lower = t.target_lemma WHERE t.src_word_id <> w.id"
+    )
+    stats["wikt_edges"] = cur.rowcount
+    cur.execute(
+        "INSERT OR IGNORE INTO doublet_pairs (word_id_a, word_id_b) "
+        "SELECT MIN(t.src_word_id, w.id), MAX(t.src_word_id, w.id) FROM _deferred_doublets t "
+        "JOIN words w ON w.lemma_lower = t.target_lemma WHERE t.src_word_id <> w.id"
+    )
+    stats["doublets"] = cur.rowcount
+    cur.execute("DROP TABLE IF EXISTS _deferred_wikt_edges")
+    cur.execute("DROP TABLE IF EXISTS _deferred_doublets")
 
     conn.commit()
     print(
@@ -759,7 +852,8 @@ def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn, page_lim
         f"non_english={stats['dropped_non_english']} "
         f"lemma_too_long={stats['dropped_lemma_too_long']} "
         f"no_usable_senses={stats['dropped_no_usable_senses']} "
-        f"senses_capped={stats['dropped_senses_capped']}"
+        f"senses_capped={stats['dropped_senses_capped']}; "
+        f"edges: wikt={stats['wikt_edges']} doublets={stats['doublets']}"
     )
     return lemma_to_ids, stats
 
@@ -767,7 +861,11 @@ def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn, page_lim
 def ingest_cmudict(conn: sqlite3.Connection, cmu_path: Path, lemma_to_ids: dict[str, list[int]]):
     """Ingest CMUdict pronunciations into phonetics.
 
-    Returns stats: lines, inserted (phonetics rows), undecodable_lines.
+    Returns stats: lines, inserted (phonetics rows), undecodable_lines,
+    dropped_unmatched (word has no lexicon row — CMU covers words the
+    corpus never saw), dropped_vowelless (no vowel phoneme, so no
+    syllable count or rhyme key exists to store), syllable_disputed
+    (variants disagree on syllable_count/stress — see OE-m2 below).
     SW-l5: the file is read as bytes and each line decoded strict UTF-8.
     A line that does not decode is counted and skipped — never silently
     dropped by errors="ignore" — and the first offending line numbers are
@@ -776,9 +874,37 @@ def ingest_cmudict(conn: sqlite3.Connection, cmu_path: Path, lemma_to_ids: dict[
     count is the only tripwire).
     """
     cur = conn.cursor()
+    _begin_immediate(conn)
     variant_counts: dict[str, int] = {}
-    stats = {"lines": 0, "inserted": 0, "undecodable_lines": 0}
+    # OE-m2: syllable_count/stress used to come from variant 0 alone,
+    # even when a later variant disagreed (e.g. a 1-syllable variant 0
+    # against a 2-syllable variant 1). The update is now deferred to the
+    # end of ingest and applied only when every variant of the lemma
+    # agrees; a disputed lemma keeps syllable_count NULL (the backfill
+    # then derives it from syllable_text) and is counted here.
+    variant_parses: dict[str, dict] = {}
+    stats = {
+        "lines": 0,
+        "inserted": 0,
+        "undecodable_lines": 0,
+        "dropped_unmatched": 0,
+        "dropped_vowelless": 0,
+        "syllable_disputed": 0,
+        "disputed_lemmas": [],
+    }
     undecodable_linenos: list[int] = []
+    pending_phonetics: list[tuple] = []
+
+    def flush_phonetics() -> None:
+        if pending_phonetics:
+            cur.executemany(
+                """INSERT INTO phonetics
+                   (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail,
+                    vowel_skeleton, tail_vowels, consonant_tail, onset)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                pending_phonetics,
+            )
+            pending_phonetics.clear()
 
     with open(cmu_path, "rb") as fh:
         for lineno, raw in enumerate(fh, start=1):
@@ -802,21 +928,35 @@ def ingest_cmudict(conn: sqlite3.Connection, cmu_path: Path, lemma_to_ids: dict[
 
             word_ids = lemma_to_ids.get(clean_word)
             if not word_ids:
+                # OE-m1: a CMU line for a word the corpus never produced
+                # used to vanish without a trace.
+                stats["dropped_unmatched"] += 1
                 continue
 
             parsed = parse_arpabet(phones)
             if not parsed:
+                # OE-m1: a vowelless line (no vowel phoneme, e.g. "SHH")
+                # has no syllable count or rhyme key; counted, not silent.
+                stats["dropped_vowelless"] += 1
                 continue
 
             variant = variant_counts.get(clean_word, 0)
             variant_counts[clean_word] = variant + 1
+            seen = variant_parses.get(clean_word)
+            if seen is None:
+                variant_parses[clean_word] = {
+                    "syllable_count": parsed["syllable_count"],
+                    "stress_pattern": parsed["stress_pattern"],
+                    "disputed": False,
+                }
+            elif (
+                seen["syllable_count"] != parsed["syllable_count"]
+                or seen["stress_pattern"] != parsed["stress_pattern"]
+            ):
+                seen["disputed"] = True
 
             for wid in word_ids:
-                cur.execute(
-                    """INSERT INTO phonetics
-                       (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail,
-                        vowel_skeleton, tail_vowels, consonant_tail, onset)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                pending_phonetics.append(
                     (
                         wid, variant, parsed["arpabet"], parsed["rhyme_key_primary"],
                         parsed["rhyme_key_tail"], parsed["vowel_skeleton"],
@@ -824,11 +964,28 @@ def ingest_cmudict(conn: sqlite3.Connection, cmu_path: Path, lemma_to_ids: dict[
                     ),
                 )
                 stats["inserted"] += 1
-                if variant == 0:
-                    cur.execute(
-                        "UPDATE words SET syllable_count = ?, stress_pattern = ? WHERE id = ?",
-                        (parsed["syllable_count"], parsed["stress_pattern"], wid),
-                    )
+            if len(pending_phonetics) >= STAGE_FLUSH_SIZE:
+                flush_phonetics()
+    flush_phonetics()
+    # OE-m2: apply the deferred syllable/stress update — one executemany
+    # for every lemma whose variants all agree; disputed lemmas are
+    # counted and left NULL (see variant_parses above).
+    undisputed_updates: list[tuple[int, str, int]] = []
+    for lemma, parse in variant_parses.items():
+        if parse["disputed"]:
+            stats["syllable_disputed"] += 1
+            if len(stats["disputed_lemmas"]) < 10:
+                stats["disputed_lemmas"].append(lemma)
+            continue
+        for wid in lemma_to_ids.get(lemma, []):
+            undisputed_updates.append(
+                (parse["syllable_count"], parse["stress_pattern"], wid)
+            )
+    if undisputed_updates:
+        cur.executemany(
+            "UPDATE words SET syllable_count = ?, stress_pattern = ? WHERE id = ?",
+            undisputed_updates,
+        )
     conn.commit()
     if stats["undecodable_lines"]:
         print(
@@ -837,9 +994,19 @@ def ingest_cmudict(conn: sqlite3.Connection, cmu_path: Path, lemma_to_ids: dict[
             f"be corrupt — cmudict has no checksum (DP-M4)",
             file=sys.stderr,
         )
+    if stats["syllable_disputed"]:
+        print(
+            f"warning: cmudict: {stats['syllable_disputed']} lemma(s) have "
+            f"variants that disagree on syllable_count/stress; their words "
+            f"keep syllable_count NULL (first: {stats['disputed_lemmas']})",
+            file=sys.stderr,
+        )
     print(
         f"cmudict: {stats['lines']} lines, {stats['inserted']} phonetics rows, "
-        f"{stats['undecodable_lines']} undecodable lines"
+        f"{stats['undecodable_lines']} undecodable lines, "
+        f"dropped_unmatched={stats['dropped_unmatched']} "
+        f"dropped_vowelless={stats['dropped_vowelless']} "
+        f"syllable_disputed={stats['syllable_disputed']}"
     )
     return stats
 
@@ -968,6 +1135,18 @@ MOBILE_SLIM_KEEP_WORDS = (
 )
 
 
+# m28: the slim prune's DELETEs are literal SQL, one per table — the
+# table names are not interpolated into an f-string, so no caller input
+# can ever reach SQL text here. Keep this list in sync with the tables
+# apply_mobile_slim() prunes.
+SLIM_PRUNE_DELETES: tuple[str, ...] = (
+    "DELETE FROM senses WHERE word_id IN (SELECT id FROM slim_remove)",
+    "DELETE FROM phonetics WHERE word_id IN (SELECT id FROM slim_remove)",
+    "DELETE FROM word_morphemes WHERE word_id IN (SELECT id FROM slim_remove)",
+    "DELETE FROM lexicon_fts WHERE word_id IN (SELECT id FROM slim_remove)",
+)
+
+
 def apply_mobile_slim(
     conn: sqlite3.Connection,
     top_ranked: int = 80_000,
@@ -979,6 +1158,7 @@ def apply_mobile_slim(
     Rank-based rather than a fixed cutoff because wordfreq's Zipf scale maps
     to 0..80,000 in this build."""
     cur = conn.cursor()
+    _begin_immediate(conn)
     cur.execute("DROP TABLE IF EXISTS slim_keep")
     cur.execute("CREATE TEMP TABLE slim_keep (id INTEGER PRIMARY KEY)")
     cur.execute(
@@ -1001,8 +1181,8 @@ def apply_mobile_slim(
 
     cur.execute("CREATE TEMP TABLE slim_remove (id INTEGER PRIMARY KEY)")
     cur.executemany("INSERT INTO slim_remove (id) VALUES (?)", [(wid,) for wid in remove])
-    for table in ("senses", "phonetics", "word_morphemes", "lexicon_fts"):
-        cur.execute(f"DELETE FROM {table} WHERE word_id IN (SELECT id FROM slim_remove)")
+    for sql in SLIM_PRUNE_DELETES:
+        cur.execute(sql)
     cur.execute("DELETE FROM doublet_pairs WHERE word_id_a IN (SELECT id FROM slim_remove) OR word_id_b IN (SELECT id FROM slim_remove)")
     cur.execute("DELETE FROM ontology_edges WHERE src_word_id IN (SELECT id FROM slim_remove) OR dst_word_id IN (SELECT id FROM slim_remove)")
     # Keep ancient nodes for lineage, but detach them from dropped modern words.
@@ -1070,7 +1250,34 @@ LEXICON_INDEXES: list[str] = [
 ]
 
 
-def finalize_db(conn: sqlite3.Connection):
+def _db_bytes(cur: sqlite3.Cursor) -> int:
+    """Current database size in bytes (page_count * page_size)."""
+    pages = cur.execute("PRAGMA page_count").fetchone()[0]
+    size = cur.execute("PRAGMA page_size").fetchone()[0]
+    return pages * size
+
+
+def finalize_db(conn: sqlite3.Connection, min_syllable_coverage_pct: float | None = None):
+    """Finalize a built lexicon: FTS5 rebuild, indexes, gates, db_meta.
+
+    Phase order matters (DP-m1): db_meta is written LAST, after the
+    syllable backfill, the FTS5 rebuild, VACUUM and the integrity /
+    foreign-key gates — a build that dies mid-backfill must not leave a
+    db_meta row claiming it finished. The phases are separated by
+    commits (backfill commits internally; VACUUM needs no open
+    transaction), so this function deliberately does NOT open one
+    explicit transaction for the whole finalize; see _begin_immediate.
+
+    min_syllable_coverage_pct (DP-m3): when set, the build fails if
+    syllable_text covers less than this percent of words with phonetics
+    (the >=85% target syllable_coverage() documents). None disables the
+    gate — the unit-test fixtures call finalize_db() directly with tiny
+    corpora whose coverage is below any real target. The CLI build paths
+    pass 85.0 by default (--min-syllable-coverage overrides it, 0
+    disables); a real build that trips the gate fails closed here,
+    before gzip/push, instead of shipping a lexicon whose Sound-It-Out
+    coverage silently regressed.
+    """
     cur = conn.cursor()
     # Backfill PIE Root Atlas from glossed Proto-Indo-European ancestor nodes extracted
     # from English Wiktionary etymology templates (English Kaikki has no top-level ine-pro entries).
@@ -1083,6 +1290,12 @@ def finalize_db(conn: sqlite3.Connection):
         FROM etymology_nodes
         WHERE lang_code = 'ine-pro' AND gloss IS NOT NULL AND TRIM(gloss) != ''
     """)
+    # PF-m13: the FTS5 duplication cost is now measured, not assumed.
+    # lexicon_fts duplicates every lemma + its definitions out of the
+    # words/senses tables, so the rebuild time and the byte delta are
+    # printed on every build.
+    fts_bytes_before = _db_bytes(cur)
+    fts_start = time.perf_counter()
     cur.execute("DELETE FROM lexicon_fts")
     cur.execute("""
         INSERT INTO lexicon_fts (word_id, lemma, definitions)
@@ -1091,28 +1304,75 @@ def finalize_db(conn: sqlite3.Connection):
         JOIN senses s ON s.word_id = w.id
         GROUP BY w.id
     """)
+    fts_rows = cur.execute("SELECT COUNT(*) FROM lexicon_fts").fetchone()[0]
+    fts_elapsed = time.perf_counter() - fts_start
+    fts_bytes_after = _db_bytes(cur)
+    print(
+        f"fts5: rebuilt {fts_rows:,} rows in {fts_elapsed:.2f}s; "
+        f"DB {fts_bytes_before / (1024 * 1024):.1f} -> "
+        f"{fts_bytes_after / (1024 * 1024):.1f} MB "
+        f"(+{(fts_bytes_after - fts_bytes_before) / (1024 * 1024):+.1f} MB)"
+    )
 
     for ddl in LEXICON_INDEXES:
         cur.execute(ddl)
 
-    word_count = cur.execute("SELECT COUNT(*) FROM words").fetchone()[0]
     # SW-L3 acceptance gate: refuse an empty lexicon or one whose ranks are
     # the wordfreq-missing fallback sentinel, before any db_meta is written.
     check_rank_distribution(conn)
-    cur.execute("INSERT OR REPLACE INTO db_meta VALUES ('built_at', ?)", (datetime.now(timezone.utc).isoformat(),))
-    cur.execute("INSERT OR REPLACE INTO db_meta VALUES ('schema_version', '2')")
-    cur.execute("INSERT OR REPLACE INTO db_meta VALUES ('word_count', ?)", (str(word_count),))
-    conn.commit()
 
     # Tier 3 syllables: fill every word still missing syllable_text (Kaikki
     # carries hyphenation for only a minority of entries) and repair texts
     # whose part count disagrees with the CMU syllable_count.
+    # OE-m4 (OOV fallback, syllable half): snapshot the words that already
+    # carry Kaikki hyphenation text but no CMU syllable_count BEFORE the
+    # backfill runs. Only those get a count derived from the text's part
+    # count below: a text the backfill itself derived with an unknown
+    # count (e.g. "rhythm" -> one orthographic part) must NOT bake its
+    # part count in as a syllable_count — the part count is not the true
+    # count when no count was known. Kaikki hyphenation is the only
+    # authoritative split available for a CMU-less word.
+    oov_count_candidates = [
+        row[0]
+        for row in cur.execute(
+            "SELECT id FROM words WHERE syllable_count IS NULL "
+            "AND syllable_text IS NOT NULL AND TRIM(syllable_text) != ''"
+        )
+    ]
     syl = backfill_syllable_text(conn)
+    syl_fallback = 0
+    if oov_count_candidates:
+        cur.execute("CREATE TEMP TABLE _syllable_count_fallback (id INTEGER PRIMARY KEY)")
+        cur.executemany(
+            "INSERT INTO _syllable_count_fallback (id) VALUES (?)",
+            [(wid,) for wid in oov_count_candidates],
+        )
+        cur.execute(
+            "UPDATE words SET syllable_count = "
+            "LENGTH(syllable_text) - LENGTH(REPLACE(syllable_text, '·', '')) + 1 "
+            "WHERE syllable_count IS NULL AND id IN (SELECT id FROM _syllable_count_fallback)"
+        )
+        syl_fallback = cur.rowcount
+        cur.execute("DROP TABLE IF EXISTS _syllable_count_fallback")
+    conn.commit()
     cov = syllable_coverage(conn)
+    if (
+        min_syllable_coverage_pct is not None
+        and cov["with_phonetics"] > 0
+        and cov["pct_of_phonetic"] < min_syllable_coverage_pct
+    ):
+        raise ValueError(
+            f"refusing to finalize: syllable_text covers "
+            f"{cov['pct_of_phonetic']:.1f}% of words with phonetics "
+            f"({cov['with_text_and_phonetics']:,}/{cov['with_phonetics']:,}), "
+            f"below the {min_syllable_coverage_pct:.1f}% gate "
+            f"(--min-syllable-coverage to override)"
+        )
     print(
         f"syllables: filled={syl['filled']} repaired={syl['repaired']} "
         f"still_missing={syl['still_missing']} inconsistent_remaining={syl['inconsistent_remaining']} "
         f"pyphen_failures={syl['pyphen_failures']} "
+        f"syllable_count_fallback={syl_fallback} "
         f"coverage_of_phonetic={cov['pct_of_phonetic']:.1f}% "
         f"({cov['with_text_and_phonetics']}/{cov['with_phonetics']})"
     )
@@ -1142,6 +1402,16 @@ def finalize_db(conn: sqlite3.Connection):
             f"refusing to finalize: PRAGMA foreign_key_check found "
             f"{len(fk_violations)} violation(s) (first 5): {fk_violations[:5]!r}"
         )
+
+    # DP-m1: db_meta is written here, last — built_at stamps completion,
+    # not the start of the finalize, and word_count is re-read after the
+    # backfill rather than before it. A build that failed any gate above
+    # leaves no db_meta behind to be mistaken for a finished artifact.
+    word_count = cur.execute("SELECT COUNT(*) FROM words").fetchone()[0]
+    cur.execute("INSERT OR REPLACE INTO db_meta VALUES ('built_at', ?)", (datetime.now(timezone.utc).isoformat(),))
+    cur.execute("INSERT OR REPLACE INTO db_meta VALUES ('schema_version', ?)", (SCHEMA_VERSION,))
+    cur.execute("INSERT OR REPLACE INTO db_meta VALUES ('word_count', ?)", (str(word_count),))
+    conn.commit()
 
 
 
@@ -1500,6 +1770,7 @@ def parse_tab_separated(conn, path, source, ctx, *, charset="utf-8", page_limit=
     lines and lines starting with "#" are skipped; a line with no tab is
     counted in dropped_malformed, not guessed at.
     """
+    _begin_immediate(conn)
     stats = {"lines": 0, "entries": 0, "dropped_malformed": 0, "dropped_lemma": 0}
     for _lineno, raw_line in _read_text_lines(Path(path), charset):
         line = raw_line.rstrip("\n")
@@ -1537,6 +1808,7 @@ def parse_chemnitz(conn, path, source, ctx, *, charset="utf-8", page_limit=-1, f
     side becomes one sense. flip_columns swaps the sides. Lines without
     "::" are counted in dropped_malformed.
     """
+    _begin_immediate(conn)
     stats = {"lines": 0, "entries": 0, "dropped_malformed": 0, "dropped_lemma": 0}
     for _lineno, raw_line in _read_text_lines(Path(path), charset):
         line = raw_line.rstrip("\n")
@@ -1585,6 +1857,7 @@ def parse_wiktionary_split(conn, path, source, ctx, *, charset="utf-8", page_lim
     malformed JSONL line raises ValueError naming the file and line,
     like ingest_kaikki does.
     """
+    _begin_immediate(conn)
     stats = {"lines": 0, "entries": 0, "dropped_empty": 0, "dropped_lemma": 0, "dropped_namespace": 0}
     for lineno, raw_line in _read_text_lines(Path(path), charset):
         line = raw_line.strip()
@@ -1663,6 +1936,7 @@ def record_entry_sources(
     the same way, with their token counts.
     """
     cur = conn.cursor()
+    _begin_immediate(conn)
     cur.execute(
         "INSERT OR REPLACE INTO db_meta VALUES ('etl_sources', ?)",
         (json.dumps([s.name for s in sources]),),
@@ -1689,6 +1963,116 @@ def record_entry_sources(
         "provenance: "
         + ", ".join(f"{s.name}={s.entries:,} ({s.format})" for s in sources)
     )
+
+
+def _sha256_file(path: Path) -> str:
+    """Stream a file's SHA-256 (no whole-file read)."""
+    import hashlib
+
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_input_manifest(manifest_path: Path, inputs: dict[str, Path]) -> dict[str, str]:
+    """LC-M5: verify pinned input hashes before a build ingests anything.
+
+    The manifest is JSON: {"kaikki": {"sha256": "<hex>"}, "cmudict":
+    {"sha256": "<hex>"}}. A missing entry means "unpinned, record what
+    was used"; a present entry must match the file on disk or the build
+    fails here, before a byte is ingested. Returns the verified pins
+    (name -> sha256) for the provenance record.
+    """
+    manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    verified: dict[str, str] = {}
+    for name, path in inputs.items():
+        pin = (manifest.get(name) or {}).get("sha256")
+        if not pin:
+            continue
+        actual = _sha256_file(path)
+        if actual != pin.lower():
+            raise ValueError(
+                f"input manifest mismatch for {name} ({path}): "
+                f"expected sha256 {pin}, got {actual} — refusing to build "
+                f"from an unpinned input"
+            )
+        verified[name] = actual
+        print(f"manifest: {name} sha256 verified ({path.name})")
+    return verified
+
+
+def record_input_provenance(
+    conn: sqlite3.Connection,
+    inputs: list[tuple[str, Path]],
+    pinned: dict[str, str] | None = None,
+    extra: dict[str, str] | None = None,
+) -> None:
+    """OE-M4 / LC-M5: record the legacy build's inputs in the artifact.
+
+    The staged pipeline already persists per-source provenance
+    (record_entry_sources); the legacy kaikki/cmudict build wrote only
+    built_at/schema_version/word_count, so a shipped lexicon.db could
+    not answer which inputs built it. Each input gets a db_meta row
+    `etl_source:<name>` with its file basename, byte size, and pinned
+    SHA-256 when a manifest verified one; `etl_sources` lists the names
+    in build order. `extra` carries non-file inputs the same way
+    (e.g. the OEWN release "oewn:2024" — the third input, already
+    pinned by name).
+    """
+    pinned = pinned or {}
+    cur = conn.cursor()
+    _begin_immediate(conn)
+    names = [name for name, _ in inputs] + list((extra or {}).keys())
+    cur.execute(
+        "INSERT OR REPLACE INTO db_meta VALUES ('etl_sources', ?)",
+        (json.dumps(names),),
+    )
+    for name, path in inputs:
+        record: dict[str, object] = {
+            "file": Path(path).name,
+            "bytes": Path(path).stat().st_size if Path(path).exists() else None,
+        }
+        if name in pinned:
+            record["sha256"] = pinned[name]
+        cur.execute(
+            "INSERT OR REPLACE INTO db_meta VALUES (?, ?)",
+            (f"etl_source:{name}", json.dumps(record)),
+        )
+    for name, value in (extra or {}).items():
+        cur.execute(
+            "INSERT OR REPLACE INTO db_meta VALUES (?, ?)",
+            (f"etl_source:{name}", json.dumps({"version": value})),
+        )
+    conn.commit()
+    print(
+        "provenance: "
+        + ", ".join(f"{name}={Path(path).name}" for name, path in inputs)
+        + (f", oewn={extra['oewn']}" if extra and "oewn" in extra else "")
+    )
+
+
+def _peak_rss_mb() -> float | None:
+    """DP-m4: peak resident set size of this process in MiB, or None.
+
+    Printed at the end of every build so the in-memory cost of the
+    ingest accumulators (lemma_to_ids, the per-stage flush buffers) is
+    visible in the build log without --profile; --profile's tracemalloc
+    report stays the detailed view.
+    """
+    try:
+        import resource
+
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+    except Exception:
+        return None
+
+
+def _print_peak_rss() -> None:
+    peak = _peak_rss_mb()
+    if peak is not None:
+        print(f"peak RSS: {peak:.1f} MB")
 
 
 #: FTS5-indexed text is tokenized the same way queries.reverse_search
@@ -1774,6 +2158,7 @@ def run_staged_build(
     split_dump: Path | None = None,
     split_out_dir: Path | None = None,
     split_languages: dict[str, str] | None = None,
+    min_syllable_coverage_pct: float | None = 85.0,
 ) -> dict:
     """Run the staged build end to end; returns a report dict.
 
@@ -1835,12 +2220,13 @@ def run_staged_build(
                 timings, "apply_mobile_slim",
                 lambda: apply_mobile_slim(conn, extra_words=tuple(keep_words)),
             )
-        timed_stage(timings, "finalize_db", lambda: finalize_db(conn))
+        timed_stage(timings, "finalize_db", lambda: finalize_db(conn, min_syllable_coverage_pct))
         record_entry_sources(conn, sources, stoplists)
         all_stoplist = frozenset().union(*stoplists.values()) if stoplists else frozenset()
         top_tokens = most_common_tokens(conn, all_stoplist)
         print_most_common_tokens(top_tokens)
         print(f"stage total: {sum(timings.values()):.2f}s")
+        _print_peak_rss()
         word_count = conn.execute("SELECT COUNT(*) FROM words").fetchone()[0]
         conn.close()
     except BaseException:
@@ -1924,6 +2310,10 @@ def staged_main(argv=None):
                         help="Proceed without wordfreq (all freq_rank values "
                         "become 999999; finalize_db() still refuses to "
                         "finalize such a database)")
+    parser.add_argument("--min-syllable-coverage", type=float, default=85.0,
+                        help="DP-m3: refuse to finalize when syllable_text "
+                        "covers less than this percent of words with "
+                        "phonetics (default 85.0; 0 disables the gate)")
     args = parser.parse_args(argv)
 
     inputs: list[StagedInput] = []
@@ -1967,6 +2357,9 @@ def staged_main(argv=None):
         split_dump=args.dump,
         split_out_dir=args.split_out_dir,
         split_languages=_parse_split_langs(args.split_langs) if args.dump else None,
+        min_syllable_coverage_pct=(
+            None if args.min_syllable_coverage <= 0 else args.min_syllable_coverage
+        ),
     )
 
 
@@ -1992,6 +2385,18 @@ def main():
         "refuses to finalize such a database, so this flag can never ship a "
         "degraded lexicon.",
     )
+    parser.add_argument(
+        "--min-syllable-coverage", type=float, default=85.0,
+        help="DP-m3: refuse to finalize when syllable_text covers less "
+        "than this percent of words with phonetics (default 85.0; 0 "
+        "disables the gate)",
+    )
+    parser.add_argument(
+        "--input-manifest", type=Path, default=None,
+        help="LC-M5: JSON file pinning input SHA-256 hashes, e.g. "
+        '{"kaikki": {"sha256": "<hex>"}, "cmudict": {"sha256": "<hex>"}}; '
+        "a mismatch fails the build before ingest",
+    )
     args = parser.parse_args()
 
     # Q1: wordfreq resolution is shared with the staged entry point.
@@ -2015,6 +2420,13 @@ def build(args, freq_fn) -> None:
     if build_path.exists():
         build_path.unlink()
     try:
+        # LC-M5: verify pinned input hashes before ingesting anything.
+        pinned: dict[str, str] = {}
+        if getattr(args, "input_manifest", None):
+            pinned = verify_input_manifest(
+                args.input_manifest,
+                {"kaikki": args.kaikki, "cmudict": args.cmudict},
+            )
         conn = sqlite3.connect(build_path)
         conn.executescript("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY;")
         conn.executescript(args.schema.read_text(encoding="utf-8"))
@@ -2031,8 +2443,23 @@ def build(args, freq_fn) -> None:
                 timings, "apply_mobile_slim",
                 lambda: apply_mobile_slim(conn, extra_words=tuple(args.keep_word)),
             )
-        timed_stage(timings, "finalize_db", lambda: finalize_db(conn))
+        timed_stage(
+            timings, "finalize_db",
+            lambda: finalize_db(
+                conn,
+                None if args.min_syllable_coverage <= 0 else args.min_syllable_coverage,
+            ),
+        )
+        # OE-M4 / LC-M5: record which inputs built this artifact (the
+        # staged pipeline already does this; the legacy build did not).
+        record_input_provenance(
+            conn,
+            [("kaikki", args.kaikki), ("cmudict", args.cmudict)],
+            pinned=pinned,
+            extra={} if args.skip_oewn else {"oewn": "oewn:2024"},
+        )
         print(f"stage total: {sum(timings.values()):.2f}s")
+        _print_peak_rss()
         conn.close()
     except BaseException:
         build_path.unlink(missing_ok=True)

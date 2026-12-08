@@ -238,7 +238,17 @@ def test_ingest_cmudict_clean_file_reports_zero_undecodable(tmp_path):
 
     stats = builder.ingest_cmudict(conn, cmu, {"hello": [1]})
 
-    assert stats == {"lines": 1, "inserted": 1, "undecodable_lines": 0}
+    # OE-m1/OE-m2: ingest_cmudict also reports the counted drops and the
+    # disputed-variant count (all zero on a clean file).
+    assert stats == {
+        "lines": 1,
+        "inserted": 1,
+        "undecodable_lines": 0,
+        "dropped_unmatched": 0,
+        "dropped_vowelless": 0,
+        "syllable_disputed": 0,
+        "disputed_lemmas": [],
+    }
     conn.close()
 
 

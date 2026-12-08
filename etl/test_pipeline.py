@@ -812,3 +812,273 @@ def test_slim_from_full_leaves_previous_slim_untouched_on_failure(tmp_path, monk
     assert out.read_bytes() == b"previous good slim"
     assert not (tmp_path / "slim.db.tmp").exists()
 
+
+
+# ---------------------------------------------------------------- C2-B02
+# ETL build hardening (build_lexicon.py): m28, PF-M16, PF-m13, OE-M4,
+# DP-m1, DP-m2, DP-m3, DP-m4, OE-m1, OE-m2, LC-M5. DP-M3 is DP-D1-gated
+# and OE-m7 lives in LexiconRepository.kt (B03) — neither is built here.
+
+import hashlib
+import re
+
+
+def _b02_conn(tmp_path, name="b02.db"):
+    conn = sqlite3.connect(tmp_path / name)
+    conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
+    conn.commit()
+    return conn
+
+
+def test_b02_no_fstring_sql_in_build_lexicon():
+    # m28: the last f-string SQL site (the slim prune DELETE) is gone;
+    # the prune statements are literals in SLIM_PRUNE_DELETES.
+    src = (Path(builder.__file__).parent / "build_lexicon.py").read_text(encoding="utf-8")
+    for line in src.splitlines():
+        assert not re.search(r'f["\'](DELETE|INSERT|SELECT|UPDATE)\b', line), line
+    assert len(builder.SLIM_PRUNE_DELETES) == 4
+    assert all(s.startswith("DELETE FROM ") for s in builder.SLIM_PRUNE_DELETES)
+    assert "word_morphemes" in builder.SLIM_PRUNE_DELETES[2]
+
+
+def _b02_edges_jsonl(tmp_path):
+    kaikki = tmp_path / "edges.jsonl"
+    entries = [
+        {
+            "lang_code": "en", "word": "heart", "pos": "noun",
+            "senses": [{"glosses": ["A muscular organ that pumps blood."]}],
+            "synonyms": [{"word": "core"}],
+        },
+        {
+            "lang_code": "en", "word": "core", "pos": "noun",
+            "senses": [{"glosses": ["The central part."]}],
+        },
+        {
+            "lang_code": "en", "word": "cordial", "pos": "adjective",
+            "senses": [{"glosses": ["Friendly and warm."]}],
+            "etymology_templates": [
+                {"name": "doublet", "args": {"1": "en", "2": "heart"}},
+            ],
+        },
+    ]
+    kaikki.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+    return kaikki
+
+
+def test_b02_ingest_kaikki_batches_senses_and_resolves_deferred_edges(tmp_path):
+    # PF-M16 (senses via executemany) + DP-m4 (deferred edges staged in
+    # TEMP tables, resolved with one INSERT ... SELECT each).
+    conn = _b02_conn(tmp_path)
+    lemma_to_ids, stats = builder.ingest_kaikki(conn, _b02_edges_jsonl(tmp_path), lambda _: 100)
+    assert conn.execute("SELECT COUNT(*) FROM senses").fetchone()[0] == 3
+    edges = conn.execute(
+        "SELECT src_word_id, dst_word_id, rel_type, source FROM ontology_edges"
+    ).fetchall()
+    heart, core = lemma_to_ids["heart"][0], lemma_to_ids["core"][0]
+    assert (heart, core, "SYN", "wikt") in edges
+    assert stats["wikt_edges"] == 1
+    pairs = conn.execute("SELECT word_id_a, word_id_b FROM doublet_pairs").fetchall()
+    cordial = lemma_to_ids["cordial"][0]
+    assert (min(cordial, heart), max(cordial, heart)) in pairs
+    assert stats["doublets"] == 1
+    # The temp staging tables are dropped before return.
+    assert conn.execute(
+        "SELECT COUNT(*) FROM sqlite_temp_master WHERE name LIKE '_deferred%'"
+    ).fetchone()[0] == 0
+    conn.close()
+
+
+def test_b02_ingest_cmudict_counts_unmatched_and_vowelless(tmp_path):
+    # OE-m1: unmatched and vowelless CMU lines are counted, not silent.
+    cmu = tmp_path / "cmudict.dict"
+    cmu.write_text(
+        "HELLO  HH AH0 L OW1\n"
+        "UNKNOWNWORD  AH0 N OW1 N\n"
+        "BRB  B R B\n",
+        encoding="utf-8",
+    )
+    conn = _b02_conn(tmp_path)
+    conn.executemany(
+        "INSERT INTO words (id, lemma, lemma_lower, pos) VALUES (?, ?, ?, 'noun')",
+        [(1, "hello", "hello"), (2, "brb", "brb")],
+    )
+    conn.commit()
+    stats = builder.ingest_cmudict(conn, cmu, {"hello": [1], "brb": [2]})
+    assert stats["inserted"] == 1
+    assert stats["dropped_unmatched"] == 1
+    assert stats["dropped_vowelless"] == 1
+    conn.close()
+
+
+def test_b02_ingest_cmudict_skips_syllable_update_when_variants_disagree(tmp_path):
+    # OE-m2: variant 0 alone no longer sets syllable_count/stress when a
+    # later variant disagrees; agreeing variants still update.
+    cmu = tmp_path / "cmudict.dict"
+    cmu.write_text(
+        "AB  AE1 B\n"
+        "AB(2)  AE1 B IY0\n"
+        "DATA  D EY1 T AH0\n"
+        "DATA(2)  D EY1 T AH0\n",
+        encoding="utf-8",
+    )
+    conn = _b02_conn(tmp_path)
+    conn.executemany(
+        "INSERT INTO words (id, lemma, lemma_lower, pos) VALUES (?, ?, ?, 'noun')",
+        [(1, "ab", "ab"), (2, "data", "data")],
+    )
+    conn.commit()
+    stats = builder.ingest_cmudict(conn, cmu, {"ab": [1], "data": [2]})
+    assert stats["syllable_disputed"] == 1
+    assert stats["disputed_lemmas"] == ["ab"]
+    row_ab = conn.execute(
+        "SELECT syllable_count, stress_pattern FROM words WHERE id = 1"
+    ).fetchone()
+    assert row_ab == (None, None)
+    row_data = conn.execute(
+        "SELECT syllable_count, stress_pattern FROM words WHERE id = 2"
+    ).fetchone()
+    assert row_data == (2, "10")
+    conn.close()
+
+
+def _b02_rhythm_conn(tmp_path, name="b02-rhythm.db"):
+    conn = _b02_conn(tmp_path, name)
+    conn.execute(
+        "INSERT INTO words (id, lemma, lemma_lower, pos, syllable_text, syllable_count, freq_rank) "
+        "VALUES (1, 'rhythm', 'rhythm', 'noun', NULL, 2, 100)"
+    )
+    conn.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (1, 0, 'def')")
+    conn.execute(
+        "INSERT INTO phonetics (word_id, pron_variant, arpabet, rhyme_key_primary, "
+        "rhyme_key_tail, vowel_skeleton, tail_vowels, consonant_tail, onset) "
+        "VALUES (1, 0, 'R IH1 DH AH0 M', 'IH DH AH M', 'IH DH AH M', 'IH AH', 'IH AH', 'M', 'R')"
+    )
+    conn.commit()
+    return conn
+
+
+def test_b02_finalize_db_syllable_coverage_gate(tmp_path):
+    # DP-m3: the printed >=85% target is now a gate (0% coverage here:
+    # "rhythm" keeps no syllable_text through the backfill).
+    conn = _b02_rhythm_conn(tmp_path, "b02-gate-raise.db")
+    with pytest.raises(ValueError, match="syllable_text covers 0.0%"):
+        builder.finalize_db(conn, 85.0)
+    conn.close()
+    # The gate is off by default (None) and by an explicit 0 threshold.
+    conn = _b02_rhythm_conn(tmp_path, "b02-gate-pass.db")
+    builder.finalize_db(conn, 0.0)
+    assert conn.execute("SELECT value FROM db_meta WHERE key = 'word_count'").fetchone()[0] == "1"
+    conn.close()
+
+
+def test_b02_finalize_db_writes_db_meta_last_with_schema_constant(tmp_path):
+    # DP-m1/DP-m2: db_meta carries the single SCHEMA_VERSION constant.
+    conn = _b02_conn(tmp_path)
+    conn.execute(
+        "INSERT INTO words (id, lemma, lemma_lower, pos, freq_rank) VALUES (1, 'alpha', 'alpha', 'noun', 100)"
+    )
+    conn.execute("INSERT INTO senses (word_id, sense_order, definition) VALUES (1, 0, 'def')")
+    conn.commit()
+    builder.finalize_db(conn)
+    meta = dict(conn.execute("SELECT key, value FROM db_meta"))
+    assert builder.SCHEMA_VERSION == "2"
+    assert meta["schema_version"] == "2"
+    assert meta["word_count"] == "1"
+    assert meta["built_at"]
+    conn.close()
+
+
+def test_b02_finalize_db_fills_syllable_count_for_phonetics_less_words(tmp_path):
+    # OE-m4 (syllable half): a word with derived syllable_text but no CMU
+    # row gets its syllable_count from the text's part count.
+    conn = _b02_conn(tmp_path)
+    conn.executemany(
+        "INSERT INTO words (id, lemma, lemma_lower, pos, syllable_text, syllable_count, freq_rank) "
+        "VALUES (?, ?, ?, 'noun', ?, ?, 100)",
+        [
+            (1, "melancholy", "melancholy", "mel·an·chol·y", None),
+            (2, "rhythm", "rhythm", None, None),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO senses (word_id, sense_order, definition) VALUES (?, 0, 'def')",
+        [(1,), (2,)],
+    )
+    conn.commit()
+    builder.finalize_db(conn)
+    assert conn.execute(
+        "SELECT syllable_count FROM words WHERE id = 1"
+    ).fetchone()[0] == 4
+    assert conn.execute(
+        "SELECT syllable_count FROM words WHERE id = 2"
+    ).fetchone()[0] is None
+    conn.close()
+
+
+def test_b02_verify_input_manifest(tmp_path):
+    # LC-M5: a pinned hash must match the file on disk.
+    target = tmp_path / "cmudict.dict"
+    target.write_bytes(b"CMU test bytes\n")
+    sha = hashlib.sha256(b"CMU test bytes\n").hexdigest()
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"cmudict": {"sha256": sha}}), encoding="utf-8")
+    assert builder.verify_input_manifest(manifest, {"cmudict": target}) == {"cmudict": sha}
+    manifest.write_text(json.dumps({"cmudict": {"sha256": "0" * 64}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="manifest mismatch"):
+        builder.verify_input_manifest(manifest, {"cmudict": target})
+    # An unpinned input verifies vacuously and is recorded unpinned.
+    manifest.write_text(json.dumps({}), encoding="utf-8")
+    assert builder.verify_input_manifest(manifest, {"cmudict": target}) == {}
+
+
+def test_b02_record_input_provenance(tmp_path):
+    # OE-M4/LC-M5: the legacy build's inputs land in db_meta.
+    kaikki = tmp_path / "kaikki-sample.jsonl"
+    kaikki.write_bytes(b"kaikki bytes")
+    cmu = tmp_path / "cmudict.dict"
+    cmu.write_bytes(b"cmu bytes")
+    conn = _b02_conn(tmp_path)
+    builder.record_input_provenance(
+        conn,
+        [("kaikki", kaikki), ("cmudict", cmu)],
+        pinned={"kaikki": hashlib.sha256(b"kaikki bytes").hexdigest()},
+        extra={"oewn": "oewn:2024"},
+    )
+    meta = dict(conn.execute("SELECT key, value FROM db_meta"))
+    assert json.loads(meta["etl_sources"]) == ["kaikki", "cmudict", "oewn"]
+    kaikki_rec = json.loads(meta["etl_source:kaikki"])
+    assert kaikki_rec["file"] == "kaikki-sample.jsonl"
+    assert kaikki_rec["bytes"] == len(b"kaikki bytes")
+    assert kaikki_rec["sha256"] == hashlib.sha256(b"kaikki bytes").hexdigest()
+    assert json.loads(meta["etl_source:cmudict"])["bytes"] == len(b"cmu bytes")
+    assert "sha256" not in json.loads(meta["etl_source:cmudict"])
+    assert json.loads(meta["etl_source:oewn"]) == {"version": "oewn:2024"}
+    conn.close()
+
+
+def test_b02_build_main_records_provenance(tmp_path, monkeypatch):
+    # OE-M4 end to end: builder.main() records the legacy inputs.
+    out = tmp_path / "lexicon.db"
+    cmu = tmp_path / "cmudict.dict"
+    cmu.write_text("", encoding="utf-8")
+    monkeypatch.setitem(
+        sys.modules, "wordfreq",
+        SimpleNamespace(zipf_frequency=lambda word, lang: 5.0),
+    )
+    monkeypatch.setattr(sys, "argv", [
+        "build_lexicon.py",
+        "--kaikki", str(_heart_jsonl(tmp_path)),
+        "--cmudict", str(cmu),
+        "--schema", str(pipeline.HERE / "schema.sql"),
+        "--out", str(out),
+        "--skip-oewn",
+        "--allow-no-wordfreq",
+        "--min-syllable-coverage", "0",
+    ])
+    builder.main()
+    conn = sqlite3.connect(out)
+    meta = dict(conn.execute("SELECT key, value FROM db_meta"))
+    assert json.loads(meta["etl_sources"]) == ["kaikki", "cmudict"]
+    assert json.loads(meta["etl_source:kaikki"])["file"] == "sample.jsonl"
+    assert meta["schema_version"] == "2"
+    conn.close()
