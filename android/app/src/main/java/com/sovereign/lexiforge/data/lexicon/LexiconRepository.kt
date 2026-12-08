@@ -5,6 +5,10 @@ package com.sovereign.lexiforge.data.lexicon
 
 import android.content.Context
 import android.util.Log
+import com.sovereign.lexiforge.ai.FileOfflineCacheStore
+import com.sovereign.lexiforge.ai.HttpClients
+import com.sovereign.lexiforge.ai.OfflineCacheInterceptor
+import com.sovereign.lexiforge.ai.OfflineCacheStore
 import com.sovereign.lexiforge.util.PerfTrace
 import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
@@ -22,6 +26,8 @@ import kotlin.concurrent.write
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 /**
  * Read-only gateway to pre-compiled lexicon.db; query latency depends on corpus/cache state.
@@ -689,6 +695,69 @@ class LexiconRepository internal constructor(
     fun starterSeedWordCount(): Long? {
         val declared = readMeta()["word_count"]?.toLongOrNull()
         return declared?.takeIf { isStarterSeedWordCount(it) }
+    }
+
+    /**
+     * W1 (REA auto-copy — Wikipedia offline cache, Apache-2.0): fetch one
+     * dossier asset (pronunciation audio, etymology-map image, ...) as
+     * bytes through the offline-cache client.
+     *
+     * With [saveOffline] the request carries `X-Offline-Save: save` and
+     * the interceptor tee-writes the response to the offline cache while
+     * it streams; a later call for the same URL is then served from the
+     * cache when the network fails, with its SHA-256 re-verified first
+     * (see [OfflineCacheInterceptor]). Without [saveOffline] the call is
+     * a plain fetch — no caching, and no offline fallback.
+     *
+     * Blocking, like every other read on this class. Best-effort by
+     * design: any failure (offline with nothing cached, HTTP error,
+     * corrupt cache) returns null instead of throwing — a missing asset
+     * must never fail a dossier load. [client] is the seam tests use to
+     * inject a MockWebServer-backed client; production uses the lazy
+     * [offlineAssetClient] below. [title] is the dossier lemma that
+     * saved the asset (forwarded as `X-Offline-Title`; W2's Room store
+     * links the cached object to that word).
+     */
+    fun fetchDossierAsset(
+        url: String,
+        lang: String = "",
+        title: String = "",
+        saveOffline: Boolean = false,
+        client: OkHttpClient? = null,
+    ): ByteArray? {
+        val httpClient = client ?: offlineAssetClient
+        val requestBuilder = Request.Builder().url(url).get()
+        if (lang.isNotBlank()) requestBuilder.header(OfflineCacheInterceptor.LANG_HEADER, lang)
+        if (title.isNotBlank()) requestBuilder.header(OfflineCacheInterceptor.TITLE_HEADER, title)
+        if (saveOffline) {
+            requestBuilder.header(
+                OfflineCacheInterceptor.SAVE_HEADER,
+                OfflineCacheInterceptor.SAVE_HEADER_SAVE,
+            )
+        }
+        return try {
+            httpClient.newCall(requestBuilder.build()).execute().use { response ->
+                if (!response.isSuccessful) {
+                    logWarn("Dossier asset fetch failed: HTTP ${response.code} for $url")
+                    null
+                } else {
+                    response.body?.bytes()
+                }
+            }
+        } catch (error: Exception) {
+            logWarn("Dossier asset fetch failed for $url", error)
+            null
+        }
+    }
+
+    /** W1: the file-backed offline store for dossier assets (see [OfflineCacheInterceptor]). */
+    private val offlineAssetStore: OfflineCacheStore by lazy {
+        FileOfflineCacheStore(File(context.filesDir, OfflineCacheInterceptor.OFFLINE_PATH))
+    }
+
+    /** W1: the offline-cache client, built lazily so construction stays cheap. */
+    private val offlineAssetClient: OkHttpClient by lazy {
+        HttpClients.cachedAssets(offlineAssetStore)
     }
 
     /**
