@@ -5,6 +5,10 @@ package com.sovereign.lexiforge.ai
 
 import android.content.Context
 import com.sovereign.lexiforge.ai.download.DiskFullDuringDownload
+import com.sovereign.lexiforge.ai.download.DownloadNetworkType
+import com.sovereign.lexiforge.ai.download.DownloadRecord
+import com.sovereign.lexiforge.ai.download.DownloadStatus
+import com.sovereign.lexiforge.ai.download.FakeDownloadRecordDao
 import com.sovereign.lexiforge.ai.download.testEngineHostFactory
 import com.sovereign.lexiforge.data.lexicon.DownloadIntegrity
 import com.sovereign.lexiforge.data.lexicon.DownloadIntegrityTest
@@ -16,6 +20,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import io.mockk.verify
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -784,5 +789,80 @@ class ModelDownloadManagerTest {
         Thread.sleep(1000)
         assertTrue(manager.state.value is DownloadState.Cancelled)
         assertFalse(File(modelsDir, GgufTier.LITE.fileName).exists())
+    }
+
+    // Q5: the stuck-download watchdog fires on launch for a QUEUED row with
+    // no runner anywhere past the give-up — it fails with the stuck error
+    // instead of spinning forever on a download that will never start.
+    @Test fun `stuck QUEUED row with no runner fails on launch instead of spinning forever`() {
+        val filesDir = temporary.newFolder("model_stuck_watchdog")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val modelsDir = File(filesDir, "models").apply { mkdirs() }
+        val dao = FakeDownloadRecordDao()
+        runBlocking {
+            dao.insertDownload(
+                DownloadRecord(
+                    id = "stuck-1",
+                    url = GgufTier.LITE.url,
+                    destination = File(modelsDir, GgufTier.LITE.fileName).absolutePath,
+                    kind = DownloadRecord.KIND_MODEL,
+                    label = GgufTier.LITE.label,
+                    ownerKey = GgufTier.LITE.name,
+                    totalBytes = 1000L,
+                    downloadedBytes = 0L,
+                    status = DownloadStatus.QUEUED,
+                    priority = 0,
+                    networkType = DownloadNetworkType.ANY,
+                    createdAt = 0L, // ancient: far past the watchdog give-up
+                ),
+            )
+        }
+        val manager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(dao = dao),
+            context = context,
+            client = mockClient(ByteArray(0), contentLength = 0L),
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { 1000L },
+            expectedSha256ForTier = { null },
+        )
+        val terminal = awaitTerminal(manager)
+        assertTrue("Expected Failed, got $terminal", terminal is DownloadState.Failed)
+        assertTrue((terminal as DownloadState.Failed).message.contains("stuck"))
+    }
+
+    // Q5 double-notification guard, completion side: the row is deleted
+    // after a successful install, so a second launch finds nothing left
+    // to complete and must not notify again.
+    @Test fun `a completed download is not notified again on a second launch`() {
+        val filesDir = temporary.newFolder("model_double_notify")
+        val context = mockk<Context>().apply { every { this@apply.filesDir } returns filesDir }
+        val full = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 40)
+        val dao = FakeDownloadRecordDao()
+        val factory = testEngineHostFactory(dao = dao)
+        val first = ModelDownloadManager(
+            engineHostFactory = factory,
+            context = context,
+            client = mockClient(full, contentLength = full.size.toLong()),
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { full.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(full) },
+        )
+        first.download(GgufTier.LITE, requiredFreeMb = 1)
+        assertTrue(awaitTerminal(first) is DownloadState.Done)
+        // The row is gone after the install — there is nothing left to
+        // complete a second time.
+        runBlocking { assertTrue(dao.getAllDownloads().first().isEmpty()) }
+        val second = ModelDownloadManager(
+            engineHostFactory = factory,
+            context = context,
+            client = mockClient(full, contentLength = full.size.toLong()),
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { full.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(full) },
+        )
+        runBlocking {
+            delay(500)
+            assertEquals(DownloadState.Idle, second.state.value)
+        }
     }
 }

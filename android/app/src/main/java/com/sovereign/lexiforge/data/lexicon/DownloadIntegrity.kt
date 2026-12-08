@@ -9,6 +9,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
 
 object DownloadIntegrity {
@@ -24,6 +25,48 @@ object DownloadIntegrity {
      */
     const val DEFAULT_MAX_EXPANDED_BYTES = 2L * 1024 * 1024 * 1024
     private val GGUF_MAGIC = byteArrayOf(0x47, 0x47, 0x55, 0x46) // "GGUF"
+
+    /**
+     * Q5 (REA auto-copy): QuickDic's zip-slip guard
+     * (rdoeffinger/Dictionary, Apache-2.0 —
+     * DictionaryManagerActivity.unzipInstall, which notes that
+     * ZipInputStream has no traversal protection of its own). QuickDic
+     * accepts only flat entry names matching
+     * `[a-zA-Z0-9._-]+\.quickdic` (Java `Pattern.matches`, a full match);
+     * this is the same shape, parameterised by file extension for a
+     * future pack format. A name with a `/` or `\`, a `..` segment, an
+     * absolute path, or the wrong extension is unsafe: extracted
+     * verbatim it would write outside the install directory.
+     *
+     * LexiForge has no zip install path yet (no zip/Zip usage anywhere in
+     * the tree) — this lands as the reusable guard + tests, so a future
+     * pack format starts safe instead of bolting the check on afterwards.
+     * The extension is given without the dot (e.g. `"quickdic"`); the
+     * match is case-sensitive, like QuickDic's.
+     */
+    fun isSafeArchiveEntryName(entryName: String, extension: String): Boolean {
+        require(extension.isNotBlank()) { "Archive entry extension must not be blank" }
+        return safeArchiveEntryRegex(extension).matches(entryName)
+    }
+
+    /** Throws [IllegalArgumentException] naming the entry when it is not safe. */
+    fun requireSafeArchiveEntryName(entryName: String, extension: String) {
+        require(isSafeArchiveEntryName(entryName, extension)) {
+            "Unsafe archive entry name: \"$entryName\" (expected a flat name ending in .$extension)"
+        }
+    }
+
+    /** Validates a whole listing before anything is extracted; fails on the first unsafe entry. */
+    fun requireSafeArchiveEntryNames(entryNames: Iterable<String>, extension: String) {
+        for (name in entryNames) requireSafeArchiveEntryName(name, extension)
+    }
+
+    private val safeArchiveEntryRegexes = ConcurrentHashMap<String, Regex>()
+
+    private fun safeArchiveEntryRegex(extension: String): Regex =
+        safeArchiveEntryRegexes.getOrPut(extension) {
+            Regex("^[a-zA-Z0-9._-]+\\.${Regex.escape(extension)}$")
+        }
 
     fun requireLength(actual: Long, expected: Long) {
         require(expected > 0L) { "Expected download byte size must be positive, got $expected" }

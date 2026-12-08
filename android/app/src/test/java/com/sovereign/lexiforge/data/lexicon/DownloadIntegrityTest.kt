@@ -148,4 +148,52 @@ class DownloadIntegrityTest {
             DownloadIntegrity.inflate("not gzip".byteInputStream(), temporary.newFile(), 8L, {})
         }
     }
+
+    // Q5: QuickDic's zip-slip guard (DictionaryManagerActivity.unzipInstall,
+    // Pattern.matches("[a-zA-Z0-9._-]+\\.quickdic")) — flat names only, so a
+    // zip entry can never write outside the install directory.
+    @Test fun `zip-slip guard accepts flat quickdic names and rejects traversal`() {
+        assertTrue(DownloadIntegrity.isSafeArchiveEntryName("en-fr.quickdic", "quickdic"))
+        assertTrue(DownloadIntegrity.isSafeArchiveEntryName("a-b_c.d.quickdic", "quickdic"))
+        assertTrue(DownloadIntegrity.isSafeArchiveEntryName("x.quickdic", "quickdic"))
+        val unsafe = listOf(
+            "../evil.quickdic", // parent traversal
+            "sub/dir.quickdic", // nested directory
+            "a/b.quickdic",
+            "..\\evil.quickdic", // Windows separator
+            "/abs.quickdic", // absolute path
+            "evil.zip", // wrong extension
+            ".quickdic", // no stem
+            "a b.quickdic", // space is not in QuickDic's class
+            "",
+            "noext",
+            "dict.QUICKDIC", // case-sensitive, like QuickDic's regex
+        )
+        for (name in unsafe) {
+            assertFalse("expected unsafe: $name", DownloadIntegrity.isSafeArchiveEntryName(name, "quickdic"))
+            assertThrows(IllegalArgumentException::class.java) {
+                DownloadIntegrity.requireSafeArchiveEntryName(name, "quickdic")
+            }
+        }
+        DownloadIntegrity.requireSafeArchiveEntryName("en-fr.quickdic", "quickdic")
+    }
+
+    @Test fun `zip-slip guard validates a whole listing and is parameterised by extension`() {
+        DownloadIntegrity.requireSafeArchiveEntryNames(
+            listOf("a.quickdic", "b-c_d.quickdic"),
+            "quickdic",
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            DownloadIntegrity.requireSafeArchiveEntryNames(
+                listOf("a.quickdic", "../evil.quickdic"),
+                "quickdic",
+            )
+        }
+        // The extension is a parameter, not baked in.
+        assertTrue(DownloadIntegrity.isSafeArchiveEntryName("pack.zip", "zip"))
+        assertFalse(DownloadIntegrity.isSafeArchiveEntryName("pack.quickdic", "zip"))
+        assertThrows(IllegalArgumentException::class.java) {
+            DownloadIntegrity.requireSafeArchiveEntryName("pack.quickdic", "")
+        }
+    }
 }

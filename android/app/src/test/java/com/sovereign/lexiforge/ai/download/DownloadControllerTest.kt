@@ -231,6 +231,23 @@ class DownloadControllerTest {
     }
 
     @Test
+    fun `reattachAll reports an unreported failure exactly once`() = runTest {
+        // Q5 double-notification guard (QuickDic's finishedDownloadIds):
+        // a FAILED row is surfaced once, then marked reported, so a later
+        // reattach never reports it again.
+        val failedDest = tempFolder.newFile("failed.bin").also { it.delete() }
+        dao.insertDownload(row("failed-1", failedDest, DownloadStatus.FAILED, failureUnreported = true))
+        val server = FakeRangeServer(content)
+        val ctrl = controller(server)
+        val first = ctrl.reattachAll(DownloadRecord.KIND_MODEL)
+        assertEquals(listOf("failed-1"), first.failedUnreported.map { it.id })
+        ctrl.onFailedEmitted("failed-1")
+        val second = ctrl.reattachAll(DownloadRecord.KIND_MODEL)
+        assertTrue(second.failedUnreported.isEmpty())
+        assertFalse(dao.getDownload("failed-1")!!.failureUnreported)
+    }
+
+    @Test
     fun `active returns the newest live row per destination and retires the older`() = runTest {
         val dest = tempFolder.newFile("file.bin").also { it.delete() }
         dao.insertDownload(row("old-1", dest, DownloadStatus.QUEUED, createdAt = 1L))

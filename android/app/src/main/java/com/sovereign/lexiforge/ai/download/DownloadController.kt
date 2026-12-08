@@ -154,6 +154,49 @@ class DownloadController(
 
     suspend fun onFailedEmitted(downloadId: String) = withContext(io) { dao.markFailureReported(downloadId) }
 
+    /**
+     * Q5 (REA auto-copy): the stuck-download watchdog (QuickDic's
+     * `checkStuckDownload`, adapted — see [StuckDownloadWatchdog]).
+     * Sweeps the QUEUED rows of one kind: a row past the grace with no
+     * runner anywhere is rescheduled (nudged), a row past the give-up
+     * with no runner anywhere is FAILED with [StuckDownloadWatchdog.STUCK_ERROR]
+     * and returned so the manager can surface it once. Returns the rows
+     * failed by this sweep (empty when nothing was stuck). A failure here
+     * never aborts the sweep: one row's scheduling failure must not hide
+     * the next stuck row.
+     *
+     * The managers run this BEFORE [reattachAll] in their reattach pass:
+     * reattach would reschedule the stuck row and give it a runner,
+     * hiding the stuck condition from the sweep. The failed rows are
+     * surfaced + marked reported before `reattachAll` runs, so the
+     * reattach pass does not report the same row a second time (the
+     * double-notification guard: a failure is reported once).
+     */
+    suspend fun sweepStuck(kind: String): List<DownloadRecord> = withContext(io) {
+        val failed = mutableListOf<DownloadRecord>()
+        for (row in dao.byKind(kind)) {
+            if (row.status != DownloadStatus.QUEUED) continue
+            when (StuckDownloadWatchdog.check(row, clock(), scheduler.hasRunner(row.id))) {
+                StuckDownloadWatchdog.Action.Ok -> {}
+                StuckDownloadWatchdog.Action.Reschedule -> runCatching {
+                    scheduler.schedule(row.id, row.totalBytes)
+                }
+                StuckDownloadWatchdog.Action.Fail -> {
+                    if (dao.casStatus(
+                            row.id,
+                            listOf(DownloadStatus.QUEUED.name),
+                            DownloadStatus.FAILED,
+                            StuckDownloadWatchdog.STUCK_ERROR,
+                        ) == 1
+                    ) {
+                        dao.getDownload(row.id)?.let { failed += it }
+                    }
+                }
+            }
+        }
+        failed
+    }
+
     suspend fun deleteRecord(downloadId: String) = withContext(io) {
         dao.getDownload(downloadId)?.let { dao.deleteDownload(it) }
     }
