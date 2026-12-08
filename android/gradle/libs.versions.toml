@@ -53,7 +53,7 @@ cmake = "3.22.1"
 # PF-7: Microbenchmark library + Gradle plugin (developer.android.com
 # "Write a Microbenchmark" pins benchmark-junit4:1.2.4; the plugin tracks
 # the library version).
-benchmark = "1.2.4"
+benchmark = "1.5.0"
 # PF-7: androidx.test.ext runner for the @RunWith in :microbenchmark.
 test-ext-junit = "1.2.1"
 # PF-5: Macrobenchmark needs UiAutomator (startActivityAndWait) and the
