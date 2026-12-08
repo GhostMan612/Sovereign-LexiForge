@@ -118,6 +118,21 @@ class LexiconRepository internal constructor(
         const val MAX_PREFIX_ROW_COUNT_MEMO_ENTRIES = 256
 
         /**
+         * Q3 (REA pass 2, QuickDic `Index.normalizerRules`): the
+         * normalization rules this build's [normalizeSearchToken] applies,
+         * as a human-readable descriptor. QuickDic persists the ICU
+         * transliterator rules + sort language IN the index file so a
+         * dictionary built on one ICU version still sorts the same way;
+         * LexiForge's equivalent is this descriptor, read back from
+         * `db_meta.normalizer_rules` when the ETL writes it there (see
+         * [LexiconRepository.readNormalizerRules]) and defaulting to this
+         * const when the row is absent. The ETL side — writing the row in
+         * `etl/build_lexicon.py` — is a follow-up, not this PR.
+         */
+        const val NORMALIZER_RULES =
+            "NFKD decompose, strip combining marks (non-spacing, spacing, enclosing), lowercase (Locale.ROOT)"
+
+        /**
          * PF-3: chunk size for [lookupSyllableCounts]' `IN (...)` query.
          * 500 bind variables sit well under SQLite's default 999-variable
          * limit (and under the bundled driver's) while keeping a whole
@@ -451,6 +466,17 @@ class LexiconRepository internal constructor(
                 size > MAX_PREFIX_ROW_COUNT_MEMO_ENTRIES
         })
 
+    /**
+     * Q3: lazily built [SortedTokenIndex] over the installed lexicon's
+     * `lemma_lower` values, cached per lexicon generation. A plain
+     * `@Volatile` field with a benign build race (two concurrent builds
+     * both assign a complete index; the last wins) — the build runs under
+     * [timedRead]'s shared read lock, and [invalidateLocked] clears it
+     * under the write lock on every swap.
+     */
+    @Volatile
+    private var cachedTokenIndex: SortedTokenIndex? = null
+
     /** The pending quarantine notice, if the installed lexicon was set aside; null otherwise. A plain read — does not clear. */
     fun peekQuarantineNotice(): QuarantineEvent? = pendingQuarantine
 
@@ -507,6 +533,8 @@ class LexiconRepository internal constructor(
         cachedDailyPick = null
         // Q4: the lexicon changed underneath the memoized prefix counts.
         prefixRowCountMemo.clear()
+        // Q3: the cached sorted-token snapshot belongs to the old lexicon.
+        cachedTokenIndex = null
         if (hadCachedState) _generation.value += 1
     }
 
@@ -1692,6 +1720,161 @@ class LexiconRepository internal constructor(
         return if (orderedPattern.matcher(text).find()) MultiWordMatchType.ORDERED
         else MultiWordMatchType.BAG_OF_WORDS
     }
+
+    // ------------------------------------------------------------------
+    // REA Q3 — Sorted-token index with persisted normalizer rules.
+    //
+    // Design source: QuickDic (rdoeffinger/Dictionary, Apache-2.0,
+    // `Dictionary/Index.java` — `findExact` :285,
+    // `findInsertionPointIndex` :324, `windBackCase` :411,
+    // `normalizeToken` :574), pinned at commit
+    // 0f837292e3d125877afb5eabb4b948e8fe4d43b9. Attribution kept per
+    // Apache-2.0 §4(a): the design below is an ADAPTATION of QuickDic's
+    // sorted-token index, not a code lift — QuickDic's index is a
+    // memory-mapped list of binary-format `IndexEntry` records (token /
+    // normalized token / startRow / numRows) searched with an ICU
+    // collator; LexiForge's index is a lazily built, cached snapshot of
+    // the `words.lemma_lower` column, searched with a binary
+    // dash-insensitive comparator. What transfers is the machinery:
+    // normalizer rules persisted with the index, `findExact` binary
+    // search, insertion-point search with dash-insensitive compare,
+    // neighbour-probe hacks for broken sort order, wind-back to the
+    // first equal token, a forward scan for the exact original token
+    // when normalization changed it, and interruption via
+    // `AtomicBoolean`.
+    //
+    // Adaptations, stated plainly:
+    // - The sort comparator is binary (`String.compareTo`) on NFKD-
+    //   stripped lowercase tokens, not an ICU `Collator`: the lexicon's
+    //   `lemma_lower` column is already lowercase, and SQLite's own
+    //   `ORDER BY lemma_lower` is BINARY, so the snapshot's order agrees
+    //   with the database's order for the ASCII-dominant headwords.
+    //   (A collator would disagree with the stored order and break the
+    //   binary-search invariant the whole design rests on.)
+    // - The index holds tokens only, not row ranges: the "rows" behind a
+    //   token are fetched with ordinary SQL (`lookupToken`'s exact
+    //   lookup, Q4's FTS5 scan) instead of QuickDic's `startRow` /
+    //   `numRows` offsets into a row list.
+    // - `findMatchLen` is a plain common-prefix length; QuickDic's
+    //   version binary-searches the prefix length with the collator.
+    // - One guard QuickDic lacks: when the token sorts past the end of
+    //   the index AND normalization changed it, QuickDic reads
+    //   `sortedIndexEntries.get(start)` at `start == size` and throws;
+    //   the forward scan here is skipped in that case (the insertion
+    //   point is already the last entry).
+    // - The interrupt contract is `null` (no result) rather than
+    //   QuickDic's `-1` sentinel, at the public boundary; the index
+    //   itself still returns `-1` internally, mirroring QuickDic.
+    // ------------------------------------------------------------------
+
+    /**
+     * Exact-first token lookup (Q3).
+     *
+     * `Exact` when the token is in the index (the returned lemma is the
+     * stored headword, preferring the lowercase twin); `Nearest` with the
+     * insertion-point headword otherwise; `NotFound` when the query is
+     * blank or the lexicon holds no tokens at all. Returns `null` when
+     * [interrupted] fires — interruption is "no result", not "not
+     * found". The local-first fan-out of the W7 cascade (next PR) is
+     * built on this.
+     */
+    fun lookupToken(token: String, interrupted: AtomicBoolean? = null): TokenLookup? {
+        if (token.isBlank()) return TokenLookup.NotFound
+        if (interrupted?.get() == true) return null
+        val index = tokenIndex()
+        if (interrupted?.get() == true) return null
+        val exact = index.findExact(token)
+        if (exact != null) {
+            val found = timedRead("lookupTokenExact") {
+                val database = ensureOpen() ?: return TokenLookup.Nearest(exact.token)
+                database.rawQuery(
+                    """SELECT id, lemma FROM words WHERE lemma_lower = ?
+                       ORDER BY CASE WHEN lemma = lemma_lower THEN 0 ELSE 1 END ASC, freq_rank ASC, id ASC
+                       LIMIT 1""",
+                    arrayOf(exact.token),
+                ).use { c ->
+                    if (c.moveToFirst()) TokenLookup.Exact(WordId(c.getLong(0)), c.getString(1).orEmpty())
+                    else TokenLookup.Nearest(exact.token)
+                }
+            }
+            return found
+        }
+        if (index.size == 0) return TokenLookup.NotFound
+        val nearest = index.findInsertionPoint(token, interrupted) ?: return null
+        return TokenLookup.Nearest(nearest.token)
+    }
+
+    /**
+     * The sorted-token snapshot for the installed lexicon, built lazily
+     * on first use and cached until the next swap ([invalidateLocked]).
+     * Tests use this to exercise `findExact` / `findInsertionPoint`
+     * directly, including on deliberately mis-sorted lists (the index
+     * class takes its entries as given; only this loader sorts).
+     */
+    internal fun tokenIndex(): SortedTokenIndex {
+        cachedTokenIndex?.let { return it }
+        return timedRead("tokenIndex") {
+            cachedTokenIndex?.let { return it }
+            val database = ensureOpen()
+            val index = if (database == null) SortedTokenIndex(emptyList(), NORMALIZER_RULES)
+            else loadSortedTokenIndex(database)
+            cachedTokenIndex = index
+            index
+        }
+    }
+
+    /**
+     * Builds the snapshot: `DISTINCT lemma_lower`, normalized per token,
+     * sorted by the index comparator (dash-insensitive, then tiebreak).
+     * The sort comparator is a refinement of the search comparator
+     * (equal under the search comparator stays grouped), so the binary
+     * search invariant holds. The stored `normalizer_rules` row, when
+     * present and different from [NORMALIZER_RULES], is kept on the index
+     * and warned about — the reader cannot execute arbitrary ICU rules,
+     * so a mismatch means the ETL and the app disagree about
+     * normalization, and the app proceeds with its built-in rules.
+     */
+    private fun loadSortedTokenIndex(database: LexiconDatabase): SortedTokenIndex {
+        val storedRules = readNormalizerRules(database)
+        if (storedRules != null && storedRules != NORMALIZER_RULES) {
+            logWarn(
+                "Lexicon normalizer_rules differ from the built-in rules " +
+                    "($NORMALIZER_RULES): stored=$storedRules; using built-in normalization",
+            )
+        }
+        val tokens = mutableListOf<String>()
+        database.rawQuery("SELECT DISTINCT lemma_lower FROM words", null).use { c ->
+            while (c.moveToNext()) {
+                c.getString(0)?.takeIf { it.isNotBlank() }?.let { tokens += it }
+            }
+        }
+        val entries = tokens
+            .map { SortedTokenEntry(it, normalizeSearchToken(it)) }
+            .sortedWith(
+                Comparator { a, b ->
+                    val byNormalized = SortedTokenIndex.compareTokens(a.normalizedToken, b.normalizedToken)
+                    if (byNormalized != 0) byNormalized else a.token.compareTo(b.token)
+                },
+            )
+        return SortedTokenIndex(entries, storedRules ?: NORMALIZER_RULES)
+    }
+
+    /**
+     * Q3: the normalizer rules persisted with the index
+     * (`db_meta.normalizer_rules`, written by the ETL — follow-up, not
+     * this PR). Null when the row is absent; the caller falls back to
+     * [NORMALIZER_RULES]. A missing `db_meta` table (a fixture DB that
+     * predates the row) reads as absent, not as an error.
+     */
+    private fun readNormalizerRules(database: LexiconDatabase): String? =
+        runCatching {
+            database.rawQuery(
+                "SELECT value FROM db_meta WHERE key = 'normalizer_rules'",
+                null,
+            ).use { c ->
+                if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null
+            }
+        }.getOrNull()
 }
 
 
@@ -1756,3 +1939,181 @@ private fun ftsPrefixToken(token: String): String =
 /** LIKE-wildcard escaping, same shape as `LexiconRepository.reverseSearchLike`. */
 private fun escapeLikeToken(term: String): String =
     term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+/** One entry of the Q3 sorted-token index: the stored token and its normalized form. */
+internal data class SortedTokenEntry(
+    val token: String,
+    val normalizedToken: String,
+)
+
+/** Result of [LexiconRepository.lookupToken]. */
+sealed interface TokenLookup {
+    /** The token is in the index; [lemma] is the stored headword. */
+    data class Exact(val wordId: WordId, val lemma: String) : TokenLookup
+    /** Not an exact hit; [lemma] is the insertion-point headword. */
+    data class Nearest(val lemma: String) : TokenLookup
+    /** Blank query, or a lexicon with no tokens at all. */
+    data object NotFound : TokenLookup
+}
+
+/**
+ * Q3 (REA pass 2, QuickDic `Dictionary/Index.java`): a sorted-token
+ * index with binary search, dash-insensitive compare, neighbour-probe
+ * robustness for broken sort order, wind-back to the first equal token,
+ * and a forward scan for the exact original token when normalization
+ * changed it.
+ *
+ * The constructor takes [entries] as given — the production loader
+ * ([LexiconRepository.loadSortedTokenIndex]) sorts them with
+ * [compareTokens]; tests may pass a deliberately mis-sorted list to
+ * exercise the neighbour probes. Entries are compared on
+ * [SortedTokenEntry.normalizedToken]; [SortedTokenEntry.token] is the
+ * stored headword returned to callers.
+ */
+internal class SortedTokenIndex(
+    val entries: List<SortedTokenEntry>,
+    val normalizerRules: String,
+) {
+    val size: Int get() = entries.size
+
+    companion object {
+        /**
+         * QuickDic `NormalizeComparator.compareWithoutDash`: dashes are
+         * ignored unless they break a tie — `well-known` and `wellknown`
+         * compare equal without dashes, and the dashed form sorts first
+         * on the tiebreak (`'-'` < `'k'`).
+         */
+        fun compareWithoutDash(a: String, b: String): Int =
+            a.replace("-", "").compareTo(b.replace("-", ""))
+
+        /** Sort/search comparator: dash-insensitive, then the full strings. */
+        fun compareTokens(a: String, b: String): Int {
+            val withoutDash = compareWithoutDash(a, b)
+            if (withoutDash != 0) return withoutDash
+            return a.compareTo(b)
+        }
+    }
+
+    /** QuickDic `findExact`: binary search over the sorted entries. */
+    fun findExact(token: String): SortedTokenEntry? {
+        val normalized = normalizeSearchToken(token)
+        var lo = 0
+        var hi = entries.size - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val cmp = compareTokens(normalized, entries[mid].normalizedToken)
+            when {
+                cmp == 0 -> return entries[mid]
+                cmp < 0 -> hi = mid - 1
+                else -> lo = mid + 1
+            }
+        }
+        return null
+    }
+
+    /** QuickDic `findInsertionPoint`: the entry at the insertion point, or null on interrupt. */
+    fun findInsertionPoint(token: String, interrupted: AtomicBoolean? = null): SortedTokenEntry? {
+        val index = findInsertionPointIndex(token, interrupted)
+        return if (index == -1) null else entries[index]
+    }
+
+    private fun compareIdx(token: String, idx: Int): Int =
+        compareWithoutDash(token, entries[idx].normalizedToken)
+
+    private fun findMatchLen(a: String, b: String): Int {
+        var len = 0
+        val end = minOf(a.length, b.length)
+        while (len < end && a[len] == b[len]) len++
+        return len
+    }
+
+    /**
+     * QuickDic `findInsertionPointIndex` :324, transcribed: normalize,
+     * binary search with dash-insensitive compare, neighbour-probe hacks
+     * when the midpoint disagrees with both neighbours (the sort order
+     * is broken at that point), fix-up to the previous entry when it
+     * matches longer, wind-back to the first of a run of equal normalized
+     * tokens, and a forward scan for the exact original token when
+     * normalization changed it. Returns -1 on interrupt (or when the
+     * index is empty). The forward scan is skipped when the token sorts
+     * past the end (`start == size`) — QuickDic reads past the end there;
+     * the insertion point is already the last entry.
+     */
+    fun findInsertionPointIndex(token: String, interrupted: AtomicBoolean?): Int {
+        if (entries.isEmpty()) return -1
+        val origToken = token
+        val normalized = normalizeSearchToken(token)
+        var start = 0
+        var end = entries.size
+        while (start < end) {
+            val mid = (start + end) / 2
+            if (interrupted?.get() == true) return -1
+            val midEntry = entries[mid]
+            var comp = compareWithoutDash(normalized, midEntry.normalizedToken)
+            if (comp == 0) comp = normalized.compareTo(midEntry.normalizedToken)
+            if (comp == 0) {
+                start = mid
+                end = mid
+                break
+            } else if (comp < 0) {
+                // Hack for robustness if sort order is broken.
+                if (mid + 2 < end &&
+                    compareIdx(normalized, mid + 1) > 0 &&
+                    compareIdx(normalized, mid + 2) > 0
+                ) {
+                    start = mid
+                } else {
+                    end = mid
+                }
+            } else {
+                // Hack for robustness if sort order is broken.
+                if (mid - 2 >= start &&
+                    compareIdx(normalized, mid - 1) < 0 &&
+                    compareIdx(normalized, mid - 2) < 0
+                ) {
+                    end = mid + 1
+                } else {
+                    start = mid + 1
+                }
+            }
+        }
+
+        // If the word before is the better match, move our result to it.
+        // This fixes up the binary search result if no match is found.
+        if (start > 0 && start < entries.size) {
+            val prev = entries[start - 1].normalizedToken
+            val next = entries[start].normalizedToken
+            if (findMatchLen(normalized, prev) >= findMatchLen(normalized, next)) start--
+        }
+
+        var result = minOf(start, entries.size - 1)
+        result = windBackCase(entries[result].normalizedToken, result, interrupted)
+
+        // If the search term was normalized, try to find an exact match first.
+        // This only searches downward, so it is important that the previous
+        // steps gave the very first potential candidate.
+        if (!origToken.equals(normalized, ignoreCase = true) && start < entries.size) {
+            val matchLen = findMatchLen(normalized, entries[start].normalizedToken)
+            var scan = result
+            while (scan >= 0 && scan < entries.size) {
+                val entry = entries[scan]
+                if (entry.token.equals(origToken, ignoreCase = true)) return scan
+                if (matchLen > findMatchLen(normalized, entry.normalizedToken)) break
+                if (interrupted?.get() == true) return start
+                scan++
+            }
+        }
+
+        return result
+    }
+
+    /** QuickDic `windBackCase` :411: back to the first of a run of equal normalized tokens. */
+    private fun windBackCase(token: String, result: Int, interrupted: AtomicBoolean?): Int {
+        var current = result
+        while (current > 0 && entries[current - 1].normalizedToken == token) {
+            current--
+            if (interrupted?.get() == true) return current
+        }
+        return current
+    }
+}
