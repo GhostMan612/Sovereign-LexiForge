@@ -1875,6 +1875,389 @@ class LexiconRepository internal constructor(
                 if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null
             }
         }.getOrNull()
+
+    // ------------------------------------------------------------------
+    // REA W7 — Search orchestration: local-first cascade.
+    //
+    // Design source: Wikipedia Android (wikimedia/apps-android-wikipedia,
+    // Apache-2.0, `search/StandardSearchRepository.kt` — fan-out :33–45,
+    // cascade :46–60, cross-language :63–84; and
+    // `readinglist/db/ReadingListPageDao.kt` :87, :170–185), pinned at
+    // commit 5e9511da022927faf2152d876c1bcdf0c467e216. Attribution kept
+    // per Apache-2.0 §4(a): the design below is an ADAPTATION of
+    // Wikipedia's search orchestration, not a code lift — Wikipedia's
+    // stages are remote MediaWiki API calls (`prefixsearch` /
+    // full-text) over tabs, history, and reading lists; LexiForge's
+    // stages are offline FTS5 queries over its own lexicon. What
+    // transfers is the orchestration: local-first fan-out (top-1 per
+    // source) → prefix search → full-text top-up only while under the
+    // batch size → cross-language counts only on a total miss; dedup by
+    // title; typed result kinds.
+    //
+    // Adaptations, stated plainly:
+    // - Fan-out sources are the Repository's own: the exact lemma (the
+    //   dossier hit, via Q3 `lookupToken`) and the accent-stripped LIKE
+    //   coarse net + precise Kotlin filter (Wikipedia's reading-list
+    //   search idea, over `words`). Studio/history fan-out belongs to
+    //   the DossierViewModel layer, not this Repository — that wiring is
+    //   a follow-up for the DossierViewModel worker, noted in the PR.
+    // - Prefix search is FTS5 `lemma : tok*` (unquoted for a single
+    //   token — a quoted `"tok*"` only matches complete stemmed terms,
+    //   verified against SQLite 3.45.1; the unquoted form matches
+    //   partial stems) or `lemma : "tok1 tok2*"` for a multi-word query.
+    // - Full-text is an FTS5 `"tok1" AND "tok2"` match over lemma +
+    //   definitions (every token quoted, as in `reverseSearch`, so user
+    //   input cannot inject FTS5 operators).
+    // - Cross-language counts are one grouped prefix-count query over
+    //   `etymology_nodes` (`lang_code`, `lemma`) instead of one API call
+    //   per app language; only languages with hits are reported (there
+    //   is no "current language" to report a zero for).
+    // - Dedup is by NORMALIZED `lemma_lower`, not the raw title:
+    //   `cafe` and `café` are the same search hit. Wikipedia dedups by
+    //   the raw title; the lexicon's normalization makes the normalized
+    //   key the right one here.
+    // - The returned list is capped at [batchSize]: each stage takes
+    //   only the remaining slots. Wikipedia lets prefix results push
+    //   the list past the batch size (its UI pages by it); the
+    //   Repository promises at most `batchSize` hits.
+    // - FTS5-unavailable (or a thrown FTS query — e.g. a pathological
+    //   term) falls back to LIKE stages, same shape as Q4's fallback.
+    //   An interrupted search keeps the hits accumulated so far (the
+    //   local-first hits are already correct) instead of discarding
+    //   them as Q4 does; counts are skipped on interrupt.
+    // ------------------------------------------------------------------
+
+    /**
+     * Local-first search cascade (W7).
+     *
+     * Fan-out (exact lemma + LIKE net, top-1 each, only for terms of
+     * length ≥ 2) → FTS5 prefix → FTS5 full-text top-up while under
+     * [batchSize] → cross-language `etymology_nodes` counts only when
+     * nothing was found. At most [batchSize] hits, deduped by normalized
+     * lemma, typed EXACT / PREFIX / FULL_TEXT. [interrupted] aborts
+     * between stages and yields the hits accumulated so far.
+     */
+    fun searchCascade(query: String, batchSize: Int = 20, interrupted: AtomicBoolean? = null): CascadeResults {
+        if (batchSize <= 0) return CascadeResults(emptyList(), emptyList())
+        val term = query.trim().lowercase(Locale.ROOT)
+        if (term.isBlank()) return CascadeResults(emptyList(), emptyList())
+        val normalized = normalizeSearchToken(term)
+        if (normalized.isBlank()) return CascadeResults(emptyList(), emptyList())
+        if (interrupted?.get() == true) return CascadeResults(emptyList(), emptyList())
+        val results = mutableListOf<CascadeHit>()
+        val seenLemmas = mutableSetOf<String>()
+        // Local-first fan-out (FTS-independent; each source manages its
+        // own locking — lookupToken via tokenIndex(), the LIKE net via
+        // its own timedRead — so this never nests inside the timedRead
+        // below).
+        if (term.length >= 2) {
+            cascadeFanOut(term, normalized, results, seenLemmas, interrupted)
+            if (interrupted?.get() == true) return CascadeResults(results, emptyList())
+        }
+        return timedRead("searchCascade") {
+            val database = ensureOpen() ?: return CascadeResults(results, emptyList())
+            if (!supportsFts5(database)) {
+                cascadeLikeStages(database, term, normalized, batchSize, results, seenLemmas, interrupted)
+            } else {
+                try {
+                    cascadeFtsStages(database, normalized, batchSize, results, seenLemmas, interrupted)
+                } catch (error: Throwable) {
+                    logWarn("FTS5 cascade search failed, falling back to LIKE", error)
+                    cascadeLikeStages(database, term, normalized, batchSize, results, seenLemmas, interrupted)
+                }
+            }
+            val counts = if (results.isEmpty() && interrupted?.get() != true) {
+                crossLanguageCounts(database, term)
+            } else {
+                emptyList()
+            }
+            CascadeResults(results, counts)
+        }
+    }
+
+    /**
+     * Wikipedia's local-first fan-out, top-1 per source: the exact lemma
+     * (the dossier hit, via Q3 [lookupToken]) and the accent-stripped
+     * LIKE coarse net + precise Kotlin filter (the reading-list search
+     * idea). Studio/history sources live outside this Repository — see
+     * the section header.
+     */
+    private fun cascadeFanOut(
+        term: String,
+        normalized: String,
+        results: MutableList<CascadeHit>,
+        seenLemmas: MutableSet<String>,
+        interrupted: AtomicBoolean?,
+    ) {
+        when (val exact = lookupToken(term, interrupted)) {
+            is TokenLookup.Exact -> {
+                val key = normalizeSearchToken(exact.lemma.lowercase(Locale.ROOT))
+                if (seenLemmas.add(key)) {
+                    results += CascadeHit(exact.wordId, exact.lemma, CascadeResultKind.EXACT)
+                }
+            }
+            else -> { /* Nearest / NotFound / interrupted: no fan-out hit from this source */ }
+        }
+        if (interrupted?.get() == true) return
+        val likeHit = timedRead("searchCascadeFanOut") {
+            val database = ensureOpen() ?: return@timedRead null
+            fanOutLikeNet(database, term, normalized)
+        }
+        likeHit?.let { hit ->
+            val key = normalizeSearchToken(hit.lemma.lowercase(Locale.ROOT))
+            if (seenLemmas.add(key)) results += hit
+        }
+    }
+
+    /**
+     * Wikipedia `ReadingListPageDao.findPageForSearchQueryInAnyList`:
+     * accent-stripped LIKE as the coarse net (`UPPER(lemma_lower) LIKE
+     * UPPER('%term%')`, wildcards escaped), then a precise Kotlin filter
+     * (accent-insensitive containment), take 1. The SQL net is
+     * accent-blind — `cafe` never returns `café` at the SQL level — so
+     * the accent-exact case is covered by the [lookupToken] fan-out
+     * source, not this one. Classified EXACT when the normalized lemma
+     * equals the term, PREFIX when it starts with it; mid-word
+     * containment is dropped (it is neither kind — a substring-search
+     * surface, not this cascade).
+     */
+    private fun fanOutLikeNet(database: LexiconDatabase, term: String, normalized: String): CascadeHit? {
+        val escaped = escapeLikeToken(normalized)
+        database.rawQuery(
+            """SELECT id, lemma, lemma_lower FROM words
+               WHERE UPPER(lemma_lower) LIKE UPPER(?) ESCAPE '\'
+               ORDER BY CASE WHEN lemma = lemma_lower THEN 0 ELSE 1 END ASC, freq_rank ASC, id ASC
+               LIMIT 5""",
+            arrayOf("%$escaped%"),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val lemma = c.getString(1).orEmpty()
+                val lemmaNormalized = normalizeSearchToken(c.getString(2).orEmpty())
+                if (!lemmaNormalized.contains(normalized)) continue
+                val kind = when {
+                    lemmaNormalized == normalized -> CascadeResultKind.EXACT
+                    lemmaNormalized.startsWith(normalized) -> CascadeResultKind.PREFIX
+                    else -> continue
+                }
+                return CascadeHit(WordId(c.getLong(0)), lemma, kind)
+            }
+        }
+        return null
+    }
+
+    /** Prefix search, then full-text top-up while under [batchSize] (FTS5 side). */
+    private fun cascadeFtsStages(
+        database: LexiconDatabase,
+        normalized: String,
+        batchSize: Int,
+        results: MutableList<CascadeHit>,
+        seenLemmas: MutableSet<String>,
+        interrupted: AtomicBoolean?,
+    ) {
+        if (interrupted?.get() == true) return
+        val remainingPrefix = batchSize - results.size
+        if (remainingPrefix <= 0) return
+        val prefixMatch = cascadePrefixMatch(normalized) ?: return
+        val prefixRows = cascadeFtsRows(database, prefixMatch, remainingPrefix, interrupted) ?: return
+        addCascadeHits(prefixRows, CascadeResultKind.PREFIX, results, seenLemmas)
+        if (results.size >= batchSize || interrupted?.get() == true) return
+        val fullTextMatch = cascadeFullTextMatch(normalized) ?: return
+        val fullTextRows = cascadeFtsRows(
+            database, fullTextMatch, batchSize - results.size, interrupted,
+        ) ?: return
+        addCascadeHits(fullTextRows, CascadeResultKind.FULL_TEXT, results, seenLemmas)
+    }
+
+    /** Prefix search, then full-text top-up while under [batchSize] (LIKE side). */
+    private fun cascadeLikeStages(
+        database: LexiconDatabase,
+        term: String,
+        normalized: String,
+        batchSize: Int,
+        results: MutableList<CascadeHit>,
+        seenLemmas: MutableSet<String>,
+        interrupted: AtomicBoolean?,
+    ) {
+        if (interrupted?.get() == true) return
+        val remainingPrefix = batchSize - results.size
+        if (remainingPrefix <= 0) return
+        val prefixRows = cascadeLikePrefixRows(database, term, remainingPrefix, interrupted) ?: return
+        addCascadeHits(prefixRows, CascadeResultKind.PREFIX, results, seenLemmas)
+        if (results.size >= batchSize || interrupted?.get() == true) return
+        val fullTextRows = cascadeLikeFullTextRows(
+            database, term, batchSize - results.size, interrupted,
+        ) ?: return
+        addCascadeHits(fullTextRows, CascadeResultKind.FULL_TEXT, results, seenLemmas)
+    }
+
+    /**
+     * The FTS5 prefix query for [normalized]. A single token uses the
+     * unquoted form (`lemma : tok*`) — a quoted `"tok*"` only matches
+     * complete stemmed terms, while the unquoted form matches partial
+     * stems (verified against SQLite 3.45.1). A multi-word query uses
+     * the quoted phrase-prefix (`lemma : "tok1 tok2*"`). Tokens are
+     * reduced to their alphanumeric skeletons first, as in Q4.
+     */
+    private fun cascadePrefixMatch(normalized: String): String? {
+        val skeletons = normalized.split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+            .map { ftsPrefixToken(it) }
+            .filter { it.isNotEmpty() }
+        if (skeletons.isEmpty()) return null
+        return if (skeletons.size == 1) {
+            "lemma : ${skeletons[0]}*"
+        } else {
+            "lemma : \"${skeletons.joinToString(" ")}*\""
+        }
+    }
+
+    /**
+     * The FTS5 full-text query for [normalized]: every token quoted and
+     * ANDed, as in [reverseSearch], so user input cannot inject FTS5
+     * operators. Null when nothing tokenizable remains.
+     */
+    private fun cascadeFullTextMatch(normalized: String): String? {
+        val tokens = normalized.split(Regex("[\\s,.;:!?()\\[\\]{}\"]+"))
+            .map { it.trim('\'', '-') }
+            .filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return null
+        return tokens.joinToString(" AND ") { "\"${it.replace("\"", "\"\"")}\"" }
+    }
+
+    /**
+     * One FTS5 stage: rank-ordered rows for a MATCH query, deduped by
+     * `lemma_lower` preferring the lowercase lemma (this repo's `MIN()`
+     * rank-key idiom, cf. `findRhymes`).
+     */
+    private fun cascadeFtsRows(
+        database: LexiconDatabase,
+        match: String,
+        limit: Int,
+        interrupted: AtomicBoolean?,
+    ): List<Pair<WordId, String>>? {
+        if (limit <= 0) return emptyList()
+        val out = mutableListOf<Pair<WordId, String>>()
+        database.rawQuery(
+            """SELECT m.word_id, w.lemma,
+                      MIN(
+                          (CASE WHEN w.lemma = w.lemma_lower THEN 0 ELSE 1 END) * 100000000000000 +
+                          (CASE WHEN w.freq_rank < 0 THEN 0 WHEN w.freq_rank > 9999999 THEN 9999999 ELSE w.freq_rank END) * 10000000 +
+                          w.id
+                      ) AS rank_key
+               FROM (
+                   SELECT word_id FROM lexicon_fts
+                   WHERE lexicon_fts MATCH ?
+                   ORDER BY rank
+                   LIMIT ?
+               ) m
+               JOIN words w ON w.id = m.word_id
+               GROUP BY w.lemma_lower
+               ORDER BY rank_key ASC""",
+            arrayOf(match, limit.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                if (interrupted?.get() == true) return null
+                out += WordId(c.getLong(0)) to c.getString(1).orEmpty()
+            }
+        }
+        return out
+    }
+
+    /** LIKE prefix stage: `lemma_lower LIKE 'term%'`, lowercase-first. */
+    private fun cascadeLikePrefixRows(
+        database: LexiconDatabase,
+        term: String,
+        limit: Int,
+        interrupted: AtomicBoolean?,
+    ): List<Pair<WordId, String>>? {
+        if (limit <= 0) return emptyList()
+        val escaped = escapeLikeToken(term)
+        val out = mutableListOf<Pair<WordId, String>>()
+        database.rawQuery(
+            """SELECT id, lemma FROM words
+               WHERE lemma_lower LIKE ? ESCAPE '\'
+               ORDER BY CASE WHEN lemma = lemma_lower THEN 0 ELSE 1 END ASC, freq_rank ASC, id ASC
+               LIMIT ?""",
+            arrayOf("$escaped%", limit.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                if (interrupted?.get() == true) return null
+                out += WordId(c.getLong(0)) to c.getString(1).orEmpty()
+            }
+        }
+        return out
+    }
+
+    /** LIKE full-text stage: sense definitions containing the term. */
+    private fun cascadeLikeFullTextRows(
+        database: LexiconDatabase,
+        term: String,
+        limit: Int,
+        interrupted: AtomicBoolean?,
+    ): List<Pair<WordId, String>>? {
+        if (limit <= 0) return emptyList()
+        val escaped = escapeLikeToken(term)
+        val out = mutableListOf<Pair<WordId, String>>()
+        database.rawQuery(
+            """SELECT m.word_id, w.lemma,
+                      MIN(
+                          (CASE WHEN w.lemma = w.lemma_lower THEN 0 ELSE 1 END) * 100000000000000 +
+                          (CASE WHEN w.freq_rank < 0 THEN 0 WHEN w.freq_rank > 9999999 THEN 9999999 ELSE w.freq_rank END) * 10000000 +
+                          w.id
+                      ) AS rank_key
+               FROM (
+                   SELECT s.word_id AS word_id FROM senses s
+                   WHERE LOWER(s.definition) LIKE ? ESCAPE '\'
+                   LIMIT ?
+               ) m
+               JOIN words w ON w.id = m.word_id
+               GROUP BY w.lemma_lower
+               ORDER BY rank_key ASC""",
+            arrayOf("%$escaped%", limit.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                if (interrupted?.get() == true) return null
+                out += WordId(c.getLong(0)) to c.getString(1).orEmpty()
+            }
+        }
+        return out
+    }
+
+    /** Appends [rows] as [kind] hits, deduped by normalized lemma (first occurrence wins). */
+    private fun addCascadeHits(
+        rows: List<Pair<WordId, String>>,
+        kind: CascadeResultKind,
+        results: MutableList<CascadeHit>,
+        seenLemmas: MutableSet<String>,
+    ) {
+        for ((wordId, lemma) in rows) {
+            val key = normalizeSearchToken(lemma.lowercase(Locale.ROOT))
+            if (seenLemmas.add(key)) results += CascadeHit(wordId, lemma, kind)
+        }
+    }
+
+    /**
+     * Wikipedia's cross-language counts, on a total miss only: one
+     * grouped prefix-count query over `etymology_nodes`, reporting only
+     * languages with hits. The counts are approximate by design (a
+     * prefix LIKE over headwords, not a full search per language).
+     */
+    private fun crossLanguageCounts(database: LexiconDatabase, term: String): List<Pair<String, Int>> {
+        val escaped = escapeLikeToken(term)
+        val out = mutableListOf<Pair<String, Int>>()
+        database.rawQuery(
+            """SELECT lang_code, COUNT(*) FROM etymology_nodes
+               WHERE lemma LIKE ? ESCAPE '\'
+               GROUP BY lang_code ORDER BY lang_code ASC""",
+            arrayOf("$escaped%"),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val count = c.getLong(1).toInt()
+                if (count > 0) out += (c.getString(0).orEmpty() to count)
+            }
+        }
+        return out
+    }
 }
 
 
@@ -2117,3 +2500,27 @@ internal class SortedTokenIndex(
         return current
     }
 }
+
+/**
+ * W7 (REA pass 2, Wikipedia `SearchResult.SearchResultType`): which
+ * cascade stage produced a hit. EXACT is the fan-out's exact lemma;
+ * PREFIX is an FTS5/LIKE prefix hit; FULL_TEXT is a definitions-text hit.
+ */
+enum class CascadeResultKind { EXACT, PREFIX, FULL_TEXT }
+
+/** One [LexiconRepository.searchCascade] hit. */
+data class CascadeHit(
+    val wordId: WordId,
+    val lemma: String,
+    val kind: CascadeResultKind,
+)
+
+/**
+ * [LexiconRepository.searchCascade] result: the hits (at most the
+ * requested batch size, deduped by normalized lemma) plus the
+ * per-language hit counts, populated only when nothing was found.
+ */
+data class CascadeResults(
+    val results: List<CascadeHit>,
+    val countsPerLanguageCode: List<Pair<String, Int>>,
+)
