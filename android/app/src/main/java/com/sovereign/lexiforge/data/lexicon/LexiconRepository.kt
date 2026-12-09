@@ -1679,7 +1679,12 @@ class LexiconRepository internal constructor(
      * side of the pair, rel_type 'DOUBLET' — `doublet_pairs` carries no
      * rel_type of its own). [targetPlaceholders] is interpolated five
      * times (once per IN list); callers pass the matching args five
-     * times, in order.
+     * times, in order. The doublet leg's CASE is wrapped in
+     * CAST(... AS INTEGER): a bare CASE has no column affinity, so a
+     * TEXT-bound id ('15') never equals the INTEGER it produces and
+     * the relation lookup (Q2, `u.src_id IN (...)`) silently drops
+     * every doublet referrer. CAST gives the leg INTEGER affinity, so
+     * the text binds convert (verified against a SQLite fixture).
      */
     private fun backlinkEdgeUnionSql(targetPlaceholders: String): String = """
         SELECT o.src_word_id AS src_id, o.rel_type AS rel_type
@@ -1692,7 +1697,7 @@ class LexiconRepository internal constructor(
         JOIN etymology_nodes n ON n.id = e.child_id
         WHERE p.word_id IN ($targetPlaceholders) AND n.word_id IS NOT NULL
         UNION ALL
-        SELECT CASE WHEN d.word_id_a IN ($targetPlaceholders) THEN d.word_id_b ELSE d.word_id_a END AS src_id, 'DOUBLET' AS rel_type
+        SELECT CAST(CASE WHEN d.word_id_a IN ($targetPlaceholders) THEN d.word_id_b ELSE d.word_id_a END AS INTEGER) AS src_id, 'DOUBLET' AS rel_type
         FROM doublet_pairs d
         WHERE d.word_id_a IN ($targetPlaceholders) OR d.word_id_b IN ($targetPlaceholders)
     """
@@ -1815,7 +1820,11 @@ class LexiconRepository internal constructor(
      * is excluded here, as are the word itself, same-lemma other-POS
      * rows, and [excludedWordIds]. `snippet` is the FTS5
      * definitions-column snippet around the match (column 2: word_id
-     * is 0, lemma is 1, definitions is 2).
+     * is 0, lemma is 1, definitions is 2). FTS5 columns carry no
+     * affinity, so a TEXT-bound id never equals an INTEGER word_id:
+     * the `<> ?` self-exclusion and the `excludedWordIds` clause
+     * below CAST the column to INTEGER first, or exclusions silently
+     * match nothing (verified against a SQLite fixture).
      *
      * An FTS5 failure (e.g. a lemma that tokenizes to nothing) returns
      * an empty list with a warning, never a LIKE fallback: the
@@ -1843,7 +1852,7 @@ class LexiconRepository internal constructor(
                        FROM lexicon_fts
                        JOIN words w ON w.id = lexicon_fts.word_id
                        WHERE lexicon_fts MATCH ?
-                         AND lexicon_fts.word_id <> ?
+                         AND CAST(lexicon_fts.word_id AS INTEGER) <> ?
                          AND w.lemma_lower <> ?
                          AND lexicon_fts.word_id NOT IN (
                              SELECT src_word_id FROM ontology_edges WHERE dst_word_id IN ($placeholders))
@@ -1857,7 +1866,7 @@ class LexiconRepository internal constructor(
                              SELECT CASE WHEN d.word_id_a IN ($placeholders) THEN d.word_id_b ELSE d.word_id_a END
                              FROM doublet_pairs d
                              WHERE d.word_id_a IN ($placeholders) OR d.word_id_b IN ($placeholders))
-                         ${excludedClause(excludedWordIds, "lexicon_fts.word_id")}
+                         ${excludedClause(excludedWordIds, "CAST(lexicon_fts.word_id AS INTEGER)")}
                        LIMIT 40""",
                     (listOf(phrase, wordId.value.toString(), normalizeLookupLemma(lemma)) + unionArgs + excludedArgs).toTypedArray(),
                 ).use { c ->

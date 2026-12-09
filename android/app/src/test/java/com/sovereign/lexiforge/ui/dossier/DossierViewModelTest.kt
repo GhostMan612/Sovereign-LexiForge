@@ -798,7 +798,10 @@ class DossierViewModelTest {
         every { repo.getBacklinks(any(), any()) } returns backlinks
         every { repo.getUnlinkedMentions(any(), any(), any()) } returns mentions
         every { repo.getEffectiveReferences(any(), any()) } answers {
-            effectiveRefs[firstArg<WordId>()] ?: emptySet()
+            // WordId is a @JvmInline value class: on the JVM the arg
+            // arrives as its underlying Long, so firstArg<WordId>()
+            // throws ClassCastException — read the Long and re-wrap.
+            effectiveRefs[WordId(firstArg<Long>())] ?: emptySet()
         }
         return repo
     }
@@ -1043,7 +1046,7 @@ class DossierViewModelTest {
         assertTrue(vm.uiState.value.unlinkedMentions.isEmpty())
         assertFalse(vm.uiState.value.backlinksLoading)
         val note = vm.uiState.value.companionNote.orEmpty()
-        assertTrue(note.contains("Linked references"))
+        assertTrue(note.contains("linked references"))
         assertTrue(note.contains("couldn't be loaded"))
     }
 
