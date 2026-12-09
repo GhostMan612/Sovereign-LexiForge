@@ -62,3 +62,30 @@ data class EtymologyNode(
     val gloss: String?,
     val wordId: WordId?,
 )
+
+/**
+ * L3 (backlinks): one referring word in the "Linked references"
+ * section. [relation] is the rel_type with the highest edge count for
+ * this referrer (an ontology rel_type, an etymology rel_type, or
+ * 'DOUBLET'); [edgeCount] is its total stored edges into the word's
+ * alias targets.
+ */
+@Immutable
+data class BacklinkReferrer(
+    val wordId: WordId,
+    val lemma: String,
+    val relation: String,
+    val edgeCount: Int,
+)
+
+/**
+ * L3 (backlinks): one plain-text occurrence of a word's name in another
+ * entry's definitions that is not a link yet. [snippet] is the FTS5
+ * definitions-column snippet around the match.
+ */
+@Immutable
+data class UnlinkedMention(
+    val sourceWordId: WordId,
+    val sourceLemma: String,
+    val snippet: String,
+)

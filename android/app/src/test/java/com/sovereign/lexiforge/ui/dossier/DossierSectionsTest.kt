@@ -9,11 +9,13 @@
 package com.sovereign.lexiforge.ui.dossier
 
 import android.app.Application
+import com.sovereign.lexiforge.data.lexicon.BacklinkReferrer
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.lexicon.MorphemePart
 import com.sovereign.lexiforge.data.lexicon.OntologyNeighbor
 import com.sovereign.lexiforge.data.lexicon.RhymeMatch
 import com.sovereign.lexiforge.data.lexicon.RhymeTier
+import com.sovereign.lexiforge.data.lexicon.UnlinkedMention
 import com.sovereign.lexiforge.data.lexicon.WordDossier
 import com.sovereign.lexiforge.data.lexicon.WordId
 import com.sovereign.lexiforge.data.lexicon.WordSense
@@ -80,24 +82,25 @@ class DossierSectionsTest {
         assertEquals("", page.sections.first().text)
     }
 
-    @Test fun `sections are seven fixed slots in display order with stable anchors`() {
+    @Test fun `sections are nine fixed slots in display order with stable anchors`() {
         val page = buildDossierPage(dossier(), rhymes, ontology)
-        assertEquals(7, page.sections.size)
+        assertEquals(9, page.sections.size)
         assertEquals(
             listOf(
                 DossierAnchors.LEAD, DossierAnchors.ETYMOLOGY, DossierAnchors.MEANINGS,
                 DossierAnchors.MORPHEMES, DossierAnchors.DOUBLETS, DossierAnchors.RHYMES,
-                DossierAnchors.ONTOLOGY,
+                DossierAnchors.ONTOLOGY, DossierAnchors.LINKED_REFERENCES,
+                DossierAnchors.UNLINKED_MENTIONS,
             ),
             page.sections.map { it.anchor },
         )
-        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6), page.sections.map { it.id })
+        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 7, 8), page.sections.map { it.id })
         assertEquals(
-            listOf("cordial", "Etymology", "Meanings", "Morphemes", "Doublets", "Rhymes", "Ontology"),
+            listOf("cordial", "Etymology", "Meanings", "Morphemes", "Doublets", "Rhymes", "Ontology", "Linked references", "Unlinked mentions"),
             page.sections.map { it.title },
         )
         assertTrue(page.sections.all { it.level == 1 })
-        assertEquals(listOf(true, false, false, false, false, false, false), page.sections.map { it.isLead })
+        assertEquals(listOf(true, false, false, false, false, false, false, false, false), page.sections.map { it.isLead })
     }
 
     @Test fun `section texts render the dossier and companion content as plain text`() {
@@ -126,13 +129,31 @@ class DossierSectionsTest {
             ),
             rhymes = emptyList(), ontology = emptyList(),
         )
-        assertEquals(7, page.sections.size)
-        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6), page.sections.map { it.id })
+        assertEquals(9, page.sections.size)
+        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 7, 8), page.sections.map { it.id })
         assertTrue(page.sections.drop(1).all { it.text.isEmpty() })
     }
 
+    // L3: the two new slots render their lists as plain text — linked
+    // referrer lemmas, unlinked source lemmas — like the other slots.
+    @Test fun `linked and unlinked slots render backlink lemmas as plain text`() {
+        val page = buildDossierPage(
+            dossier(), rhymes, ontology,
+            linkedReferences = listOf(
+                BacklinkReferrer(WordId(2), "fragile", "SYN", 2),
+                BacklinkReferrer(WordId(3), "vigilant", "SYN", 1),
+            ),
+            unlinkedMentions = listOf(
+                UnlinkedMention(WordId(4), "amiable", "A cordial greeting."),
+            ),
+        )
+        val byAnchor = page.sections.associateBy { it.anchor }
+        assertEquals("fragile, vigilant", byAnchor.getValue(DossierAnchors.LINKED_REFERENCES).text)
+        assertEquals("amiable", byAnchor.getValue(DossierAnchors.UNLINKED_MENTIONS).text)
+    }
+
     // W6: UiState.sections derives from the loaded dossier + companions —
-    // empty before any dossier loads, seven slots once it does.
+    // empty before any dossier loads, nine slots once it does.
     @Test fun `UiState sections track the loaded dossier and companions`() = runTest(testDispatcher) {
         val repo = mockk<LexiconRepository>()
         every { repo.generation } returns MutableStateFlow(0L)
@@ -148,7 +169,7 @@ class DossierSectionsTest {
         assertTrue(vm.uiState.value.sections.isEmpty())
         advanceUntilIdle()
         val sections = vm.uiState.value.sections
-        assertEquals(7, sections.size)
+        assertEquals(9, sections.size)
         assertEquals("cordial", sections.first().title)
         assertTrue(sections.first().isLead)
         assertEquals("fragile, docile", sections.first { it.anchor == DossierAnchors.RHYMES }.text)
