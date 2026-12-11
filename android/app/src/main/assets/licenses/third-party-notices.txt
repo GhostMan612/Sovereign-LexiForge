@@ -91,3 +91,24 @@ in-repo by etl/generate_audio_assets.py (MIT); 4/6 reproduce
 PCM-identically from the current script, sfx_word_open and
 sfx_pin_snap differ (LC-m3 open for those two).
 
+
+ADAPTED THIRD-PARTY CODE (REA auto-copy, 7 Dec 2026)
+------------------------------------------------------
+PocketPal AI — MIT, Copyright (c) 2024 Asghar Ghorbani
+  https://github.com/a-ghorbani/pocketpal-ai
+  Resumable download engine (P4, PR #169), adapted; SHA-256 verification
+  added by LexiForge (PocketPal has none). Full text: pocketpal-MIT.txt.
+QuickDic — Apache-2.0
+  https://github.com/rdoeffinger/Dictionary
+  Staged Wiktionary ETL design (Q1, PR #166, from DictionaryPC),
+  sorted-token index (Q3, #167), cheapest-token-first multi-word search
+  (Q4, #162), download hardening (Q5, #170). Copyright 2011 Google Inc.;
+  some parts Copyright 2013 Dominik Köppl.
+Wikipedia Android — Apache-2.0
+  https://github.com/wikimedia/apps-android-wikipedia
+  Offline cache interceptor (W1, #171), refcounted offline blobs (W2,
+  #172), reading-list status state machine adapted to Studio save queue
+  (W3, #161), list ordering (W4, #163), article load state (W5, #160),
+  dossier Section model (W6, #164), search cascade (W7, #168),
+  offline-availability predicate (W8, #173). Copyright Wikimedia
+  Foundation.
