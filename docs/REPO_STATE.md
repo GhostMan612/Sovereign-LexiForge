@@ -184,7 +184,7 @@ commits. The full Turn-4 log was re-verified live against main on
 
 ## Current pins (verified on live main 006e3306, 12 Dec 2026)
 - Room **2.8.5**, Kotlin **2.2.10**, KSP **2.2.10-2.0.2**,
-  AGP **8.7.3**, Compose BOM **2025.01.00**, NDK **27.0.12077973**,
+  AGP **9.5.3**, Gradle **9.9.4**, Compose BOM **2025.01.00**, NDK **27.0.12077973**,
   coroutines **1.11.0** (bumped 1.9.0→1.11.0 by #216, Turn 4),
   `versionName` **0.2.0-alpha**, targetSdk 35, minSdk 26, versionCode 1
   (`android/gradle/libs.versions.toml`, `android/app/build.gradle.kts`).

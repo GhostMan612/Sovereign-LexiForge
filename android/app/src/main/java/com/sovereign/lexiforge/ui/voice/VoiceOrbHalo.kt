@@ -78,8 +78,12 @@ fun VoiceOrbHalo(
         modifier.drawWithCache {
             // g2-1: ring stroke hoisted out of the per-frame draw.
             val ringStroke = Stroke(2f)
-            val glowBrush = if (glowShader != null) {
-                ShaderBrush(glowShader)
+            // AGP 9 lint does not follow the remember-guarded null flow: the
+            // explicit SDK check at each use site is the API-33 guard.
+            val hasShader = glowShader != null &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            val glowBrush = if (hasShader) {
+                ShaderBrush(glowShader!!)
             } else {
                 Brush.radialGradient(
                     colors = listOf(SlantViolet.copy(alpha = 0.12f), Color.Transparent),
@@ -91,11 +95,11 @@ fun VoiceOrbHalo(
                 val lvl = level().coerceIn(0f, 1f)
                 val h = halo()
                 val center = Offset(size.width / 2f, size.height / 2f)
-                if (glowShader != null) {
-                    glowShader.setFloatUniform("resolution", size.width, size.height)
-                    glowShader.setFloatUniform("level", lvl)
-                    glowShader.setFloatUniform("scale", h)
-                    glowShader.setFloatUniform(
+                if (hasShader) {
+                    glowShader!!.setFloatUniform("resolution", size.width, size.height)
+                    glowShader!!.setFloatUniform("level", lvl)
+                    glowShader!!.setFloatUniform("scale", h)
+                    glowShader!!.setFloatUniform(
                         "color",
                         SlantViolet.red,
                         SlantViolet.green,

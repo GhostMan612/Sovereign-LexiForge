@@ -37,8 +37,8 @@ file must be corrected.
   distribution. Not a Flutter app: Kotlin + Jetpack Compose, single
   `:app` module (`com.sovereign.lexiforge`, minSdk 26, targetSdk 35,
   `arm64-v8a`).
-- **Stack:** Kotlin/Compose Android (`android/`, AGP 8.7.3, Kotlin
-  2.2.10, Room 2.8.5) + Python ETL (`etl/`, stdlib + pinned
+- **Stack:** Kotlin/Compose Android (`android/`, AGP 9.5.3, Gradle
+  9.9.4, Kotlin 2.2.10, Room 2.8.5) + Python ETL (`etl/`, stdlib + pinned
   requirements) that builds `lexicon.db` from Wiktionary/QuickDic
   sources + `docs/` blueprints, decisions, and 25 handbooks.
 

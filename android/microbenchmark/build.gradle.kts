@@ -11,7 +11,6 @@
 
 plugins {
     alias(libs.plugins.agp.library)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.benchmark)
 }
 
@@ -28,9 +27,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
 
     // No buildTypes block here: the androidx.benchmark plugin adds a
     // `benchmark` build type (non-debuggable, release-derived) that the
@@ -39,6 +35,13 @@ android {
     // library module (`isDebuggable` is unresolved there; CI run
     // 47732697239), and the plugin's build type is the reason the
     // separate-module setup exists at all.
+}
+
+// AGP 9 built-in Kotlin: replaces android.kotlinOptions.jvmTarget.
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
 }
 
 dependencies {
