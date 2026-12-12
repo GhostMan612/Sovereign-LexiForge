@@ -104,6 +104,9 @@ class DownloadRuns {
         stoppedIds -= downloadId
     }
 
+    /** True while [downloadId] carries a durable user stop (see [stop]). Managers consult this after transport commit so a cancel that lands during the install phase still prevents the install. */
+    fun isStopped(downloadId: String): Boolean = downloadId in stoppedIds
+
     fun isActive(downloadId: String): Boolean = !signals[downloadId].isNullOrEmpty()
 
     companion object {

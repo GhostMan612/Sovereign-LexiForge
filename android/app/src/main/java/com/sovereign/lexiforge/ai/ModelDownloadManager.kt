@@ -17,6 +17,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
@@ -148,6 +150,12 @@ class ModelDownloadManager internal constructor(
      * co-observe a row a reattach observer claimed (see [observeRow]) —
      * the claim only records who runs the install's cleanup. */
     private val observedIds = mutableSetOf<String>()
+    /** Reattach observer jobs/rows launched detached by [reattachPending].
+     * Guarded by jobLock; a user cancel stops their runners and cancels the
+     * observers so a reattach-driven install cannot land after the user
+     * stopped the download (see [cancel]). */
+    private val reattachJobs = mutableSetOf<Job>()
+    private val reattachIds = mutableSetOf<String>()
     /** Per-row install mutex: a reattach observer and a foreground observer
      * may both reach COMPLETED for the same row; exactly one installs. */
     private val installLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
@@ -445,34 +453,55 @@ class ModelDownloadManager internal constructor(
                     // the second sees it gone and just publishes the outcome.
                     // installVerifiedFile is idempotent, so even a
                     // concurrent install is safe.
+                    var installStopped = false
                     installLocks.getOrPut(id) { Mutex() }.withLock {
                         val current = host.dao.getDownload(id)
                         if (current != null && current.status == DownloadStatus.COMPLETED) {
-                            try {
-                                if (shared) {
-                                    val store = sharedStore
-                                        ?: error("Shared model folder is not set up")
-                                    val sha = current.expectedSha256
-                                        ?: error("No expected SHA-256 for ${tier.label} — refusing download")
-                                    store.installVerifiedFile(File(current.destination), tier, sha)
+                            // Cancel-after-commit gate: a user stop that lands
+                            // after the transport CAS but before/during the
+                            // install must not install. The COMPLETED row and
+                            // the verified temp file stay for an explicit
+                            // restart (the adopt path), untouched.
+                            if (host.runs.isStopped(id)) {
+                                installStopped = true
+                            } else {
+                                val observerContext = coroutineContext
+                                try {
+                                    if (shared) {
+                                        val store = sharedStore
+                                            ?: error("Shared model folder is not set up")
+                                        val sha = current.expectedSha256
+                                            ?: error("No expected SHA-256 for ${tier.label} — refusing download")
+                                        store.installVerifiedFile(File(current.destination), tier, sha) {
+                                            if (host.runs.isStopped(id)) {
+                                                throw CancellationException("Download cancelled")
+                                            }
+                                            observerContext[Job]?.ensureActive()
+                                        }
+                                    }
+                                    controller.deleteRecord(id)
+                                } catch (e: CancellationException) {
+                                    installStopped = true
+                                    if (!coroutineContext.isActive) throw e
+                                } catch (e: Exception) {
+                                    // Install failed: the committed file is
+                                    // uninstallable — delete it so a retry starts
+                                    // clean, fail the row.
+                                    runCatching { File(current.destination).delete() }
+                                    host.dao.casStatus(
+                                        id,
+                                        listOf(DownloadStatus.COMPLETED.name),
+                                        DownloadStatus.FAILED,
+                                        e.message,
+                                    )
                                 }
-                                controller.deleteRecord(id)
-                            } catch (e: Exception) {
-                                // Install failed: the committed file is
-                                // uninstallable — delete it so a retry starts
-                                // clean, fail the row.
-                                runCatching { File(current.destination).delete() }
-                                host.dao.casStatus(
-                                    id,
-                                    listOf(DownloadStatus.COMPLETED.name),
-                                    DownloadStatus.FAILED,
-                                    e.message,
-                                )
                             }
                         }
                     }
                     val after = host.dao.getDownload(id)
-                    if (after == null) {
+                    if (installStopped) {
+                        publishIfCurrent(job, DownloadState.Cancelled)
+                    } else if (after == null) {
                         if (shared) publishIfCurrent(job, DownloadState.DoneShared(tier.fileName))
                         else publishIfCurrent(job, DownloadState.Done(File(row.destination)))
                     } else {
@@ -528,9 +557,22 @@ class ModelDownloadManager internal constructor(
         result.live.forEach { row ->
             val tier = runCatching { GgufTier.valueOf(row.ownerKey) }.getOrNull() ?: return@forEach
             val shared = isSharedDestination(row.destination)
-            managerScope.launch {
+            val launched = managerScope.launch {
                 val observerJob = coroutineContext[Job]!!
                 runCatching { observeRow(row.id, tier, shared, observerJob) }
+            }
+            // Tracked so a user cancel can stop the runner + cancel this
+            // detached observer (see [cancel]); otherwise a reattach install
+            // could land after the user stopped the download.
+            synchronized(jobLock) {
+                reattachJobs += launched
+                reattachIds += row.id
+            }
+            launched.invokeOnCompletion {
+                synchronized(jobLock) {
+                    reattachJobs -= launched
+                    reattachIds -= row.id
+                }
             }
         }
     }
@@ -609,12 +651,24 @@ class ModelDownloadManager internal constructor(
         // callback honors it). A split read could miss both.
         val id: String?
         val job: Job?
+        val reattachJobsSnapshot: List<Job>
+        val reattachIdsSnapshot: List<String>
         synchronized(jobLock) {
             id = currentDownloadId
             job = currentJob
             if (id == null && job != null && job.isActive) cancelPending = true
+            reattachJobsSnapshot = reattachJobs.toList()
+            reattachIdsSnapshot = reattachIds.toList()
         }
         if (id != null) stopEngineNow(id)
+        // Reattach observers are detached from the foreground job: stop their
+        // runners, pause their rows, and cancel the observers so no
+        // reattach-driven install lands after this cancel.
+        reattachIdsSnapshot.filter { it != id }.forEach { rid ->
+            stopEngineNow(rid)
+            managerScope.launch { runCatching { controller.pause(rid) } }
+        }
+        reattachJobsSnapshot.forEach { it.cancel() }
         if (id != null) managerScope.launch { runCatching { controller.pause(id) } }
         if (job == null || !job.isActive) {
             _state.value = DownloadState.Cancelled

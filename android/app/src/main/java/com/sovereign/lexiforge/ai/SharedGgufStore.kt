@@ -568,8 +568,17 @@ class SharedGgufStore(
      * is left for the caller to delete. Idempotent: a file already present
      * with the same hash is kept and the temp is deleted.
      */
-    suspend fun installVerifiedFile(tempFile: File, tier: GgufTier, sha256: String): ModelInfo =
+    suspend fun installVerifiedFile(
+        tempFile: File,
+        tier: GgufTier,
+        sha256: String,
+        checkActive: () -> Unit = {},
+    ): ModelInfo =
         withContext(Dispatchers.IO) {
+            // Cancel gate first: a stop that landed after transport commit
+            // must abort before the existing shared file is deleted, so the
+            // previously installed model survives a cancelled install.
+            checkActive()
             val folder = sharedFolder() ?: throw IllegalStateException("Shared model folder is not set up")
             val existing = folder.findFile(tier.fileName)
             if (existing != null && existing.isFile) {
@@ -584,7 +593,7 @@ class SharedGgufStore(
                 ?: throw IllegalStateException("Could not create ${tier.fileName} in the shared folder")
             try {
                 appContext.contentResolver.openOutputStream(created.uri)?.use { out ->
-                    tempFile.inputStream().use { input -> copyStream(input, out) }
+                    tempFile.inputStream().use { input -> copyStream(input, out, checkActive) }
                 } ?: throw IllegalStateException("Could not write ${tier.fileName}")
                 val copySha = sha256Of(created.uri)
                 require(copySha.equals(sha256, ignoreCase = true)) {
@@ -845,9 +854,13 @@ class SharedGgufStore(
         return digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
     }
 
-    private fun copyStream(input: InputStream, output: OutputStream) {
+    private fun copyStream(input: InputStream, output: OutputStream, checkActive: () -> Unit = {}) {
         val buffer = ByteArray(128 * 1024)
         while (true) {
+            // A cancelled install aborts mid-copy (GB-scale SAF copies are
+            // not cancellable by coroutine cancellation alone) instead of
+            // running to completion after the user cancelled.
+            checkActive()
             val read = input.read(buffer)
             if (read < 0) break
             output.write(buffer, 0, read)

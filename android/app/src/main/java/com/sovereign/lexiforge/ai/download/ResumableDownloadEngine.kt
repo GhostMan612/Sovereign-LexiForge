@@ -290,6 +290,11 @@ class ResumableDownloadEngine(
 
         /** Adopt an in-place file as the resume base — or complete from it when it already matches the pin. Unlike PocketPal, adoption VERIFIES: length alone never completes a download in LexiForge. And unlike PocketPal, adoption NEVER mutates a mismatched destination file: PocketPal's destination is a downloads-dir file, but LexiForge's model destination IS the installed model — renaming a partial there to the `.part` (or deleting a full-length file that fails verification) destroys the installed model whenever the download then fails. A mismatched file is simply left alone: the engine downloads fresh to the `.part`, and the commit replaces the destination only after verification. */
         private suspend fun adopt(): End? {
+            // Durable-stop gate: a runner that registered after the user's
+            // cancel starts stopped (DownloadRuns.register), and the copy
+            // loop honours that at its head — adopt must too, or a complete
+            // pre-existing file would commit ("adopted") after the cancel.
+            if (signal.stopped) return End.Stopped
             if (part.exists() || !file.exists()) return null
             val newerCompleted = dao.byDestination(row.destination).any {
                 it.id != row.id && it.status == DownloadStatus.COMPLETED && it.createdAt > row.createdAt
@@ -499,6 +504,16 @@ class ResumableDownloadEngine(
                 moveReplacing(part, file)
             } catch (_: IOException) {
                 return End.Failed("Could not move the finished download into place")
+            }
+            // Move-window recheck: a stop that lands during the move itself
+            // must not leave the verified file installed under a row the
+            // async pause/cancel is about to move to PAUSED/CANCELLED.
+            // Remove the just-moved destination and report Stopped; the
+            // next explicit start re-downloads (or re-adopts a surviving
+            // pre-existing file, which adopt() never mutated before commit).
+            if (signal.stopped) {
+                file.delete()
+                return End.Stopped
             }
             return End.Completed
         }
