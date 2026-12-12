@@ -147,31 +147,30 @@ class LexiconDownloadManager(
 
         const val DEFAULT_SLIM_ASSET_URL =
             "https://github.com/GhostMan612/Sovereign-LexiForge/releases/latest/download/lexicon_slim.db.gz"
-        const val DEFAULT_SLIM_EXPECTED_BYTES = 137_961_983L
+        const val DEFAULT_SLIM_EXPECTED_BYTES = 165_382_020L
         const val DEFAULT_SLIM_EXPECTED_SHA256 =
-            "dc84583e49f8e084e80bde3c9a791e3b8712c239f4b3ab1fc0d8bfd28fe12c83"
+            "567d3e798679801abca65913c5f5b67fed21f3f8304d22c30099ca724b1f1bca"
         /** LC-m9: SHA-256 of the expanded slim DB, as published in docs/releases/v0.2.0-alpha.md. */
         const val DEFAULT_SLIM_EXPECTED_EXPANDED_SHA256 =
-            "cfc9187f9f336e2746dc741120b4f6e9f59f5dd4f86843dd99f8683ff676cb7b"
+            "d410394caab185abcfc72299a6e000c980f949ea1e0f88f72045fb88ab6149af"
         const val SLIM_REQUIRED_FREE_MB = 600L
 
         const val DEFAULT_FULL_ASSET_URL =
             "https://github.com/GhostMan612/Sovereign-LexiForge/releases/latest/download/lexicon.db.gz"
-        const val DEFAULT_FULL_EXPECTED_BYTES = 322_615_004L
+        const val DEFAULT_FULL_EXPECTED_BYTES = 361_238_273L
         const val DEFAULT_FULL_EXPECTED_SHA256 =
-            "a8f56afd452e993c774aa375fce607c479a3293b8b458124d9755ecd88a7ec35"
+            "6ec01e19429cc87d0fe6f59e2c9ab8287e366a77d63fefd2a499c4c12293dab1"
         /** LC-m9: SHA-256 of the expanded full DB, as published in docs/releases/v0.2.0-alpha.md. */
         const val DEFAULT_FULL_EXPECTED_EXPANDED_SHA256 =
-            "4ee76315e40c04def72213233299803b4bac46c6d72da6ca9cd0363c7c8caacd"
+            "4c9d784015021a5cada7259de5f273becd8a317bc683219f53ec6d203924f0ac"
         const val FULL_REQUIRED_FREE_MB = 1200L
 
         /**
          * MC-8 (MC-m13): startup sweep for stale temp files. Deletes the
          * lexicon download temps (`lexicon.db.gz.download`,
          * `lexicon.db.download`, `lexicon.db.tmp` — the bundled-seed temp
-         * in `LexiconRepository.installBundledSeed`) and crashed persona
-         * writes (persona-dir `*.tmp` files — `PersonaMemoryStore` deletes its
-         * `.tmp` in `finally`, but process death leaves it). Called once
+         * in `LexiconRepository.installBundledSeed`). Persona temp files
+         * are deliberately not swept (see below). Called once
          * from `LexiForgeApp` startup, before any manager is constructed:
          * the old sweeps lived in manager `init` blocks and only ran when
          * that manager was (lazily) built, so a never-opened screen meant
