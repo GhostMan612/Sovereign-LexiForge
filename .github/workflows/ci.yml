@@ -43,10 +43,14 @@ jobs:
       # test in the class. Pre-seed ~/.m2 (with retries) so the test run
       # itself never touches the network for them. Versions are pinned to
       # robolectric 4.14.1 (android/gradle/libs.versions.toml): SDK 34
-      # (@Config(sdk=[34])) and SDK 35 (targetSdk default).
+      # (@Config(sdk=[34])) and SDK 35 (targetSdk default). Downloads use
+      # Google's Maven Central mirror: repo1 rate-limits shared runner IPs
+      # (HTTP 429 observed 12 Dec). Best-effort by design — a failed fetch
+      # warns and falls back to Robolectric's own fetcher at test time
+      # instead of failing the job before any test runs.
       - name: Pre-warm Robolectric android-all artifacts
         run: |
-          set -euo pipefail
+          set -uo pipefail
           for v in 14-robolectric-10818077-i7 15-robolectric-12650502-i7; do
             dir="$HOME/.m2/repository/org/robolectric/android-all-instrumented/$v"
             mkdir -p "$dir"
@@ -54,7 +58,8 @@ jobs:
               file="android-all-instrumented-$v.$ext"
               curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors \
                 -o "$dir/$file" \
-                "https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/$v/$file"
+                "https://maven-central.storage-download.googleapis.com/maven2/org/robolectric/android-all-instrumented/$v/$file" \
+                || echo "::warning::pre-warm failed for $file; Robolectric will fetch at test time"
             done
           done
       - run: ./gradlew :app:testDebugUnitTest
