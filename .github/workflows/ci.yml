@@ -38,6 +38,25 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       - name: Install pinned Android toolchain
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
+      # Robolectric fetches its android-all artifacts from Maven Central at
+      # test runtime; one transient IOException there fails every Robolectric
+      # test in the class. Pre-seed ~/.m2 (with retries) so the test run
+      # itself never touches the network for them. Versions are pinned to
+      # robolectric 4.14.1 (android/gradle/libs.versions.toml): SDK 34
+      # (@Config(sdk=[34])) and SDK 35 (targetSdk default).
+      - name: Pre-warm Robolectric android-all artifacts
+        run: |
+          set -euo pipefail
+          for v in 14-robolectric-10818077-i7 15-robolectric-12650502-i7; do
+            dir="$HOME/.m2/repository/org/robolectric/android-all-instrumented/$v"
+            mkdir -p "$dir"
+            for ext in jar pom jar.sha512 pom.sha512; do
+              file="android-all-instrumented-$v.$ext"
+              curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors \
+                -o "$dir/$file" \
+                "https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/$v/$file"
+            done
+          done
       - run: ./gradlew :app:testDebugUnitTest
         working-directory: android
 

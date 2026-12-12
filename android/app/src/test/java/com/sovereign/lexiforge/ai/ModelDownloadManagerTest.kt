@@ -82,8 +82,13 @@ class ModelDownloadManagerTest {
         java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { "%02x".format(it) }
 
+    // Event-driven awaits (StateFlow.first on the terminal predicate) with a
+    // generous 30s ceiling: legit terminal arrival is milliseconds of
+    // interceptor/MockWebServer work, so 5s only ever fired under runner
+    // load (two distinct timeout flakes on 12 Dec). The bound still fails
+    // fast and loud on a genuinely stuck download.
     private fun awaitTerminal(manager: ModelDownloadManager): DownloadState = runBlocking {
-        withTimeout(5_000L) {
+        withTimeout(30_000L) {
             manager.state.first { it is DownloadState.Done || it is DownloadState.Failed || it is DownloadState.Cancelled }
         }
     }
@@ -266,7 +271,7 @@ class ModelDownloadManagerTest {
     }
 
     private fun awaitDownloading(manager: ModelDownloadManager) = runBlocking {
-        withTimeout(5_000L) { manager.state.first { it is DownloadState.Downloading } }
+        withTimeout(30_000L) { manager.state.first { it is DownloadState.Downloading } }
     }
 
     @Test fun `insufficient space for a second download leaves the in-flight download state alone`() {
@@ -429,7 +434,7 @@ class ModelDownloadManagerTest {
         File(modelsDir, "${tier.fileName}.part")
 
     private fun awaitSharedTerminal(manager: ModelDownloadManager): DownloadState = runBlocking {
-        withTimeout(5_000L) {
+        withTimeout(30_000L) {
             manager.state.first {
                 it is DownloadState.DoneShared || it is DownloadState.Failed || it is DownloadState.Cancelled
             }
@@ -645,7 +650,7 @@ class ModelDownloadManagerTest {
         )
         manager.download(GgufTier.LITE, requiredFreeMb = 1)
         val prompt = runBlocking {
-            withTimeout(5_000L) {
+            withTimeout(30_000L) {
                 manager.state.first { it is DownloadState.MeteredConfirmationRequired }
             }
         }
@@ -670,7 +675,7 @@ class ModelDownloadManagerTest {
         )
         manager.download(GgufTier.LITE, requiredFreeMb = 1)
         runBlocking {
-            withTimeout(5_000L) {
+            withTimeout(30_000L) {
                 manager.state.first { it is DownloadState.MeteredConfirmationRequired }
             }
         }
@@ -893,7 +898,7 @@ class ModelDownloadManagerTest {
         manager.download(GgufTier.LITE, requiredFreeMb = 1)
         assertTrue(arrived.await(5, TimeUnit.SECONDS))
         runBlocking {
-            withTimeout(5_000L) {
+            withTimeout(30_000L) {
                 dao.getAllDownloads().first { rows ->
                     rows.size == 1 && rows[0].status == DownloadStatus.RUNNING
                 }
@@ -905,7 +910,7 @@ class ModelDownloadManagerTest {
         // stop (the fix) stands between the response and the install.
         gate.countDown()
         val settled = runBlocking {
-            withTimeout(5_000L) {
+            withTimeout(30_000L) {
                 dao.getAllDownloads().first { rows ->
                     rows.isNotEmpty() && rows.all {
                         it.status != DownloadStatus.QUEUED && it.status != DownloadStatus.RUNNING
