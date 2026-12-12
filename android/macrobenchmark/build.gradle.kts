@@ -69,5 +69,8 @@ dependencies {
     implementation(libs.benchmark.macro.junit4)
     implementation(libs.uiautomator)
     implementation(libs.test.ext.junit)
+    // androidx.test.filters.LargeTest lives in runner, which ext-junit
+    // does not put on the compile classpath.
+    implementation(libs.test.runner)
     implementation(libs.junit)
 }

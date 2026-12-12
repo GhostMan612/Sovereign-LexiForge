@@ -88,7 +88,7 @@ jobs:
       - name: Install pinned Android toolchain
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
       - name: Assemble, lint, and compile androidTest
-        run: ./gradlew :app:assembleDebug :app:lintDebug :app:assembleDebugAndroidTest :microbenchmark:compileReleaseAndroidTestKotlin --stacktrace
+        run: ./gradlew :app:assembleDebug :app:lintDebug :app:assembleDebugAndroidTest :microbenchmark:compileReleaseAndroidTestKotlin :macrobenchmark:compileBenchmarkReleaseKotlin --stacktrace
         working-directory: android
       - name: Verify 16 KB ELF alignment
         run: python3 scripts/check_16kb.py android/app/build/outputs/apk/debug/app-debug.apk --readelf "$ANDROID_HOME/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
