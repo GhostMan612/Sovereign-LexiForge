@@ -351,6 +351,29 @@ class LocalGgufLlmProvider(
         if (nativeAvailable) runCatching { nativeCancelGeneration(key) }
     }
 
+    /**
+     * R2 (grill decision 12 Dec 2026): release the native engine so the
+     * process heap is freed while backgrounded; the next [complete] reloads
+     * lazily (the JNI layer reopens the model on the next native call).
+     * Unlike [close], this does NOT retire the provider: the shared-store
+     * fd hold and the next turn's resolve are untouched. Non-blocking: if a
+     * generation is in flight it is cancelled first and the close waits for
+     * the generation lock on the caller's thread — callers must invoke this
+     * off Main (see `LexiForgeApp.releaseEngineInBackground`). A no-op when
+     * the native library is unavailable (JVM tests).
+     */
+    fun releaseEngine() {
+        if (!nativeAvailable) return
+        val key = currentGenerationKey
+        if (key != NO_GENERATION_KEY) requestNativeCancel(key)
+        // Serialize with generations: a turn starting concurrently either
+        // completes first (then we close) or waits on the lock until this
+        // close has run (then it reloads). runBlocking is deliberate — the
+        // close itself is quick once the cancelled generation unwinds.
+        kotlinx.coroutines.runBlocking { generationMutex.withLock { } }
+        runCatching { nativeClose(currentGenerationKey) }
+    }
+
     override fun close() {
         // SW-K1: name this provider's own in-flight generation (or none,
         // when idle). The native close must never cancel a fresh generation
