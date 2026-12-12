@@ -145,7 +145,17 @@ class LexiForgeApp : Application() {
             connectivityCheck = { connectivity.isOnlineNow() },
         )
     }
-    val personaStore: PersonaMemoryStore by lazy { PersonaMemoryStore(this) }
+    /**
+     * X-m16 Option B: constructed on Dispatchers.IO (see
+     * [personaStoreDeferred]), never on Main. The persona file reads and
+     * first-write seeding (mkdirs + up to three fsync'd atomic rewrites)
+     * overlap the rest of startup; Main only waits for the result at the
+     * first touch in `initApp`. Safe to overlap the startup sweep because
+     * `sweepStaleTempFiles` no longer deletes persona temp files — that
+     * concurrent deleter was the #198 failure (mid-`atomicWrite` move →
+     * `NoSuchFileException` → `onCreate` throws on every fresh sandbox).
+     */
+    val personaStore: PersonaMemoryStore by lazy { runBlocking { personaStoreDeferred.await() } }
     /** BG-P1: thermal-headroom instrumentation for GGUF inference (polling + logging only, no shedding). */
     val thermalGuard: ThermalGuard by lazy {
         ThermalGuard(
@@ -216,6 +226,15 @@ class LexiForgeApp : Application() {
      */
     private lateinit var deviceSpecDeferred: Deferred<DeviceSpec>
 
+    /**
+     * X-m16 Option B: the persona store construction, started in onCreate
+     * (see [personaStore]). Same lateinit rationale as [deviceSpecDeferred]:
+     * assigned after attach, before `initApp()` touches the store; the only
+     * consumers are post-onCreate (`initApp`, `configureAi`, tool registry),
+     * all through the lazy await above.
+     */
+    private lateinit var personaStoreDeferred: Deferred<PersonaMemoryStore>
+
     private val providerSwapper = ProviderSwapper(appScope)
 
     override fun onCreate() {
@@ -229,6 +248,11 @@ class LexiForgeApp : Application() {
         // deviceSpecDeferred), so its /proc + sysfs reads overlap the
         // rest of startup.
         deviceSpecDeferred = appScope.async { DeviceSpecInspector(this@LexiForgeApp).inspect() }
+        // X-m16 Option B: persona construction (mkdirs + reads + first-write
+        // seeding fsyncs) runs on IO from here, overlapping the rest of
+        // startup; the sweep below no longer deletes persona/*.tmp, so there
+        // is no concurrent deleter (see sweepStaleTempFiles).
+        personaStoreDeferred = appScope.async { PersonaMemoryStore(this@LexiForgeApp) }
         // R2 (closes X-M6): debug-only StrictMode, installed before any
         // startup work so the startup path itself is policed.
         if (BuildConfig.DEBUG) installStrictMode()
@@ -237,7 +261,8 @@ class LexiForgeApp : Application() {
         // Perfetto shows where cold start actually goes.
         PerfTrace.section("LexiForge.startup.onCreate") {
             if (BuildConfig.DEBUG) {
-                // R2: the known startup I/O (PersonaMemoryStore init) is
+                // R2: the known startup I/O (the persona/settings loads
+                // awaited in this slice; their reads run on IO threads) is
                 // allowlisted wholesale for the onCreate slice only. P9
                 // moved the DeviceSpecInspector /proc + sysfs reads to
                 // Dispatchers.IO, and the P9 DataStore half moved the

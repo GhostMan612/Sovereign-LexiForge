@@ -178,16 +178,19 @@ class LexiconDownloadManager(
          * a never-swept temp. Returns the number of files removed.
          * Deliberately narrow: `.part` resume state is NEVER swept (see
          * `ModelDownloadManager` init), and real files (`lexicon.db`,
-         * `memory.md`) are never touched.
+         * `memory.md`) are never touched. Persona temp files are deliberately
+         * NOT swept either (X-m16 Option B): `PersonaMemoryStore` may be
+         * mid-`atomicWrite` on an IO thread (deferred construction in
+         * `LexiForgeApp`), and deleting its live `.tmp` makes the atomic
+         * `Files.move` throw `NoSuchFileException`. A stale persona `.tmp`
+         * is harmless — the next `atomicWrite` truncates/reuses the same
+         * path and its `finally` cleans up its own temps.
          */
         fun sweepStaleTempFiles(filesDir: File): Int {
             var removed = 0
             listOf("lexicon.db.gz.download", "lexicon.db.download", "lexicon.db.tmp").forEach { name ->
                 if (File(filesDir, name).delete()) removed++
             }
-            File(filesDir, "persona").listFiles()
-                ?.filter { it.isFile && it.name.endsWith(".tmp", ignoreCase = true) }
-                ?.forEach { if (it.delete()) removed++ }
             return removed
         }
     }
