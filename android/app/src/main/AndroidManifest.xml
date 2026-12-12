@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Voice Orb STT -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -20,6 +21,10 @@
          foregroundServiceType="microphone"; the permission is normal
          (auto-granted at install), no runtime prompt. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- API 34+ user-initiated jobs (JobInfo.Builder.setUserInitiated in
+         DownloadScheduler); the declaration is inert below API 34 and the
+         scheduler falls back to WorkManager on any schedule failure. -->
+    <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
 
     <application
         android:name=".LexiForgeApp"
@@ -49,11 +54,14 @@
         </activity>
         <!-- P4 (REA auto-copy, PocketPal MIT): the API 34+ user-initiated
              job runner for the resumable download engine. Not exported;
-             the system binds it via BIND_JOB_SERVICE. -->
+             the system binds it via BIND_JOB_SERVICE. Scheduled only on
+             API 34+ (DownloadScheduler guards SDK_INT >= 34; WorkManager is
+             the fallback below), so the declaration is inert on older APIs. -->
         <service
             android:name=".ai.download.DownloadJobService"
             android:permission="android.permission.BIND_JOB_SERVICE"
-            android:exported="false" />
+            android:exported="false"
+            tools:targetApi="34" />
         <!-- k5: typed mic-capture FGS — holds the mic while a voice turn
              is live so capture survives backgrounding; not exported. -->
         <service

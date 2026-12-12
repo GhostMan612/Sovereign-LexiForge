@@ -3,6 +3,7 @@
 
 package com.sovereign.lexiforge.ai
 
+import android.annotation.SuppressLint
 import android.os.Build
 import android.os.PerformanceHintManager
 import android.os.Process
@@ -40,7 +41,13 @@ class InferenceHintSession(
 ) {
     private var session: PerformanceHintManager.Session? = null
 
+    // @SuppressLint("NewApi") on the four methods below: the API-31 guard is
+    // the injected [apiLevel] (defaulting to Build.VERSION.SDK_INT), which
+    // lint cannot see through. begin() returns null below API 31 and session
+    // stays null, so the other three no-op; construction is additionally
+    // behind an SDK_INT >= S check in LexiForgeApp.
     /** Creates the hint session for the calling thread; null when ADPF is unavailable or creation fails. */
+    @SuppressLint("NewApi")
     fun begin(): PerformanceHintManager.Session? {
         if (apiLevel < Build.VERSION_CODES.S) return null
         // Local copy: smart casts on the property do not survive into the
@@ -57,18 +64,21 @@ class InferenceHintSession(
     }
 
     /** Reports the measured duration of the completed unit of work (one generate call). No-op without a session. */
+    @SuppressLint("NewApi")
     fun reportActualWorkDuration(actualDurationNanos: Long) {
         val s = session ?: return
         runCatching { s.reportActualWorkDuration(actualDurationNanos) }
     }
 
     /** Replaces the target duration (e.g. from a measured per-token time). No-op without a session. */
+    @SuppressLint("NewApi")
     fun updateTargetWorkDuration(targetDurationNanos: Long) {
         val s = session ?: return
         runCatching { s.updateTargetWorkDuration(targetDurationNanos) }
     }
 
     /** Closes the session; safe to call without [begin]. */
+    @SuppressLint("NewApi")
     fun close() {
         val s = session ?: return
         session = null
