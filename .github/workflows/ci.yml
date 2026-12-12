@@ -69,6 +69,19 @@ jobs:
           done
       - run: ./gradlew :app:testDebugUnitTest
         working-directory: android
+      # S12 Route A (grill decision 12 Dec 2026): second gate with shuffled
+      # method order. The seed derives from run id + attempt and is echoed
+      # so a shuffled failure reproduces locally with the same
+      # LEXIFORGE_SHUFFLE_SEED. Robolectric classes keep their native
+      # runner (DelegatingSeededOrderRunner breaks sandbox activation);
+      # the shuffle covers the plain-JVM classes. See
+      # docs/decisions/jvm-test-shuffle-spec-2026-12-08.md.
+      - name: Shuffled JVM test run (S12)
+        run: |
+          SEED=$(( ${{ github.run_id }} + ${{ github.run_attempt }} ))
+          echo "S12 shuffle seed: $SEED (reproduce locally with LEXIFORGE_SHUFFLE_SEED=$SEED)"
+          LEXIFORGE_SHUFFLE_SEED=$SEED ./gradlew :app:testDebugUnitTest
+        working-directory: android
 
   # H7: prove the APK (incl. the CMake/NDK native build) assembles, lint is
   # clean of errors, and the androidTest source set compiles. Unit tests
