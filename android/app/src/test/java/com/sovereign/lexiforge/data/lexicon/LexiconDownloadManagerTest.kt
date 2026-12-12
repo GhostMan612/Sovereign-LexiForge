@@ -1306,7 +1306,7 @@ class LexiconDownloadManagerTest {
         repo.invalidate()
     }
 
-    @Test fun `startup sweep removes stale lexicon and persona temps and nothing else`() {
+    @Test fun `startup sweep removes only stale lexicon temps (persona temps deliberately kept)`() {
         val filesDir = temporary.newFolder("sweep")
         File(filesDir, "lexicon.db.gz.download").writeText("stale")
         File(filesDir, "lexicon.db.download").writeText("stale")
@@ -1317,12 +1317,15 @@ class LexiconDownloadManagerTest {
         File(persona, "memory.md.tmp").writeText("stale")
         File(persona, "memory.md").writeText("real")
 
-        assertEquals(4, LexiconDownloadManager.sweepStaleTempFiles(filesDir))
+        assertEquals(3, LexiconDownloadManager.sweepStaleTempFiles(filesDir))
 
         assertFalse(File(filesDir, "lexicon.db.gz.download").exists())
         assertFalse(File(filesDir, "lexicon.db.download").exists())
         assertFalse(File(filesDir, "lexicon.db.tmp").exists())
-        assertFalse(File(persona, "memory.md.tmp").exists())
+        // X-m16 Option B: persona/*.tmp is NEVER swept — PersonaMemoryStore
+        // may be mid-atomicWrite on an IO thread (deferred construction),
+        // and deleting its live temp is the #198 NoSuchFileException race.
+        assertTrue(File(persona, "memory.md.tmp").exists())
         assertTrue(File(filesDir, "lexicon.db").exists())
         assertTrue(File(filesDir, "keep.part").exists())
         assertTrue(File(persona, "memory.md").exists())
