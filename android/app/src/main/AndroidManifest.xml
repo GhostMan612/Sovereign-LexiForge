@@ -17,10 +17,6 @@
          a user-initiated job on API 34+, which requires the foreground
          service permission. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <!-- k5: the mic-capture FGS (MicCaptureService) carries
-         foregroundServiceType="microphone"; the permission is normal
-         (auto-granted at install), no runtime prompt. -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- API 34+ user-initiated jobs (JobInfo.Builder.setUserInitiated in
          DownloadScheduler); the declaration is inert below API 34 and the
          scheduler falls back to WorkManager on any schedule failure. -->
@@ -62,11 +58,9 @@
             android:permission="android.permission.BIND_JOB_SERVICE"
             android:exported="false"
             tools:targetApi="34" />
-        <!-- k5: typed mic-capture FGS — holds the mic while a voice turn
-             is live so capture survives backgrounding; not exported. -->
-        <service
-            android:name=".voice.MicCaptureService"
-            android:foregroundServiceType="microphone"
-            android:exported="false" />
+        <!-- P15 foreground-only scope (ratified): no microphone
+             ForegroundService exists; MainActivity.onPause stops voice
+             capture. See
+             docs/decisions/p15-foreground-only-scope-note-2026-12-06.md. -->
     </application>
 </manifest>

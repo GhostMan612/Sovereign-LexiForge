@@ -20,7 +20,6 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
-import androidx.core.content.ContextCompat
 import com.sovereign.lexiforge.BuildConfig
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -220,24 +219,10 @@ class AndroidVoiceInputEngine internal constructor(
     // the first startListening (see the factory above).
     private var routeMonitor: AudioRouteMonitor? = null
 
-    /**
-     * k5: hold the typed mic FGS ([MicCaptureService]) while a turn is
-     * live; best-effort — a device that refuses the service (background
-     * start on Android 14+, a test context) still gets in-foreground
-     * recognition, and stop is likewise swallowed.
-     */
-    private fun startMicService() {
-        runCatching {
-            ContextCompat.startForegroundService(
-                context,
-                Intent(context, MicCaptureService::class.java),
-            )
-        }
-    }
-
-    private fun stopMicService() {
-        runCatching { context.stopService(Intent(context, MicCaptureService::class.java)) }
-    }
+    // P15 foreground-only scope (ratified): no mic ForegroundService exists —
+    // the recognizer lives only while a turn is live in the foreground, and
+    // MainActivity.onPause stops capture. See
+    // docs/decisions/p15-foreground-only-scope-note-2026-12-06.md.
 
     override fun startListening(onFinalResult: (String) -> Unit, onError: (String) -> Unit) {
         stopListening()
@@ -254,8 +239,6 @@ class AndroidVoiceInputEngine internal constructor(
         // debug log by the monitor's onDeviceChanged.
         if (routeMonitor == null) routeMonitor = routeMonitorFactory { stopListening() }
         routeMonitor?.register()
-        // k5: hold the typed mic FGS while the turn is live.
-        startMicService()
         startAttempt(
             preferOffline = true,
             allowOfflineFallback = true,
@@ -370,8 +353,6 @@ class AndroidVoiceInputEngine internal constructor(
         _isListening.value = false
         _isReconnecting.value = false
         _audioLevel.value = 0f
-        // k5: the turn is over — release the mic FGS.
-        stopMicService()
         // AU-M7: see tearDownRecognizer — unregister here too, because
         // this path tears the recognizer down inline instead of calling it.
         routeMonitor?.unregister()
