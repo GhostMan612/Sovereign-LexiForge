@@ -216,11 +216,22 @@ object HttpClients {
             .readTimeout(60, TimeUnit.SECONDS)
             .build()
 
-    /** GGUF model download client: 30 s connect, 120 s read. */
+    /**
+     * GGUF model download client: 30 s connect, 120 s read, 30 min call.
+     * The callTimeout is a backstop far above the engine's 120 s stall
+     * give-up (`DownloadRetryPolicy.GIVE_UP_AFTER_MS`): a genuinely stalled
+     * transfer is retried by the engine long before this fires, so the cap
+     * only bounds a pathological call that keeps delivering bytes too slowly
+     * for the stall detector yet never finishes (grill decision 12 Dec —
+     * unlike [lexicon], whose no-callTimeout rationale stands for the
+     * 323 MB tier). A fired call timeout surfaces as an IOException →
+     * transient retry from the `.part`, never a corrupted install (SHA gate).
+     */
     fun model(shared: OkHttpClient = HttpClients.shared): OkHttpClient =
         shared.newBuilder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
+            .callTimeout(1800, TimeUnit.SECONDS)
             .build()
 
     /**

@@ -63,6 +63,14 @@ class HttpClientsTest {
         assertSame(HttpClients.shared.certificatePinner, HttpClients.model().certificatePinner)
     }
 
+    @Test fun `model client carries the 30 minute call backstop, lexicon stays uncapped`() {
+        // Grill decision 12 Dec: model downloads get a generous callTimeout
+        // far above the engine's 120s stall give-up; the lexicon client's
+        // documented no-callTimeout rationale stands.
+        assertEquals(1_800_000L, HttpClients.model().callTimeoutMillis.toLong())
+        assertEquals(0, HttpClients.lexicon().callTimeoutMillis)
+    }
+
     @Test fun `certificate pinning fails closed on a mismatched cert`() {
         // The fixture cert is issued for huggingface.co (a pinned
         // host) but its SPKI matches none of the production pins, so
