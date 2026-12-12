@@ -97,6 +97,15 @@ class StudioDaoPinTest {
         Unit
     }
 
+    @Test fun `NFD and NFC pins of the same word dedupe onto one node`() = runBlocking {
+        val dao = FakeStudioDao()
+        dao.pinWord(MapId(1), "café")
+        dao.pinWord(MapId(1), "café")
+
+        assertEquals(listOf("café"), dao.nodes.map { it.label })
+        Unit
+    }
+
     // SW-l10: deleting the seed must not leave a seedless map.
     @Test fun `deleting the seed promotes the oldest remaining node to seed`() = runBlocking {
         val dao = FakeStudioDao()

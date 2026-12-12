@@ -235,6 +235,20 @@ class LexiconRepositorySearchCascadeTest {
         assertEquals(CascadeHit(WordId(7), "café", CascadeResultKind.EXACT), out.results[0])
     }
 
+    @Test fun `NFD query returns the composed headword as TITLE`() {
+        // Decomposed (NFD) input must compose before the lemma_lower equality
+        // probe, or the TITLE hit silently downgrades to a scan hit.
+        val repo = buildRepo { st -> seedFts(st) }
+        val hits = repo.searchMultiWord("café")
+        assertEquals(
+            listOf(
+                MultiWordHit(WordId(7), "café", MultiWordMatchType.TITLE),
+                MultiWordHit(WordId(8), "cafe", MultiWordMatchType.ORDERED),
+            ),
+            hits,
+        )
+    }
+
     @Test fun `single-character query skips the fan-out but still prefix-searches`() {
         val repo = buildRepo { st -> seedFts(st) }
         val out = repo.searchCascade("s", batchSize = 3)

@@ -750,7 +750,9 @@ def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn, page_lim
 
             # Capture PIE reconstruction entries for the PIE Root Atlas
             if lang_code == "ine-pro":
-                root_lemma = (entry.get("word") or "").strip()
+                # NFC like every other stored lemma form: pie_roots.root_lemma
+                # must match the (NFC) etymology node lemma it points at.
+                root_lemma = _nfc((entry.get("word") or "").strip())
                 senses = entry.get("senses") or []
                 gloss = senses[0]["glosses"][0] if senses and senses[0].get("glosses") else None
                 if root_lemma and gloss:
@@ -826,7 +828,10 @@ def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn, page_lim
 
             for field, rel_type in REL_MAP.items():
                 for item in entry.get(field) or []:
-                    target = (item.get("word") or "").strip().lower()
+                    # NFC before lower(): targets join against lemma_to_ids
+                    # keys, which are built from NFC lemmas — an NFD target
+                    # would silently miss its word.
+                    target = _nfc((item.get("word") or "").strip()).lower()
                     if target:
                         pending_wikt_edges.append((word_id, target, rel_type))
 
@@ -843,7 +848,7 @@ def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn, page_lim
                     if name == "doublet":
                         for k, v in args.items():
                             if k.isdigit() and int(k) >= 2 and v:
-                                pending_doublets.append((word_id, v.strip().lower()))
+                                pending_doublets.append((word_id, _nfc(v.strip()).lower()))
                         continue
 
                     if name in MORPHEME_TEMPLATES:
