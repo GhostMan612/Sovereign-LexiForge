@@ -4,25 +4,4 @@
         <item name="android:statusBarColor">#0B0D12</item>
         <item name="android:navigationBarColor">#0B0D12</item>
     </style>
-
-    <!-- Splash (P6 template, layers 1 + 2): the launcher theme, applied to
-         MainActivity in the manifest. The Android 12+ system splash uses
-         windowSplashScreenBackground + windowSplashScreenAnimatedIcon; the
-         windowBackground layer-list covers the cold-start window before the
-         system splash engages and on pre-12 devices, so no frame is ever a
-         plain colour. MainActivity switches back to
-         Theme.SovereignLexiForge in onCreate before super.onCreate().
-         No branding image: it is ignored on API 33+ (both test devices are
-         API 34/36) and the overlay (layer 3) shows the full title art
-         immediately after. Dark-only: the app has no light or red-light
-         mode, so there is no variant of this theme. The icon is the
-         existing vector crest — nothing invented, nothing web-fetched. -->
-    <style name="Theme.SovereignLexiForge.Splash" parent="Theme.SplashScreen">
-        <item name="android:windowBackground">@drawable/splash_background</item>
-        <item name="windowSplashScreenBackground">#0B0D12</item>
-        <item name="windowSplashScreenAnimatedIcon">@drawable/emblem_lexiforge_crest</item>
-        <item name="windowSplashScreenIconBackgroundColor">#0B0D12</item>
-        <item name="android:statusBarColor">#0B0D12</item>
-        <item name="android:navigationBarColor">#0B0D12</item>
-    </style>
 </resources>

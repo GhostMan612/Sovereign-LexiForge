@@ -200,7 +200,38 @@ version, AND license terms now reach the artifact).
   infer the muxer from a `.ogg.tmp` name), or regeneration fails
   outright.
 
-## 8. What this file does not cover
+## 8. Adapted third-party code (REA auto-copy, 7 Dec 2026)
+
+In December 2026 the REA review (pass 2) identified reusable
+permissively-licensed code in three projects; 13 items were adapted into
+LexiForge in 13 PRs (#160–#164, #166–#173; merged 7 December 2026, main `d1490e27`).
+Each adaptation is a Kotlin/Python re-implementation of the source's
+design; small elements kept verbatim for traceability (e.g. Wikipedia's
+reading-list status constants) are marked as such in the in-file
+headers, which name the source project, license, and pinned HEAD. The
+entries below are the file-level attribution record the MIT and
+Apache-2.0 licenses require. Licenses re-verified live at the stated
+HEADs 2026-12-11 (REA pass 3).
+
+| Project | What was adapted (PRs) | License | Source |
+|---|---|---|---|
+| PocketPal AI (`a-ghorbani/pocketpal-ai`) | P4 resumable download engine — persistent resumable transport with range requests, retry/backoff, stall give-up (#169). LexiForge added SHA-256 verification of every downloaded file; PocketPal has none. | MIT — Copyright (c) 2024 Asghar Ghorbani | https://github.com/a-ghorbani/pocketpal-ai — HEAD `d6058acc` (v1.25.1, verified 2026-12-11) |
+| QuickDic (`rdoeffinger/Dictionary`, design source `rdoeffinger/DictionaryPC`) | Q1 staged Wiktionary ETL pipeline design — dump → split by language → per-pair builder with pluggable input formats (#166); Q3 sorted-token index over FTS5 (#167); Q4 cheapest-token-first multi-word FTS5 search (#162); Q5 download hardening — zip-slip guard and stuck-download watchdog (#170) | Apache-2.0 — Copyright 2011 Google Inc.; some parts Copyright 2013 Dominik Köppl (per source-file headers at HEAD `0f837292`) | https://github.com/rdoeffinger/Dictionary — HEAD `0f837292`; design source https://github.com/rdoeffinger/DictionaryPC — HEAD `6f07b6de` (COPYING, Apache-2.0), verified 2026-12-11 |
+| Wikipedia Android (`wikimedia/apps-android-wikipedia`) | W1 offline cache interceptor (#171); W2 refcounted offline blobs (#172); W3 reading-list status state machine adapted to Studio save-queue states (#161); W4 list ordering (#163); W5 article load state (#160); W6 dossier Section model (#164); W7 search cascade (#168); W8 offline-availability predicate (#173) | Apache-2.0 — © Wikimedia Foundation (the official Wikipedia Android app; its source files carry no per-file copyright header) | https://github.com/wikimedia/apps-android-wikipedia — HEAD `68ad3554`, verified 2026-12-11 |
+
+The MIT license requires the copyright notice and permission notice to be
+included in all copies or substantial portions of the software. PocketPal's
+full MIT text is vendored verbatim at
+`android/app/src/main/assets/licenses/pocketpal-MIT.txt`, copied from the
+LICENSE at the pinned HEAD above (1,072 bytes); the in-file headers in the
+adapted download files carry the same copyright line. The Apache-2.0
+license requires the attribution notices in §4(a)–(b); the adaptations
+are marked in-file with source, license, and pinned HEAD, and this file
+plus the in-app notices carry the attribution. The full Apache-2.0 text
+is at https://www.apache.org/licenses/LICENSE-2.0 (not vendored — no
+Apache-2.0 text is vendored in this repo).
+
+## 9. What this file does not cover
 
 - **SBOM** — none exists; generation is LC-P8 (after a release job exists,
   GC-P8). This inventory is human-readable, not a CycloneDX document.
