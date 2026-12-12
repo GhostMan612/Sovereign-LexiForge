@@ -54,9 +54,34 @@ class ModelSuggesterTest {
 
     @Test
     fun `fits rejects 3B on the Moto G and accepts it on 8GB`() {
-        val pro = catalog().first { it.tier == GgufTier.PRO }
+        // PRO is shelved (LC-D1) so it is no longer a catalog candidate;
+        // build the candidate by hand to keep testing the fit math itself.
+        val pro = ModelCandidate(
+            file = GgufTier.PRO.fileName,
+            name = GgufTier.PRO.label,
+            paramsB = GgufTier.PRO.paramsB,
+            bytes = GgufTier.PRO.expectedBytes,
+            quant = "Q4_K_M",
+            fileType = 15,
+            verified = false,
+            present = false,
+            tier = GgufTier.PRO,
+        )
         assertFalse(ModelSuggester.fits(pro, motoG))
         assertTrue(ModelSuggester.fits(pro, eightGb))
+    }
+
+    @Test
+    fun `shelved PRO tier is never a catalog candidate or suggestion`() {
+        assertFalse(GgufTier.PRO.offered)
+        assertTrue(catalog().none { it.tier == GgufTier.PRO })
+        // Even with a verified PRO file present on an 8GB device, the
+        // suggester must not pick it while shelved.
+        val suggestion = ModelSuggester.suggest(catalog() + presentVerified(GgufTier.PRO), eightGb)
+        assertTrue(suggestion is Suggestion.Recommended)
+        assert(GgufTier.PRO != (suggestion as Suggestion.Recommended).candidate.tier) {
+            "shelved PRO must never be suggested"
+        }
     }
 
     @Test
@@ -102,10 +127,13 @@ class ModelSuggesterTest {
     }
 
     @Test
-    fun `8GB device with verified PRO present suggests PRO`() {
+    fun `8GB device with verified PRO present does not suggest shelved PRO`() {
+        // LC-D1: PRO is shelved, so the suggestion falls back to the
+        // smallest fitting downloadable tier (LITE) even when a verified
+        // PRO file sits in the shared folder.
         val suggestion = ModelSuggester.suggest(catalog() + presentVerified(GgufTier.PRO), eightGb)
         assertTrue(suggestion is Suggestion.Recommended)
-        assertEquals(GgufTier.PRO.fileName, (suggestion as Suggestion.Recommended).candidate.file)
+        assertEquals(GgufTier.LITE.fileName, (suggestion as Suggestion.Recommended).candidate.file)
     }
 
     @Test

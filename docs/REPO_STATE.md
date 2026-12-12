@@ -2,10 +2,8 @@
 
 Offline Android etymology app (Kotlin, GGUF local-AI engine, ETL-built
 lexicon). State as of 12 Dec 2026, after the post-Turn-5 session
-(8–12 Dec): H7 CI build/lint job, download cancel-residuals, Windows
-test parity, Room schema commit, mic-FGS removal, lexicon scan batch,
-CI flake hardening, and the first device verification of a post-Dec-5
-build — which caught a launch crash loop (see Post-Turn-5 below).
+(8–12 Dec) and the 12 Dec decision grill (15 calls recorded in
+`docs/decisions/grill-decisions-2026-12-12.md`).
 
 ## Head
 - **Main:** `006e3306` — "fix(studio): run PRAGMA block via query() in
@@ -154,6 +152,20 @@ commits. The full Turn-4 log was re-verified live against main on
   launch/splash/backlinks/voice/settings/download end-to-end verified,
   all user data preserved (BLU lexicon now Slim 175,679 words via the
   download smoke test).
+- **Decision grill (12 Dec 2026, Glenn):** 15 calls recorded in
+  `docs/decisions/grill-decisions-2026-12-12.md` — LC-D1 PRO shelved
+  (catalog kept, `offered=false`, never offered in-app); GGUF catalog
+  canonical (spec §1 loses); D3/LV-P1 mandatory at first release;
+  D5 assume CC-BY-SA binds the derived lexicon; R2 release engine on
+  stop (lazy reload); lexicon callTimeout stays none, model client
+  gets one + device verification; BG-D1 keep resumable engine; BG-P6
+  reboot-survival leg on Moto; signing via GitHub Secrets + Play upload
+  keystore; PB-P2 spec'd release gate adopted; AGP 9.x/Gradle 9.6 in
+  the next spare cycle (dedicated WO); S12 Route A shuffle; KG D1
+  sqlite-vec adopted as a spike-first WO; SE-M3 key-custody design
+  first (build deferred); KG-M8 cap 1.2 GB expanded full; SE-T2 D7
+  explicitly deferred/closed; D11 free + donations (no billing
+  surface); device legs one Moto session per group, WO-driven.
 - **Turn 3, verified already-closed / no-PR (no PR):** B08 (0 rows
   buildable; 15 closed on live main) and B11 (0 rows buildable; 6
   closed; GX-m15 16 KB gate wiring is B05, workflow-scope). B01
@@ -236,40 +248,24 @@ open PRs, no non-PR issues).
 
 ## What remains (pointers, not a re-audit)
 - **Glenn's decisions (no recommendation on record unless noted):**
-  LC-D1 PRO tier disposition (most consequential — gates LC-P2 and any
-  commercial distribution); D3 LV-P1 adoption order; OE-D5
+  LC-D1 DECIDED 12 Dec: PRO shelved (offered=false), catalog kept; D3 DECIDED: LV-P1 gate mandatory at first release (advisory until then); OE-D5
   phonetics-dedupe rebuild/re-release (Option A recommended); R2
-  onStop-release of the GGUF engine (Option A recommended); BG-D1
-  vehicle pick (evaluation recommends UDT); BG-P6 durable half (schema JSON committed #231; reboot-survival call remains); SE-T2 D7 (commission a fresh SE-T2
-  track or explicitly defer — never re-create the removed track);
-  MM-P1 ratification (AU-P1 DONE: foreground-only ratified, mic FGS removed #237); GGUF catalog vs spec §1 (recommendation
-  1 or 3, see above); lexicon no-callTimeout rationale (keep vs
-  reverse); model-client callTimeout (one-liner if wanted, with
-  DownloadRetryPolicy verification owed); JVM shuffle route (S12 —
-  spec merged #186, Route A recommended: workflow step + seedable
-  sorter); D2 signing route; D5 CC-BY-SA share-alike boundary
-  (needs qualified review); D8 AboutLibraries order; D10
-  SBOM-per-release order (gated on D3/#100); D11 monetization shape
-  (gates PB-P9/PB-P10; interacts with LC-D1); KG D1 sqlite-vec+RRF;
+  onStop-release of the GGUF engine (Option A recommended); BG-D1 DECIDED: keep resumable engine; BG-P6 DECIDED: reboot-survival leg on Moto (WO); SE-T2 D7 DECIDED: explicitly deferred/closed;
+  MM-P1 ratification (AU-P1 DONE: foreground-only ratified, mic FGS removed #237); GGUF catalog DECIDED canonical (spec §1 loses); lexicon callTimeout DECIDED keep-none; model callTimeout DECIDED add + device-verify; JVM shuffle DECIDED Route A; D2 signing DECIDED GitHub Secrets + Play upload keystore; D5 DECIDED assume share-alike binds (no counsel); D8 AboutLibraries order; D10 SBOM-per-release (mandatory at first release per D3); D11 DECIDED free + donations (PB-P9/P10 stay gated); KG D1 DECIDED adopt-as-spike;
   SW-D1/D2/D3, OE-M3, R6, S7, MC-9, P13, R3
   (ratify only, built); PF-M11 onStop release (R2 spec — Glenn's
-  decision); D3 Room migration infra for the NEXT version bump (v1 schema JSON committed #231, hash unchanged across Room 2.6.1→2.8.5; MigrationTestHelper/upgrade test still owed); KG-M8 db_size_bytes hard cap number (needs Glenn's
-  release-size number); SE-M3 key custody + export design (SQLCipher
-  needs key-custody design + migration); PB-P2 release gate +
-  PB-D1/PB-D2/PB-D4; AGP 9.x/Gradle 9.6 dedicated major-upgrade PR (#212 closed-deferred 8 Dec; not a Dependabot bump).
+  decision); D3 Room migration infra for the NEXT version bump (v1 schema JSON committed #231, hash unchanged across Room 2.6.1→2.8.5; MigrationTestHelper/upgrade test still owed); KG-M8 DECIDED 1.2 GB expanded-full cap; SE-M3 DECIDED design-first (custody doc before any SQLCipher build); PB-P2 DECIDED adopt spec'd gate (release.yml WO); PB-D1/PB-D2/PB-D4; AGP 9.x DECIDED next spare cycle (dedicated WO, #212 closed-deferred). R2 DECIDED release-on-stop (lazy reload).
 - **Post-Turn-5 queue status (12 Dec):** DONE — #215 merged; Dependabot
   #206–#213 resolved (#210 behind #228's Python 3.12; #212
   closed-deferred); #198/#165 closed as superseded. Remaining:
   WO-5 X-m16 (Glenn's pick from #223; spec recommends Option B);
-  WO-6 OE-D5 dedupe rebuild (Glenn's Option A go-ahead); WO-7 workflow
-  applies (GC-P1 trigger patch + asset-pin weekly check + LX-4a 16 KB
-  gate wiring); device legs in the laptop spec below. Audits #24–#30
+  WO-6 OE-D5 DONE (#244/#245, assets re-pinned); WO-7 workflow applies DONE (#246); macrobenchmark 1.5 migration DONE (#247); decision grill DONE (docs/decisions/grill-decisions-2026-12-12.md). Unblocked next WOs: R2 onStop release, model callTimeout + device leg, signing/release.yml, AGP 9 dedicated upgrade, S12 shuffle, sqlite-vec spike, SE-M3 custody design, remaining device legs. Audits #24–#30
   sweep DONE in Turn 4 (#225; #25 BU-M1 still open; #29 4 items moot —
   D15 resolved by #83's Phase 3 override, do not relitigate; Tier-3
   specs in turn-4/audits-24-30/TRIAGE-24-30.md).
 - **Laptop / local-model spec:** `audit-2026-12-04/laptop-reconciliation-spec-2026-12-05.md`
   §10 (7 Dec 2026 addendum) — device legs, laptop-only builds, and
-  workflow applies. Device legs done: #58 §2.1 native assemble/device check (H7 #232 +
+  workflow applies. Device legs scheduling DECIDED 12 Dec (one Moto session per group, WO-driven; BG-P6 reboot leg included). Done: #58 §2.1 native assemble/device check (H7 #232 +
   WO-3 device verification 12 Dec), K6 `schemas/1.json` commit (#231)
   + Moto G PRAGMA read (WO-3 — found and fixed the studio PRAGMA
   crash-loop #241), mic FGS leg MOOT (service removed #237). Still

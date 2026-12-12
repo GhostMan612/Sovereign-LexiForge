@@ -34,16 +34,17 @@ class MissingModelScanTest {
     ): List<MissingModel> =
         MissingModelScan.missingModels(GgufTier.entries, inventory, profile, recommendedTier)
 
-    @Test fun `empty inventory lists every catalog tier as absent`() {
+    @Test fun `empty inventory lists every offered tier as absent`() {
         val result = missing(emptyList())
-        assertEquals(GgufTier.entries.size, result.size)
+        assertEquals(GgufTier.entries.count { it.offered }, result.size)
         assertTrue(result.all { it.reason == MissingReason.ABSENT })
-        assertEquals(listOf(GgufTier.LITE, GgufTier.BALANCED, GgufTier.PRO), result.map { it.tier })
+        // LC-D1: shelved PRO is never reported missing.
+        assertEquals(listOf(GgufTier.LITE, GgufTier.BALANCED), result.map { it.tier })
     }
 
     @Test fun `present file with matching size and hash is not missing`() {
         val result = missing(listOf(inventoryFor(GgufTier.LITE)))
-        assertEquals(listOf(GgufTier.BALANCED, GgufTier.PRO), result.map { it.tier })
+        assertEquals(listOf(GgufTier.BALANCED), result.map { it.tier })
     }
 
     @Test fun `present file with wrong size is missing with WRONG_SIZE`() {
@@ -80,34 +81,31 @@ class MissingModelScanTest {
 
     @Test fun `non-catalog inventory files are ignored`() {
         val result = missing(listOf(InventoryFile("some-other-model.gguf", 123L, "a".repeat(64))))
-        assertEquals(listOf(GgufTier.LITE, GgufTier.BALANCED, GgufTier.PRO), result.map { it.tier })
+        assertEquals(listOf(GgufTier.LITE, GgufTier.BALANCED), result.map { it.tier })
     }
 
     @Test fun `fit info follows the spec section 6 math on the Moto G profile`() {
         val result = missing(emptyList())
         val lite = result.first { it.tier == GgufTier.LITE }
         val balanced = result.first { it.tier == GgufTier.BALANCED }
-        val pro = result.first { it.tier == GgufTier.PRO }
         assertNotNull(lite.expectedRamMb)
         assertNotNull(balanced.expectedRamMb)
-        assertNotNull(pro.expectedRamMb)
         assertTrue("LITE must fit the Moto G", lite.fits)
         assertTrue("BALANCED must fit the Moto G", balanced.fits)
-        assertFalse("PRO must never fit a 4 GB device", pro.fits)
         assertTrue(lite.expectedRamMb!! < balanced.expectedRamMb!!)
-        assertTrue(balanced.expectedRamMb!! < pro.expectedRamMb!!)
+        assertFalse(result.any { it.tier == GgufTier.PRO })
     }
 
-    @Test fun `PRO fits a 16 GB device`() {
+    @Test fun `shelved PRO is never reported missing even on a 16 GB device`() {
         val result = missing(emptyList(), profile = bigDevice)
-        assertTrue(result.first { it.tier == GgufTier.PRO }.fits)
+        assertFalse(result.any { it.tier == GgufTier.PRO })
     }
 
     @Test fun `the recommended tier is flagged and only it is flagged`() {
         val result = missing(emptyList(), recommendedTier = GgufTier.BALANCED)
         assertTrue(result.first { it.tier == GgufTier.BALANCED }.recommended)
         assertFalse(result.first { it.tier == GgufTier.LITE }.recommended)
-        assertFalse(result.first { it.tier == GgufTier.PRO }.recommended)
+        assertFalse(result.any { it.tier == GgufTier.PRO })
     }
 
     @Test fun `no recommendation flags nothing`() {

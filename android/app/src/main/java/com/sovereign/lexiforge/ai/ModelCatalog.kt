@@ -15,12 +15,17 @@ enum class GgufTier(
     val description: String,
     /**
      * License of the model weights (LC-M1). LITE/BALANCED are Apache-2.0;
-     * PRO is the Qwen Research License (non-commercial only) — surfaced
-     * in the download UI (SettingsSheet) so the restriction is visible
-     * at the point of download, not only in THIRD_PARTY_LICENSES.md.
-     * The PRO disposition itself is still Glenn's call (LC-D1).
+     * PRO is the Qwen Research License (non-commercial only).
      */
     val license: String,
+    /**
+     * LC-D1 decision (12 Dec 2026): PRO stays in the catalog with verified
+     * pins but is shelved — never offered for download in-app while its
+     * license is non-commercial. UI tier lists and the suggester filter on
+     * this flag; lifting the shelve is a one-line change after qualified
+     * license review. See docs/decisions/grill-decisions-2026-12-12.md.
+     */
+    val offered: Boolean = true,
     /** Parameter count in billions — the suggester's fit input (0.5 / 1.5 / 3.0). */
     val paramsB: Double,
 ) {
@@ -58,6 +63,7 @@ enum class GgufTier(
         nCtx = 2048,
         description = "3B · ~2.1 GB · highest quality, 8 GB+ devices",
         license = "Qwen Research License (non-commercial)",
+        offered = false,
         paramsB = 3.0,
     ),
     ;
@@ -72,7 +78,8 @@ enum class GgufTier(
          * scan ([SharedGgufStore.scan]) and are passed in as [present].
          * Never suggests a 3B+ model on a device with 8 GB RAM or less.
          */
-        fun catalogCandidates(): List<ModelCandidate> = values().map { tier ->
+        /** Offered tiers only: shelved tiers ([offered] = false, LC-D1) are never download candidates or suggestions. */
+        fun catalogCandidates(): List<ModelCandidate> = values().filter { it.offered }.map { tier ->
             ModelCandidate(
                 file = tier.fileName,
                 name = tier.label,

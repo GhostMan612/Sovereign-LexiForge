@@ -152,9 +152,10 @@ fun SettingsSheet(
     // P4 (X-m9 stretch): the picked-but-unapplied tier survives rotation/
     // process death. GgufTier is an enum, so the default saver stores it.
     var selectedTier by rememberSaveable {
-        mutableStateOf(
-            config.selectedGgufFile?.let { GgufTier.fromFileName(it) } ?: spec.tier,
-        )
+        // LC-D1: a persisted selection of a shelved tier (offered = false)
+        // falls back to the recommended tier instead of resurrecting it.
+        val persisted = config.selectedGgufFile?.let { GgufTier.fromFileName(it) }?.takeIf { it.offered }
+        mutableStateOf(persisted ?: spec.tier)
     }
     var selectedBackground by remember { mutableStateOf(app.settings.loadBackgroundTheme()) }
     var showFontLicenses by rememberSaveable { mutableStateOf(false) }
@@ -814,7 +815,7 @@ fun SettingsSheet(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        GgufTier.entries.forEach { tier ->
+                        GgufTier.entries.filter { it.offered }.forEach { tier ->
                             FilterChip(
                                 selected = selectedTier == tier,
                                 onClick = {
