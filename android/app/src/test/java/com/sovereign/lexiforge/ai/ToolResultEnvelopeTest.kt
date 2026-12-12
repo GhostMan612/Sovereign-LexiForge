@@ -1,5 +1,7 @@
 package com.sovereign.lexiforge.ai
 
+import com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner
+import org.junit.runner.RunWith
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -7,6 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** MC-2: the uniform ok/fail envelope contract, pinned at the unit level. */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class ToolResultEnvelopeTest {
 
     @Test

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai
+import org.junit.runner.RunWith
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -15,6 +16,7 @@ import java.io.ByteArrayOutputStream
  * and the failure modes for hostile or corrupt files in the untrusted
  * shared folder.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class GgufHeaderParserTest {
 
     /** Little-endian writer for synthetic GGUF headers. */

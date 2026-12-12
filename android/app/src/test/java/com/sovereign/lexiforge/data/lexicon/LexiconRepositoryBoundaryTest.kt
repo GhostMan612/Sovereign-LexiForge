@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.data.lexicon
+import org.junit.runner.RunWith
 
 import android.content.Context
 import io.mockk.every
@@ -43,6 +44,7 @@ import org.junit.rules.TemporaryFolder
  *   for unknown or negative ids, and [findRootCousins] guards
  *   `limit <= 0` up front.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class LexiconRepositoryBoundaryTest {
     @get:Rule val temporary = TemporaryFolder()
 

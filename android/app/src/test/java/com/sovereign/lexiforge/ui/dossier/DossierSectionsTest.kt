@@ -7,6 +7,7 @@
 // the loaded dossier and its companions.
 
 package com.sovereign.lexiforge.ui.dossier
+import org.junit.runner.RunWith
 
 import android.app.Application
 import com.sovereign.lexiforge.data.lexicon.BacklinkReferrer
@@ -34,6 +35,7 @@ import org.junit.Rule
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class DossierSectionsTest {
     @get:Rule val mainDispatcherRule = MainDispatcherRule()
     private val testDispatcher get() = mainDispatcherRule.testDispatcher

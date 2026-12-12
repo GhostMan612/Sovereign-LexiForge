@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.studio
+import org.junit.runner.RunWith
 
 import org.junit.Assert.*
 import org.junit.Test
 
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class FlowGridEngineTest {
     @Test fun `patterns validate exactly four counts in zero through six`() {
         listOf(listOf(2, 2), listOf(-1, 2, 2, 2), listOf(7, 1, 1, 1)).forEach {

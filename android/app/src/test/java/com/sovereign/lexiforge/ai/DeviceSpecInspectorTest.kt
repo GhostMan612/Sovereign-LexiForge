@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai
+import org.junit.runner.RunWith
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class DeviceSpecInspectorTest {
 
     @Test

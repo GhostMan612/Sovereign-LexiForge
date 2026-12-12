@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai
+import org.junit.runner.RunWith
 
 import com.sovereign.lexiforge.data.lexicon.EtymologyNode
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
@@ -27,6 +28,7 @@ import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 import java.io.File
 
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class LexiconToolRegistryTest {
     @get:Rule val temporary = TemporaryFolder()
     private val lexicon = mockk<LexiconRepository>()

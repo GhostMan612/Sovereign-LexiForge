@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.data.lexicon
+import org.junit.runner.RunWith
 
 import android.content.Context
 import io.mockk.every
@@ -47,6 +48,7 @@ import org.junit.rules.TemporaryFolder
  * [LexiconRepository] contains no `lexicon_fts` / MATCH — backlinks
  * are an inverse join, never a text scan).
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class LexiconRepositoryBacklinksTest {
     @get:Rule val temporary = TemporaryFolder()
 

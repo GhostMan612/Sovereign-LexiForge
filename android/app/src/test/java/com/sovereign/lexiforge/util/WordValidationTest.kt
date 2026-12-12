@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.util
+import org.junit.runner.RunWith
 
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class WordValidationTest {
     @Test fun `plain words pass`() {
         assertTrue(WordValidation.isSingleWord("heart"))

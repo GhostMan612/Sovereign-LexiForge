@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai
+import org.junit.runner.RunWith
 
 import android.content.Context
 import com.sovereign.lexiforge.ai.download.DiskFullDuringDownload
@@ -45,6 +46,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class ModelDownloadManagerTest {
     @get:Rule val temporary = TemporaryFolder()
 

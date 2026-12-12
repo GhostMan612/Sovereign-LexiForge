@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.util
+import org.junit.runner.RunWith
 
 import android.app.ActivityManager
 import android.content.ComponentCallbacks2
@@ -11,6 +12,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class MemoryPressureLogTest {
     @Test fun `describeLevel names every trim level`() {
         assertEquals("TRIM_MEMORY_COMPLETE", MemoryPressureLog.describeLevel(ComponentCallbacks2.TRIM_MEMORY_COMPLETE))

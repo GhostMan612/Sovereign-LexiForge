@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai
+import org.junit.runner.RunWith
 
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.data.studio.StudioDao
@@ -27,6 +28,7 @@ import org.junit.Test
  * non-blank description plus an enum / bound where one applies. The
  * negative tests prove a malformed schema fails this suite.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class ToolSpecSchemaValidationTest {
     private val registry = LexiconToolRegistry(
         mockk<LexiconRepository>(),

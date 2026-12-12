@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.data.lexicon
+import org.junit.runner.RunWith
 
 import android.content.Context
 import io.mockk.*
@@ -14,6 +15,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class LexiconRepositoryLockTest {
     @get:Rule val temporary = TemporaryFolder()
 

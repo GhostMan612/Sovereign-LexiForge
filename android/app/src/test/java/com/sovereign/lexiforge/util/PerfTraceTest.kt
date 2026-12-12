@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.util
+import org.junit.runner.RunWith
 
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -16,6 +17,7 @@ import org.junit.Test
  * failures on PR #37's first CI run, all through ensureOpen()/dossier
  * paths that went through Trace.beginSection on the JVM.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class PerfTraceTest {
 
     @Test fun `tracing is unavailable on the JVM`() {

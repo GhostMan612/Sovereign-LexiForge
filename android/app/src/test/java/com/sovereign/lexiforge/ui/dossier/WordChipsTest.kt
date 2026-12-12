@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ui.dossier
+import org.junit.runner.RunWith
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /** SW-l13: the WordChips cap must be visible — the hidden remainder is counted. */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class WordChipsTest {
     @Test fun `no overflow at or below the cap`() {
         assertEquals(0, wordChipOverflowCount(0))

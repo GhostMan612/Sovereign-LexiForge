@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.data.lexicon
+import org.junit.runner.RunWith
 
 import android.content.Context
 import io.mockk.every
@@ -22,6 +23,7 @@ import org.junit.rules.TemporaryFolder
  * schema is the minimal set [LexiconRepository.lookupDossier] reads
  * (words, senses, morphemes, word_morphemes, doublet_pairs).
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class LexiconRepositoryOfflineAvailabilityTest {
 
     @get:Rule val temporary = TemporaryFolder()

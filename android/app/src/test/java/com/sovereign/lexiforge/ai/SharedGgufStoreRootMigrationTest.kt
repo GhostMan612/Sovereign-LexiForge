@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai
+import org.junit.runner.RunWith
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -14,6 +15,7 @@ import org.junit.Test
  * SAF enumeration + copy + verify loop only runs on a device (see
  * docs/shared-gguf-store-device-checks.md D10).
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class SharedGgufStoreRootMigrationTest {
 
     @Test

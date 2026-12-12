@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.data.lexicon
+import org.junit.runner.RunWith
 
 import android.content.Context
 import io.mockk.every
@@ -32,6 +33,7 @@ import org.junit.rules.TemporaryFolder
  * fixture carries the same text in `senses`, so each path is pinned by
  * the store it actually reads.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class LexiconRepositorySearchCascadeTest {
     @get:Rule val temporary = TemporaryFolder()
 

@@ -1,5 +1,7 @@
 package com.sovereign.lexiforge.data.backup
 
+import com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner
+import org.junit.runner.RunWith
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Test
@@ -21,6 +23,7 @@ import javax.xml.parsers.DocumentBuilderFactory
  * [com.sovereign.lexiforge.ui.theme.AssetPackResourcesTest] does — no
  * Robolectric, no Android classes.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class BackupRulesTest {
     private val main = listOf(
         File("src/main"), File("app/src/main"), File("android/app/src/main"),

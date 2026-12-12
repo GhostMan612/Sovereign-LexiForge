@@ -1,5 +1,7 @@
 package com.sovereign.lexiforge.data.studio
 
+import com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner
+import org.junit.runner.RunWith
 import java.io.File
 import java.sql.DriverManager
 import org.junit.Assert.assertEquals
@@ -18,6 +20,7 @@ import org.junit.Test
  * by CI, and the effective values on a real device are a Moto G check (open
  * studio.db, read the PRAGMAs) after merge.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class StudioDatabasePragmaTest {
 
     @Test

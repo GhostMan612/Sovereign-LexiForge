@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai
+import org.junit.runner.RunWith
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,6 +14,7 @@ import org.junit.Test
  * ~1.8 GB available) is the hard case: LITE and BALANCED fit, PRO never
  * does. An 8 GB device may take PRO.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class ModelSuggesterTest {
 
     /** Moto G 2025: 4 GB RAM, Dimensity 6300, 2 performance cores. */

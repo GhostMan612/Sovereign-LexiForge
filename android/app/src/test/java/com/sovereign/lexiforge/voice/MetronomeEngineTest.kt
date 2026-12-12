@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.voice
+import org.junit.runner.RunWith
 
 import app.cash.turbine.test
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -12,6 +13,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class MetronomeEngineTest {
     @Test fun `tap uses rolling average of only the last four taps`() {
         val taps = TapTempo()

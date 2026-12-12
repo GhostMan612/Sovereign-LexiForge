@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.data.lexicon
+import org.junit.runner.RunWith
 
 import io.mockk.every
 import io.mockk.mockk
@@ -35,6 +36,7 @@ import java.sql.DriverManager
  * `ALTER TABLE ... RENAME/DROP COLUMN`) so the tests do not depend on the
  * SQLite version bundled in sqlite-jdbc supporting those statements.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class LexiconRepositoryFingerprintTest {
     @get:Rule val temporary = TemporaryFolder()
 

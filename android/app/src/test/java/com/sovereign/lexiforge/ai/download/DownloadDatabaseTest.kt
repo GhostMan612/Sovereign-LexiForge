@@ -22,8 +22,8 @@ import org.robolectric.annotation.Config
  * the check that the mirror is faithful. Robolectric + in-memory Room, the
  * same shape as StudioDaoJvmTest.
  */
-@RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
+@RunWith(RobolectricTestRunner::class)
 class DownloadDatabaseTest {
 
     private lateinit var db: DownloadDatabase

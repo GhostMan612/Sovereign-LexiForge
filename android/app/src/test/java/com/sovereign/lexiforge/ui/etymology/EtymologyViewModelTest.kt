@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ui.etymology
+import org.junit.runner.RunWith
 
 import app.cash.turbine.test
 import android.app.Application
@@ -30,6 +31,7 @@ import org.junit.Rule
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class EtymologyViewModelTest {
     // R8: shared Main-dispatcher rule (StandardTestDispatcher) replaces the
     // hand-rolled setMain/resetMain block. The background collector below

@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.util
+import org.junit.runner.RunWith
 
 import android.os.PowerManager
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class ThermalStatusLogTest {
     @Test fun `describe names every thermal status`() {
         assertEquals("NONE", ThermalStatusLog.describe(PowerManager.THERMAL_STATUS_NONE))

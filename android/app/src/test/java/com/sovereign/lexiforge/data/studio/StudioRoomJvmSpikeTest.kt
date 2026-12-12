@@ -1,5 +1,6 @@
 package com.sovereign.lexiforge.data.studio
 
+import com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner
 import androidx.room.Room
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -36,8 +37,8 @@ import org.robolectric.annotation.Config
  * behaviour, so it pins the SDK Robolectric 4.14.1 is exercised against
  * here instead of depending on the repo's compileSdk 35.
  */
-@RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
+@RunWith(RobolectricTestRunner::class)
 class StudioRoomJvmSpikeTest {
     private lateinit var db: StudioDatabase
     private lateinit var dao: StudioDao

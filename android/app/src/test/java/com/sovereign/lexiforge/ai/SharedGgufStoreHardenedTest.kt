@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai
+import org.junit.runner.RunWith
 
 import androidx.documentfile.provider.DocumentFile
 import io.mockk.every
@@ -25,6 +26,7 @@ import java.time.Instant
  * device (see docs/shared-gguf-store-device-checks.md; device legs
  * T1/T2/T7 are untested on this VM).
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class SharedGgufStoreHardenedTest {
 
     private val shaA = "a".repeat(64)

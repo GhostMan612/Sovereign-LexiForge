@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.data.lexicon
+import org.junit.runner.RunWith
 
 import android.content.Context
 import com.sovereign.lexiforge.ai.FileOfflineCacheStore
@@ -28,6 +29,7 @@ import org.junit.rules.TemporaryFolder
  * itself is never touched here, so the repo is built with the plain
  * public constructor and a stubbed [Context].
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class LexiconRepositoryDossierAssetTest {
 
     @get:Rule val temporary = TemporaryFolder()

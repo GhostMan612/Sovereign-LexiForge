@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai
+import org.junit.runner.RunWith
 
 import java.io.File
 import java.io.IOException
@@ -27,6 +28,7 @@ import org.junit.rules.TemporaryFolder
  * offline, with the SHA-256 re-verified first. Pure JVM (MockWebServer
  * + a temp dir): no Robolectric, no Android.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class OfflineCacheInterceptorTest {
 
     @get:Rule val temporary = TemporaryFolder()

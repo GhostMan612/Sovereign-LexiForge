@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai.download
+import org.junit.runner.RunWith
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.TestScope
@@ -25,6 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * WorkManager / JobService / Robolectric is involved. The controller's `io`
  * dispatcher is Unconfined so no real thread hop escapes virtual time.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class DownloadControllerTest {
 
     @get:Rule

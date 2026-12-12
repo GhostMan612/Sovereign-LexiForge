@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.data.lexicon
+import org.junit.runner.RunWith
 
 import android.content.Context
 import android.content.res.AssetManager
@@ -26,6 +27,7 @@ import java.sql.DriverManager
  * [AssetManager] bytes into a fresh filesDir; the sqlite-jdbc opener from
  * [LexiconRepositoryDedupeTest] stands in for the Android SQLite opener.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class LexiconRepositoryBundledAssetTest {
     @get:Rule val temporary = TemporaryFolder()
 

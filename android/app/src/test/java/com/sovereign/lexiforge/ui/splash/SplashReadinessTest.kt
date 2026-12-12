@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ui.splash
+import org.junit.runner.RunWith
 
 import com.sovereign.lexiforge.ai.AiEngineMode
 import com.sovereign.lexiforge.ai.GgufTier
@@ -16,6 +17,7 @@ import org.junit.Test
  * The lexicon half ([checkSplashReadiness]) needs a real LexiForgeApp and is
  * covered by hosted CI compilation plus the on-device path only.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class SplashReadinessTest {
     private val lite = GgufTier.LITE.fileName to GgufTier.LITE.expectedBytes
     private val balanced = GgufTier.BALANCED.fileName to GgufTier.BALANCED.expectedBytes

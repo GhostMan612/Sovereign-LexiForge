@@ -1,5 +1,7 @@
 package com.sovereign.lexiforge.util
 
+import com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner
+import org.junit.runner.RunWith
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -8,6 +10,7 @@ import org.junit.Test
  * the JankStats wiring that is testable without a device. The listener
  * itself (JankStats / FrameMetrics) is device-only.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class JankTelemetryTest {
 
     @Test fun `empty telemetry reports zero frames and zero percentiles`() {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.data.lexicon
+import org.junit.runner.RunWith
 
 import android.content.Context
 import com.sovereign.lexiforge.ai.HttpClients
@@ -32,6 +33,7 @@ import org.junit.rules.TemporaryFolder
  * @Transaction defaults give findObject/addObject/
  * deleteObjectsForWordId their real semantics over the fake's rows).
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class LexiconRepositoryOfflineCacheTest {
 
     @get:Rule val temporary = TemporaryFolder()

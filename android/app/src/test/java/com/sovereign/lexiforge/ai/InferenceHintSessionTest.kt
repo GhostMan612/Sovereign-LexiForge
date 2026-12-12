@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai
+import org.junit.runner.RunWith
 
 import android.os.PerformanceHintManager
 import io.mockk.every
@@ -13,6 +14,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class InferenceHintSessionTest {
     @Test fun `begin creates a session for the calling thread and close closes it`() {
         val manager = mockk<PerformanceHintManager>()

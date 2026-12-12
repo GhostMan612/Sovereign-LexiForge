@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.data.lexicon
+import org.junit.runner.RunWith
 
 import android.content.Context
 import android.content.res.AssetManager
@@ -28,6 +29,7 @@ import java.sql.DriverManager
  * (deleted when a fresh download installs). Uses the same JDBC-backed lexicon
  * query boundary as LexiconRepositoryValidationTest.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class LexiconRepositoryQuarantineTest {
     @get:Rule val temporary = TemporaryFolder()
 
