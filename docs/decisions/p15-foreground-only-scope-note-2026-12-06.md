@@ -31,3 +31,16 @@ channel are built, because no background-listening need is on record anywhere.**
   built, its acceptance is: mic capture survives screen lock with a visible
   notification; stopping from the notification stops capture; no permission
   prompt on cold launch; device test on Moto G with the screen locked.
+
+## Ratification addendum (11 Dec 2026)
+
+**Foreground-only is ratified.** The `MicCaptureService` built by PR #221
+(C2-B09) despite this note has been removed, together with its manifest
+declaration and the `FOREGROUND_SERVICE_MICROPHONE` permission. That
+interlude also confirmed the note's premise in practice: `onPause` stopped
+capture on backgrounding anyway (the FGS bought no background survival),
+and the service leaked after every normal turn because
+`tearDownRecognizer()` never stopped it. No microphone
+ForegroundService, permission, or notification channel exists in the app;
+voice capture lives only for a foreground turn. Building one in future
+still requires Glenn's explicit yes plus the acceptance legs above.
