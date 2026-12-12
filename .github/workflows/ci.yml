@@ -3,8 +3,13 @@ name: CI
 on:
   push:
     branches: [main]
+  # GC-P1: no branches filter on pull_request, so stacked/topic PRs also
+  # trigger CI (docs/specs/gc-p1-ci-trigger-spec.md).
   pull_request:
-    branches: [main]
+  schedule:
+    # Weekly asset-pin check: Mondays 09:00 UTC (see asset-pin-check job).
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -83,8 +88,10 @@ jobs:
       - name: Install pinned Android toolchain
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
       - name: Assemble, lint, and compile androidTest
-        run: ./gradlew :app:assembleDebug :app:lintDebug :app:assembleDebugAndroidTest --stacktrace
+        run: ./gradlew :app:assembleDebug :app:lintDebug :app:assembleDebugAndroidTest :microbenchmark:compileReleaseAndroidTestKotlin --stacktrace
         working-directory: android
+      - name: Verify 16 KB ELF alignment
+        run: python3 scripts/check_16kb.py android/app/build/outputs/apk/debug/app-debug.apk --readelf "$ANDROID_HOME/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
       - name: Upload lint report
         if: always()
         uses: actions/upload-artifact@v4
@@ -92,3 +99,39 @@ jobs:
           name: lint-results-debug
           path: android/app/build/reports/lint-results-debug.*
           retention-days: 7
+
+  # Weekly (and manual) check that the live release assets still match the
+  # SHA-256 / byte-size pins in LexiconDownloadManager.kt. Runs ONLY on
+  # schedule and workflow_dispatch, never on push/PR: it downloads the slim
+  # asset (~165 MB) and must not slow down every PR.
+  asset-pin-check:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify live assets against the pins in LexiconDownloadManager.kt
+        run: |
+          set -euo pipefail
+          PIN_FILE="android/app/src/main/java/com/sovereign/lexiforge/data/lexicon/LexiconDownloadManager.kt"
+          # The URL/SHA constants wrap across lines ("... =\n    \"...\""), so
+          # flatten the file first — line-based grep would extract nothing.
+          PIN_FLAT=$(tr -d '\n' < "$PIN_FILE")
+          slim_url=$(printf '%s' "$PIN_FLAT" | grep -oP 'DEFAULT_SLIM_ASSET_URL\s*=\s*"\K[^"]+')
+          slim_sha=$(printf '%s' "$PIN_FLAT" | grep -oP 'DEFAULT_SLIM_EXPECTED_SHA256\s*=\s*"\K[^"]+')
+          slim_bytes=$(printf '%s' "$PIN_FLAT" | grep -oP 'DEFAULT_SLIM_EXPECTED_BYTES\s*=\s*\K[0-9_]+' | tr -d _)
+          full_url=$(printf '%s' "$PIN_FLAT" | grep -oP 'DEFAULT_FULL_ASSET_URL\s*=\s*"\K[^"]+')
+          full_bytes=$(printf '%s' "$PIN_FLAT" | grep -oP 'DEFAULT_FULL_EXPECTED_BYTES\s*=\s*\K[0-9_]+' | tr -d _)
+          echo "slim pin: $slim_bytes bytes, sha256 $slim_sha"
+          echo "full pin: $full_bytes bytes"
+          # Slim: full download + size + SHA-256 check.
+          curl -fsSL -o lexicon_slim.db.gz "$slim_url"
+          actual_bytes=$(stat -c%s lexicon_slim.db.gz)
+          [ "$actual_bytes" = "$slim_bytes" ] || { echo "slim size $actual_bytes != pinned $slim_bytes"; exit 1; }
+          actual_sha=$(sha256sum lexicon_slim.db.gz | awk '{print $1}')
+          [ "$actual_sha" = "$slim_sha" ] || { echo "slim SHA-256 mismatch with pin"; exit 1; }
+          echo "slim OK: $actual_bytes bytes, SHA-256 matches the pin"
+          # Full: HEAD Content-Length check only (no 361 MB download); the
+          # app-side downloader verifies the full SHA-256 at install time.
+          full_length=$(curl -sIL "$full_url" | grep -i '^content-length:' | tail -n 1 | awk '{print $2}' | tr -d '\r')
+          [ "$full_length" = "$full_bytes" ] || { echo "FULL Content-Length $full_length != pinned $full_bytes"; exit 1; }
+          echo "full OK: Content-Length $full_length matches the pin"
