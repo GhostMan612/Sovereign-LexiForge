@@ -39,9 +39,10 @@ android {
         // releases (docs/releases/v0.2.0-alpha.md).
         versionName = "0.2.0-alpha"
 
-        // TQ-m7: testInstrumentationRunner removed — dead config, :app has
-        // no androidTest/ source set for it to run. The device E2E leg
-        // (docs/qa/device-e2e-leg.md, QA-M14) re-adds it live, with the dir.
+        // TQ-m7 removed this as dead config; the sqlite-vec spike's on-device
+        // instrumentation proof re-adds it with a real androidTest source set
+        // (androidTest/.../SqliteVecSpikeTest.kt).
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -219,4 +220,10 @@ dependencies {
     // TQ-P1: provides the Context Room.inMemoryDatabaseBuilder requires
     // on the JVM (Room 2.6.1 has no Context-free JVM entry point).
     testImplementation(libs.robolectric)
+
+    // sqlite-vec spike: on-device instrumentation proof (vec0 loads in the
+    // app's bundled SQLite and answers a KNN query).
+    androidTestImplementation(libs.junit)
+    androidTestImplementation(libs.test.ext.junit)
+    androidTestImplementation(libs.test.runner)
 }
