@@ -109,6 +109,20 @@ class LexiconRepository internal constructor(
         const val DEFAULT_COUSIN_LIMIT = 100
 
         /**
+         * Caller-limit clamps: public search APIs bound every caller-supplied
+         * limit/depth so a stray -1 (SQLite "no limit") or `limit * 8`
+         * overflow can never turn into an unbounded scan/materialization.
+         * Bounds are generous against every in-tree caller (max passing
+         * value is `RHYME_LIMIT + 1` = 61); non-positive limits keep their
+         * existing empty-result guards.
+         */
+        const val MAX_RHYME_LIMIT = 1000
+        const val MAX_REVERSE_SEARCH_LIMIT = 100
+        const val MAX_REVERSE_SEARCH_TOKENS = 16
+        const val MAX_COUSIN_LIMIT = 1000
+        const val MAX_COUSIN_DEPTH = 32
+
+        /**
          * L3 (DQ5): bound on the nodes [getEffectiveReferences] visits.
          * The traversal stops here so a hub word with a huge reachable
          * set cannot stall the dossier load; past the bound the
@@ -1036,6 +1050,11 @@ class LexiconRepository internal constructor(
             // claiming a corruption verdict the code never measured.
             quarantine(dbFile, reason = "could not be opened after a retry")
         }
+        // The installed bytes are about to change (seed reinstall): drop every
+        // cache built from the quarantined DB and bump the generation so
+        // collecting VMs reload from the seed instead of serving stale
+        // token-index / daily-pick / prefix-count state from the old file.
+        invalidateLocked()
         if (!installBundledSeed(dbFile)) return null
         return runCatching {
             openReadOnly(dbFile)
@@ -1176,10 +1195,15 @@ class LexiconRepository internal constructor(
     fun reverseSearch(query: String, limit: Int = 15, offset: Int = 0): List<Pair<WordId, String>> {
         return timedRead("reverseSearch") {
         if (limit <= 0) return emptyList()
+        // Clamp before any `limit * 8` candidate arithmetic: an unbounded or
+        // overflowing caller limit must never widen the scan.
+        val safeLimit = limit.coerceAtMost(MAX_REVERSE_SEARCH_LIMIT)
         val safeOffset = offset.coerceAtLeast(0)
         val database = ensureOpen() ?: return emptyList()
         // Parameter binding prevents SQL injection, while quoting every token prevents FTS5 operator injection.
-        val rawTokens = query.trim().lowercase(Locale.ROOT)
+        // NFC-compose the query so decomposed (NFD) input matches the stored
+        // composed (NFC) lemma_lower in the synonym leg's equality probe.
+        val rawTokens = normalizeLookupLemma(query.trim())
             .split(Regex("[\\s,.;:!?()\\[\\]{}\"]+"))
             .map { it.trim('\'', '-') }
             .filter { it.isNotBlank() }
@@ -1194,6 +1218,9 @@ class LexiconRepository internal constructor(
         val tokens = rawTokens.filter { it !in STOPWORDS }.ifEmpty { rawTokens }
             .map { it.replace("*", "").replace("^", "") }
             .filter { it.isNotBlank() }
+            // Bound per-token SQL probes (synonym lookup + FTS groups) on
+            // pathological long queries.
+            .take(MAX_REVERSE_SEARCH_TOKENS)
         if (tokens.isEmpty()) return emptyList()
         val groups = tokens.map { token ->
             val synonyms = mutableListOf<String>()
@@ -1217,12 +1244,12 @@ class LexiconRepository internal constructor(
             }
             (listOf(token) + synonyms).distinct()
         }
-        if (!supportsFts5(database)) return reverseSearchLike(database, groups, limit, safeOffset)
+        if (!supportsFts5(database)) return reverseSearchLike(database, groups, safeLimit, safeOffset)
         val ftsQuery = groups.joinToString(" AND ") { group ->
             val quoted = group.map { term -> "\"${term.replace("\"", "\"\"")}\"" }
             if (quoted.size == 1) quoted[0] else "(${quoted.joinToString(" OR ")})"
         }
-        val candidateLimit = maxOf(limit * 8, 200)
+        val candidateLimit = maxOf(safeLimit * 8, 200)
         val results = mutableListOf<Pair<WordId, String>>()
         runCatching {
             // Materialize the inner FTS5 bm25(lexicon_fts) scan with LIMIT so SQLite does not
@@ -1247,14 +1274,14 @@ class LexiconRepository internal constructor(
                    GROUP BY w.lemma_lower
                    ORDER BY rank_key ASC
                    LIMIT ? OFFSET ?""",
-                arrayOf(ftsQuery, candidateLimit.toString(), limit.toString(), safeOffset.toString()),
+                arrayOf(ftsQuery, candidateLimit.toString(), safeLimit.toString(), safeOffset.toString()),
             ).use { c ->
                 while (c.moveToNext()) results += WordId(c.getLong(0)) to c.getString(1).orEmpty()
             }
         }.onFailure {
             // If a connection's reported capability is stale, ordinary sense lookup
             // remains usable; a broken FTS query must not crash the search UI.
-            return reverseSearchLike(database, groups, limit, safeOffset)
+            return reverseSearchLike(database, groups, safeLimit, safeOffset)
         }
         return results
         }
@@ -1427,6 +1454,10 @@ class LexiconRepository internal constructor(
 
     fun findRhymes(lemma: String, syllables: Int? = null, limit: Int = 60): List<RhymeMatch> {
         return timedRead("findRhymes") {
+        // Non-positive limits are empty (never SQLite's -1 = "no limit");
+        // positive limits clamp to the documented maximum.
+        if (limit <= 0) return emptyList()
+        val safeLimit = limit.coerceAtMost(MAX_RHYME_LIMIT)
         val database = ensureOpen() ?: return emptyList()
         var pri = ""
         var tail = ""
@@ -1448,7 +1479,7 @@ class LexiconRepository internal constructor(
         val sylFilter = if (syllables != null) "AND w.syllable_count = ?" else ""
         val arguments = mutableListOf(pri, tail, pri, tail, vow, normalizeLookupLemma(lemma))
         if (syllables != null) arguments += syllables.toString()
-        arguments += limit.toString()
+        arguments += safeLimit.toString()
         val out = mutableListOf<RhymeMatch>()
         database.rawQuery(
             """SELECT id, lemma, syllable_count, stress_pattern, tier,
@@ -1945,6 +1976,8 @@ class LexiconRepository internal constructor(
      */
     fun findRootCousins(etymNodeId: EtymologyNodeId, maxDepth: Int = 10, limit: Int = DEFAULT_COUSIN_LIMIT): List<EtymologyNode> {
         if (limit <= 0) return emptyList()
+        val safeLimit = limit.coerceAtMost(MAX_COUSIN_LIMIT)
+        val safeDepth = maxDepth.coerceIn(0, MAX_COUSIN_DEPTH)
         return timedRead("findRootCousins") {
         val database = ensureOpen() ?: return emptyList()
         val out = mutableListOf<EtymologyNode>()
@@ -1987,7 +2020,7 @@ class LexiconRepository internal constructor(
                GROUP BY lemma_lower
                ORDER BY rank_key ASC, lemma_lower ASC
                LIMIT ?""",
-            arrayOf(etymNodeId.value.toString(), etymNodeId.value.toString(), maxDepth.toString(), limit.toString()),
+            arrayOf(etymNodeId.value.toString(), etymNodeId.value.toString(), safeDepth.toString(), safeLimit.toString()),
         ).use { c ->
             while (c.moveToNext()) {
                 out += EtymologyNode(
@@ -2210,7 +2243,10 @@ class LexiconRepository internal constructor(
                WHERE lemma_lower = ? OR lemma_lower = ?
                ORDER BY CASE WHEN lemma = lemma_lower THEN 0 ELSE 1 END ASC, freq_rank ASC, id ASC
                LIMIT 1""",
-            arrayOf(queryLower, normalizedQuery),
+            // First arm is NFC-composed: a decomposed (NFD) query lowercased
+            // still differs from the stored composed lemma_lower, which
+            // silently downgraded TITLE hits to scan hits before.
+            arrayOf(normalizeLookupLemma(queryLower), normalizedQuery),
         ).use { c ->
             if (!c.moveToFirst()) return null
             val lemma = c.getString(1).orEmpty()
@@ -2473,20 +2509,27 @@ class LexiconRepository internal constructor(
                     "($NORMALIZER_RULES): stored=$storedRules; using built-in normalization",
             )
         }
-        val tokens = mutableListOf<String>()
+        // Stream straight into entries (no intermediate token list), reusing
+        // the token instance when normalization is the identity — the ASCII
+        // majority — so the cached snapshot retains one string per token
+        // instead of two. The sort keys on the dash-stripped normalized form
+        // (computed per comparison; replace() is a no-op scan for the
+        // dashless majority), then the raw token — identical ordering to
+        // SortedTokenIndex.compareTokens.
+        val entries = mutableListOf<SortedTokenEntry>()
         database.rawQuery("SELECT DISTINCT lemma_lower FROM words", null).use { c ->
             while (c.moveToNext()) {
-                c.getString(0)?.takeIf { it.isNotBlank() }?.let { tokens += it }
+                val token = c.getString(0)?.takeIf { it.isNotBlank() } ?: continue
+                val normalized = normalizeSearchToken(token)
+                entries += SortedTokenEntry(token, if (normalized == token) token else normalized)
             }
         }
-        val entries = tokens
-            .map { SortedTokenEntry(it, normalizeSearchToken(it)) }
-            .sortedWith(
-                Comparator { a, b ->
-                    val byNormalized = SortedTokenIndex.compareTokens(a.normalizedToken, b.normalizedToken)
-                    if (byNormalized != 0) byNormalized else a.token.compareTo(b.token)
-                },
-            )
+        entries.sortWith(
+            compareBy(
+                { it.normalizedToken.replace("-", "") },
+                { it.token },
+            ),
+        )
         return SortedTokenIndex(entries, storedRules ?: NORMALIZER_RULES)
     }
 
@@ -2570,7 +2613,10 @@ class LexiconRepository internal constructor(
      */
     fun searchCascade(query: String, batchSize: Int = 20, interrupted: AtomicBoolean? = null): CascadeResults {
         if (batchSize <= 0) return CascadeResults(emptyList(), emptyList())
-        val term = query.trim().lowercase(Locale.ROOT)
+        // NFC-compose (not just lowercase): LIKE-stage prefix probes compare
+        // against stored composed lemma_lower, so decomposed input must be
+        // composed first or every LIKE stage misses silently.
+        val term = normalizeLookupLemma(query.trim())
         if (term.isBlank()) return CascadeResults(emptyList(), emptyList())
         val normalized = normalizeSearchToken(term)
         if (normalized.isBlank()) return CascadeResults(emptyList(), emptyList())
@@ -2642,8 +2688,9 @@ class LexiconRepository internal constructor(
 
     /**
      * Wikipedia `ReadingListPageDao.findPageForSearchQueryInAnyList`:
-     * accent-stripped LIKE as the coarse net (`UPPER(lemma_lower) LIKE
-     * UPPER('%term%')`, wildcards escaped), then a precise Kotlin filter
+     * an indexed prefix-range net over `lemma_lower` (`>= term AND
+     * < term + U+10FFFF`, SEARCH on `idx_words_lemma` — replacing the old
+     * `UPPER(...) LIKE '%term%'` full scan), then a precise Kotlin filter
      * (accent-insensitive containment), take 1. The SQL net is
      * accent-blind — `cafe` never returns `café` at the SQL level — so
      * the accent-exact case is covered by the [lookupToken] fan-out
@@ -2653,13 +2700,19 @@ class LexiconRepository internal constructor(
      * surface, not this cascade).
      */
     private fun fanOutLikeNet(database: LexiconDatabase, term: String, normalized: String): CascadeHit? {
-        val escaped = escapeLikeToken(normalized)
+        // Indexed prefix range instead of the old UPPER(...) LIKE '%term%'
+        // full scan + temp sort (~350ms on the shipped slim): the Kotlin
+        // gate below only ever keeps exact/prefix-normalized hits, and a
+        // raw-term prefix range over idx_words_lemma (verified: SEARCH,
+        // ~3ms) is a superset of the accent-exact cases the lookupToken
+        // fan-out source already covers. Upper bound is term + U+10FFFF,
+        // the largest obtainable code point prefix.
         database.rawQuery(
             """SELECT id, lemma, lemma_lower FROM words
-               WHERE UPPER(lemma_lower) LIKE UPPER(?) ESCAPE '\'
+               WHERE lemma_lower >= ? AND lemma_lower < ?
                ORDER BY CASE WHEN lemma = lemma_lower THEN 0 ELSE 1 END ASC, freq_rank ASC, id ASC
                LIMIT 5""",
-            arrayOf("%$escaped%"),
+            arrayOf(term, term + "\uDBFF\uDFFF"),
         ).use { c ->
             while (c.moveToNext()) {
                 val lemma = c.getString(1).orEmpty()
@@ -2746,6 +2799,10 @@ class LexiconRepository internal constructor(
     private fun cascadeFullTextMatch(normalized: String): String? {
         val tokens = normalized.split(Regex("[\\s,.;:!?()\\[\\]{}\"]+"))
             .map { it.trim('\'', '-') }
+            // Same strip as reverseSearch (TQ-m10): SQLite reads a trailing
+            // `*` inside a quoted phrase as a prefix operator and `^` as a
+            // phrase-start anchor, so quoting alone does not neutralize them.
+            .map { it.replace("*", "").replace("^", "") }
             .filter { it.isNotBlank() }
         if (tokens.isEmpty()) return null
         return tokens.joinToString(" AND ") { "\"${it.replace("\"", "\"\"")}\"" }
@@ -2878,6 +2935,13 @@ class LexiconRepository internal constructor(
      * prefix LIKE over headwords, not a full search per language).
      */
     private fun crossLanguageCounts(database: LexiconDatabase, term: String): List<Pair<String, Int>> {
+        // The prefix LIKE over etymology_nodes.lemma has no usable index on
+        // shipped assets (autoindex is (lang_code, lemma)), so this is a
+        // covering-index scan of every node. Short terms are the expensive,
+        // near-useless cases (a 1-2 char prefix "matches" most of the
+        // graph); skip them. Proper fix is a lemma index, which rides the
+        // OE-D5 asset rebuild.
+        if (term.length < 3) return emptyList()
         val escaped = escapeLikeToken(term)
         val out = mutableListOf<Pair<String, Int>>()
         database.rawQuery(

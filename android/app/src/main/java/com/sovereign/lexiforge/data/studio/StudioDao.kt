@@ -9,6 +9,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Upsert
 import androidx.room.Transaction
+import java.text.Normalizer
 import java.time.Clock
 import java.util.Locale
 import kotlinx.coroutines.flow.Flow
@@ -42,7 +43,9 @@ interface StudioDao {
         random: Random = Random.Default,
         clock: Clock = Clock.systemUTC(),
     ) {
-        val label = word.trim().lowercase(Locale.ROOT)
+        // NFC-compose before lowercasing: a decomposed (NFD) pin of the same
+        // word must dedupe onto the composed node, not create a twin.
+        val label = Normalizer.normalize(word.trim(), Normalizer.Form.NFC).lowercase(Locale.ROOT)
         require(label.isNotBlank()) { "Cannot pin an empty word" }
         if (getMap(mapId) == null) upsertMap(MindMapEntity(id = mapId, title = "LexiForge Studio", updatedAt = clock.millis()))
         val seed = getSeedNode(mapId)
