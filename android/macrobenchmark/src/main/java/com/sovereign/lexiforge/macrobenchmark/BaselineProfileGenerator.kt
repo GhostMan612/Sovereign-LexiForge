@@ -16,7 +16,6 @@
 package com.sovereign.lexiforge.macrobenchmark
 
 import androidx.benchmark.macro.junit4.BaselineProfileRule
-import androidx.benchmark.macro.startActivityAndWait
 import org.junit.Rule
 import org.junit.Test
 

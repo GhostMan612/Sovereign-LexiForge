@@ -56,6 +56,9 @@ cmake = "3.22.1"
 benchmark = "1.5.0"
 # PF-7: androidx.test.ext runner for the @RunWith in :microbenchmark.
 test-ext-junit = "1.2.1"
+# androidx.test:runner carries androidx.test.filters.LargeTest, which
+# test-ext-junit does not re-export on the compile classpath (macrobenchmark).
+test-runner = "1.7.0"
 # PF-5: Macrobenchmark needs UiAutomator (startActivityAndWait) and the
 # target app needs ProfilerInstaller 1.3+ (Macrobenchmark docs, "Set up
 # the app"). uiautomator 2.3.0 / profileinstaller 1.3.1 are the current
@@ -104,6 +107,7 @@ benchmark-junit4 = { group = "androidx.benchmark", name = "benchmark-junit4", ve
 # (same 1.2.4 pin as benchmark-junit4).
 benchmark-macro-junit4 = { group = "androidx.benchmark", name = "benchmark-macro-junit4", version.ref = "benchmark" }
 test-ext-junit = { group = "androidx.test.ext", name = "junit", version.ref = "test-ext-junit" }
+test-runner = { group = "androidx.test", name = "runner", version.ref = "test-runner" }
 # PF-5: UiAutomator (MacrobenchmarkScope.startActivityAndWait) and
 # ProfilerInstaller (target-app dependency, Macrobenchmark docs).
 uiautomator = { group = "androidx.test.uiautomator", name = "uiautomator", version.ref = "uiautomator" }
