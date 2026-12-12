@@ -6,15 +6,20 @@ import org.junit.runner.RunWith
 
 import android.content.Context
 import app.cash.turbine.test
+import com.sovereign.lexiforge.ai.download.DownloadNetworkType
 import com.sovereign.lexiforge.ai.download.DownloadRecord
 import com.sovereign.lexiforge.ai.download.DownloadRetryPolicy
+import com.sovereign.lexiforge.ai.download.DownloadStatus
 import com.sovereign.lexiforge.ai.download.FakeDownloadRecordDao
 import com.sovereign.lexiforge.ai.download.testEngineHostFactory
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import okhttp3.Interceptor
 import okhttp3.ResponseBody
 import okhttp3.mockwebserver.Dispatcher
@@ -1336,5 +1341,118 @@ class LexiconDownloadManagerTest {
     @Test fun `startup sweep tolerates a missing persona dir`() {
         val filesDir = temporary.newFolder("sweep_no_persona")
         assertEquals(0, LexiconDownloadManager.sweepStaleTempFiles(filesDir))
+    }
+
+    // BG-P6: the startup sweep must not destroy the only copy of a verified
+    // download. A reboot between transport commit and install leaves a
+    // COMPLETED row pointing at `lexicon.db.gz.download`; the old
+    // unconditional sweep deleted it and orphaned the row (device finding).
+    @Test fun `startup sweep keeps files a durable row still references`() {
+        val filesDir = temporary.newFolder("sweep_keep")
+        File(filesDir, "lexicon.db.gz.download").writeText("completed transport")
+        File(filesDir, "lexicon.db.download").writeText("gunzip temp")
+        File(filesDir, "lexicon.db.tmp").writeText("seed temp")
+
+        val removed = LexiconDownloadManager.sweepStaleTempFiles(
+            filesDir,
+            keep = setOf("lexicon.db.gz.download", "lexicon.db.tmp"),
+        )
+
+        // The kept download survives; the gunzip temp and the seed temp go.
+        assertEquals(2, removed)
+        assertTrue(File(filesDir, "lexicon.db.gz.download").exists())
+        assertFalse(File(filesDir, "lexicon.db.download").exists())
+        // The bundled-seed temp is always swept, even if a caller names it.
+        assertFalse(File(filesDir, "lexicon.db.tmp").exists())
+    }
+
+    // BG-P6 acceptance (JVM half): a COMPLETED row whose destination survived
+    // reattaches, installs, and is deleted.
+    @Test fun `reattach installs a COMPLETED row whose destination survived`() = runBlocking {
+        val filesDir = temporary.newFolder("reattach_install")
+        createLexiconDb(File(filesDir, "lexicon.db"), tag = "seed-old")
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+        val candidate = temporary.newFile("reattach_new.db")
+        createLexiconDb(candidate, tag = "full-new")
+        val gz = gzipFileBytes(candidate)
+        val destination = File(filesDir, "lexicon.db.gz.download")
+        destination.writeBytes(gz)
+        val dao = FakeDownloadRecordDao()
+        dao.insertDownload(
+            DownloadRecord(
+                id = "row-install",
+                url = "https://example.invalid/lexicon.db.gz",
+                destination = destination.absolutePath,
+                kind = DownloadRecord.KIND_LEXICON,
+                label = "Full Lexicon",
+                ownerKey = LexiconTier.FULL.name,
+                totalBytes = gz.size.toLong(),
+                downloadedBytes = gz.size.toLong(),
+                status = DownloadStatus.COMPLETED,
+                priority = 0,
+                networkType = DownloadNetworkType.ANY,
+                createdAt = 1L,
+            ),
+        )
+        LexiconDownloadManager(
+            context = mockContext(filesDir),
+            repository = repo,
+            freeStorageMb = { 2000L },
+            tierSpecs = mapOf(
+                LexiconTier.FULL to LexiconSourceSpec(
+                    assetUrl = "https://example.invalid/lexicon.db.gz",
+                    expectedCompressedBytes = gz.size.toLong(),
+                    expectedSha256 = sha256(gz),
+                    requiredFreeMb = 2000L,
+                ),
+            ),
+            engineHostFactory = testEngineHostFactory(dao = dao),
+        )
+
+        withTimeout(15_000) {
+            while (dao.getDownload("row-install") != null) delay(25)
+        }
+        assertEquals("full-new", repo.readMeta()["profile"])
+        assertFalse("the install consumes the .gz", destination.exists())
+        repo.invalidate()
+    }
+
+    // BG-P6 acceptance (JVM half): a COMPLETED row whose destination is gone
+    // ends terminal with the row deleted, not an orphan that keeps the UI in a
+    // fake "Downloading" state.
+    @Test fun `reattach drops a COMPLETED row whose destination is gone`() = runBlocking {
+        val filesDir = temporary.newFolder("reattach_orphan")
+        createLexiconDb(File(filesDir, "lexicon.db"), tag = "seed-old")
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+        val dao = FakeDownloadRecordDao()
+        dao.insertDownload(
+            DownloadRecord(
+                id = "row-orphan",
+                url = "https://example.invalid/lexicon.db.gz",
+                destination = File(filesDir, "lexicon.db.gz.download").absolutePath,
+                kind = DownloadRecord.KIND_LEXICON,
+                label = "Full Lexicon",
+                ownerKey = LexiconTier.FULL.name,
+                totalBytes = 10L,
+                downloadedBytes = 10L,
+                status = DownloadStatus.COMPLETED,
+                priority = 0,
+                networkType = DownloadNetworkType.ANY,
+                createdAt = 1L,
+            ),
+        )
+        LexiconDownloadManager(
+            context = mockContext(filesDir),
+            repository = repo,
+            freeStorageMb = { 2000L },
+            engineHostFactory = testEngineHostFactory(dao = dao),
+        )
+
+        withTimeout(15_000) {
+            while (dao.getDownload("row-orphan") != null) delay(25)
+        }
+        // Nothing was installed and nothing was destroyed.
+        assertEquals("seed-old", repo.readMeta()["profile"])
+        repo.invalidate()
     }
 }

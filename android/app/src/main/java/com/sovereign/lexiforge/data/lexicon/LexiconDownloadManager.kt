@@ -30,6 +30,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.File
+import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 
 /** Immutable download specification for a lexicon archive. */
@@ -170,11 +171,8 @@ class LexiconDownloadManager(
          * lexicon download temps (`lexicon.db.gz.download`,
          * `lexicon.db.download`, `lexicon.db.tmp` — the bundled-seed temp
          * in `LexiconRepository.installBundledSeed`). Persona temp files
-         * are deliberately not swept (see below). Called once
-         * from `LexiForgeApp` startup, before any manager is constructed:
-         * the old sweeps lived in manager `init` blocks and only ran when
-         * that manager was (lazily) built, so a never-opened screen meant
-         * a never-swept temp. Returns the number of files removed.
+         * are deliberately not swept (see below). Returns the number of
+         * files removed.
          * Deliberately narrow: `.part` resume state is NEVER swept (see
          * `ModelDownloadManager` init), and real files (`lexicon.db`,
          * `memory.md`) are never touched. Persona temp files are deliberately
@@ -184,14 +182,41 @@ class LexiconDownloadManager(
          * `Files.move` throw `NoSuchFileException`. A stale persona `.tmp`
          * is harmless — the next `atomicWrite` truncates/reuses the same
          * path and its `finally` cleans up its own temps.
+         *
+         * BG-P6: [keep] is the set of file names a durable download row still
+         * references (see [reattachPending]). A kept file is never deleted:
+         * after a reboot between transport commit and install, the COMPLETED
+         * row's `.gz` is the only copy of the verified download, and the old
+         * unconditional sweep destroyed it (device finding, BLU 12 Dec).
+         * `lexicon.db.tmp` is always swept regardless of [keep] — it is the
+         * bundled-seed temp, never resume state.
          */
-        fun sweepStaleTempFiles(filesDir: File): Int {
+        fun sweepStaleTempFiles(filesDir: File, keep: Set<String> = emptySet()): Int {
             var removed = 0
-            listOf("lexicon.db.gz.download", "lexicon.db.download", "lexicon.db.tmp").forEach { name ->
-                if (File(filesDir, name).delete()) removed++
+            // Bundled-seed temp: never resume state, always swept.
+            if (File(filesDir, "lexicon.db.tmp").delete()) removed++
+            listOf("lexicon.db.gz.download", "lexicon.db.download").forEach { name ->
+                if (name !in keep && File(filesDir, name).delete()) removed++
             }
             return removed
         }
+
+        /**
+         * BG-P6: the bundled-seed temp is the only lexicon temp safe to sweep
+         * synchronously at app startup. The download temps are swept by
+         * [reattachPending] instead, with a keep-set read from durable rows,
+         * so a completed-but-not-yet-installed download survives a reboot.
+         */
+        fun sweepBundledSeedTemp(filesDir: File): Boolean =
+            File(filesDir, "lexicon.db.tmp").delete()
+
+        /** BG-P6: statuses whose destination file a durable row still owns. */
+        private val SWEEP_KEEP_STATUSES = setOf(
+            DownloadStatus.QUEUED,
+            DownloadStatus.RUNNING,
+            DownloadStatus.PAUSED,
+            DownloadStatus.COMPLETED,
+        )
     }
 
     private val downloadLock = Mutex()
@@ -401,8 +426,10 @@ class LexiconDownloadManager(
     }
 
     init {
-        File(context.filesDir, "lexicon.db.gz.download").delete()
-        File(context.filesDir, "lexicon.db.download").delete()
+        // BG-P6: no unconditional temp deletes here. reattachPending first
+        // sweeps the lexicon temps with a keep-set of files durable rows
+        // still reference (so a reboot mid-install cannot destroy a verified
+        // download), then resolves every live and COMPLETED row.
         // P4: reattach interrupted downloads (best-effort — Room may be
         // unavailable in unit-test contexts; a failure here must never break
         // construction).
@@ -613,15 +640,29 @@ class LexiconDownloadManager(
 
     /**
      * P4: reattach-on-launch. Live rows are rescheduled when no runner is
-     * running and observed (a COMPLETED row gets its install here; a RUNNING
-     * row's install runs when its transport completes); unreported FAILED
-     * rows surface once as [LexiconDownloadState.Failed] — only when nothing
-     * else is in flight. A foreground download for the same tier reuses the
-     * row and co-observes it; the install is serialized by [downloadLock]
-     * and the second installer sees a missing destination and returns the
-     * already-installed DB.
+     * running and observed; COMPLETED rows are resolved explicitly (see
+     * [installCompletedRow]); unreported FAILED rows surface once as
+     * [LexiconDownloadState.Failed] — only when nothing else is in flight.
+     * A foreground download for the same tier reuses the row and co-observes
+     * it; the install is serialized by [downloadLock] and a second installer
+     * re-checks the destination under the lock.
      */
     private suspend fun reattachPending() {
+        // BG-P6: sweep the lexicon temps, but never a file a durable row
+        // still references. A reboot between transport commit and install
+        // leaves a COMPLETED row whose `.gz` is the only copy of the
+        // verified download; the old unconditional sweep destroyed it and
+        // orphaned the row (device finding, BLU 12 Dec). Rows are read
+        // first, on this IO coroutine, before any reattach/install can
+        // delete one. Best-effort: a sweep failure must never abort the
+        // reattach.
+        runCatching {
+            val keep = host.dao.byKind(DownloadRecord.KIND_LEXICON)
+                .filter { it.status in SWEEP_KEEP_STATUSES }
+                .map { File(it.destination).name }
+                .toSet()
+            sweepStaleTempFiles(context.filesDir, keep)
+        }
         // Q5: the stuck-download watchdog runs BEFORE the reattach
         // reschedule (see [DownloadController.sweepStuck]) — a QUEUED row
         // with no runner anywhere past the give-up is failed here, and a
@@ -647,33 +688,93 @@ class LexiconDownloadManager(
             }
             controller.onFailedEmitted(row.id)
         }
-        result.live.forEach { row ->
-            val launched = downloadScope.launch {
-                val jobContext = coroutineContext
-                runCatching {
-                    val completed = observeUntilTerminal(row.id) { _, _ -> }
-                    val tier = LexiconTier.valueOf(completed.ownerKey)
-                    val spec = tierSpecs[tier] ?: tier.toSourceSpec()
-                    val destination = File(completed.destination)
-                    if (!destination.exists()) return@runCatching
-                    downloadLock.withLock {
-                        installCompressed(
-                            compressedFile = destination,
-                            spec = spec,
-                            onProgress = {},
-                            // Real cancellation gate (was disarmed {}): a
-                            // user cancel/pause cancels this tracked job, and
-                            // the gunzip/swap machinery aborts instead of
-                            // installing after the transport already committed.
-                            checkActive = { jobContext.ensureActive() },
+        result.live.forEach { row -> launchReattachInstall(row.id) }
+        // BG-P6: reattachAll does not surface COMPLETED rows, so a completed
+        // download whose install was interrupted by process death would stay
+        // COMPLETED forever (the device finding: UI stuck at
+        // "Downloading Full… 0%"). Resolve them explicitly.
+        host.dao.byKind(DownloadRecord.KIND_LEXICON)
+            .filter { it.status == DownloadStatus.COMPLETED }
+            .forEach { row -> launchReattachInstall(row.id) }
+    }
+
+    /**
+     * BG-P6: launches a detached install pass for one row id, tracked in
+     * [reattachJobs] so cancel()/pause() can stop it (a reattach-driven
+     * install must not land after the user stopped the download).
+     */
+    private fun launchReattachInstall(id: String) {
+        val launched = downloadScope.launch {
+            val jobContext = coroutineContext
+            runCatching { installCompletedRow(id, jobContext) }
+        }
+        synchronized(jobLock) { reattachJobs += launched }
+        launched.invokeOnCompletion {
+            synchronized(jobLock) { reattachJobs -= launched }
+        }
+    }
+
+    /**
+     * BG-P6: resolves one COMPLETED row. The row is deleted only when it is
+     * truly resolved: after a successful install, when the destination is
+     * already gone (the install consumes the `.gz`, so this is either an
+     * already-installed row or an old sweep's loss), or when the row is
+     * failed with a surfaced error. A missing destination must never leave a
+     * COMPLETED orphan behind.
+     */
+    private suspend fun installCompletedRow(id: String, jobContext: CoroutineContext) {
+        val row = host.dao.getDownload(id) ?: return
+        if (row.status != DownloadStatus.COMPLETED) return
+        val tier = runCatching { LexiconTier.valueOf(row.ownerKey) }.getOrNull()
+        if (tier == null) {
+            // A tier this build no longer offers can never install; resolve
+            // the row instead of leaving it COMPLETED forever.
+            controller.deleteRecord(id)
+            return
+        }
+        val spec = tierSpecs[tier] ?: tier.toSourceSpec()
+        val destination = File(row.destination)
+        downloadLock.withLock {
+            // Re-check under the lock: a foreground or reattach installer
+            // may have consumed the file while this one waited.
+            if (!destination.exists()) {
+                controller.deleteRecord(id)
+                return@withLock
+            }
+            try {
+                installCompressed(
+                    compressedFile = destination,
+                    spec = spec,
+                    onProgress = {},
+                    // Real cancellation gate: a user cancel/pause cancels this
+                    // tracked job, and the gunzip/swap machinery aborts
+                    // instead of installing after the transport committed.
+                    checkActive = { jobContext.ensureActive() },
+                )
+                controller.deleteRecord(id)
+            } catch (e: CancellationException) {
+                // User stop: keep the COMPLETED row and the verified file so
+                // an explicit restart can adopt them (same as the model path).
+                throw e
+            } catch (e: Exception) {
+                // Uninstallable file: drop it so a retry starts clean, fail
+                // the row with the reason (surfaced once), and never leave it
+                // COMPLETED with a dead destination.
+                runCatching { destination.delete() }
+                host.dao.casStatus(
+                    id,
+                    listOf(DownloadStatus.COMPLETED.name),
+                    DownloadStatus.FAILED,
+                    e.message,
+                )
+                synchronized(jobLock) {
+                    if (currentJob?.isActive != true) {
+                        _state.value = LexiconDownloadState.Failed(
+                            e.message ?: "could not install the downloaded lexicon",
                         )
                     }
-                    controller.deleteRecord(completed.id)
                 }
-            }
-            synchronized(jobLock) { reattachJobs += launched }
-            launched.invokeOnCompletion {
-                synchronized(jobLock) { reattachJobs -= launched }
+                controller.onFailedEmitted(id)
             }
         }
     }
