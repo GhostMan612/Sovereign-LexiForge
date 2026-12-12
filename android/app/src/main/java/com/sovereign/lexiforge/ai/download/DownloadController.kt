@@ -109,6 +109,10 @@ class DownloadController(
         if (dao.casStatus(downloadId, REUSABLE_NAMES, DownloadStatus.CANCELLED, CANCELLED_ERROR) == 1) {
             scheduler.cancelRunners(downloadId)
             deletePart(row.destination)
+            // Terminal row: the entry CAS refuses CANCELLED rows, so the
+            // durable mark is no longer needed to stop late registrants —
+            // clear it instead of leaking one entry per user cancel.
+            runs.clearStop(downloadId)
         }
     }
 
@@ -214,6 +218,9 @@ class DownloadController(
 
     suspend fun deleteRecord(downloadId: String) = withContext(io) {
         dao.getDownload(downloadId)?.let { dao.deleteDownload(it) }
+        // Row gone: clear any durable stop mark so it cannot leak (or poison
+        // a future row that happens to reuse this id) — see [cancel].
+        runs.clearStop(downloadId)
     }
 
     private suspend fun insert(request: StartRequest): DownloadRecord =
@@ -237,6 +244,7 @@ class DownloadController(
     private suspend fun retire(row: DownloadRecord) {
         dao.casStatus(row.id, LIVE_NAMES, DownloadStatus.CANCELLED)
         scheduler.cancelRunners(row.id)
+        runs.clearStop(row.id)
     }
 
     private suspend fun deletePart(destination: String) {

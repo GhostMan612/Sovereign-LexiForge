@@ -8,6 +8,7 @@ import com.sovereign.lexiforge.ai.download.DiskFullDuringDownload
 import com.sovereign.lexiforge.ai.download.DownloadNetworkType
 import com.sovereign.lexiforge.ai.download.DownloadRecord
 import com.sovereign.lexiforge.ai.download.DownloadStatus
+import com.sovereign.lexiforge.ai.download.DownloadRuns
 import com.sovereign.lexiforge.ai.download.FakeDownloadRecordDao
 import com.sovereign.lexiforge.ai.download.testEngineHostFactory
 import com.sovereign.lexiforge.data.lexicon.DownloadIntegrity
@@ -709,7 +710,7 @@ class ModelDownloadManagerTest {
         }
         val store = mockk<SharedGgufStore>()
         every { store.hasGrant() } returns true
-        coEvery { store.installVerifiedFile(any(), any(), any()) } returns mockk()
+        coEvery { store.installVerifiedFile(any(), any(), any(), any()) } returns mockk()
         return ModelDownloadManager(
             engineHostFactory = testEngineHostFactory(),
             context = context,
@@ -734,6 +735,59 @@ class ModelDownloadManagerTest {
         val terminal = awaitSharedTerminal(manager)
         assertTrue("Expected DoneShared, got $terminal", terminal is DownloadState.DoneShared)
         assertEquals(GgufTier.LITE.fileName, (terminal as DownloadState.DoneShared).fileName)
+    }
+
+    @Test fun `cancel during shared install keeps row completed and installs nothing`() {
+        // Cancel-intent residual: transport commits (row COMPLETED), then the
+        // install is gated mid-flight; the user cancels; the install must
+        // abort via the checkActive gate instead of landing in the shared
+        // folder, and the COMPLETED row + verified temp file stay for an
+        // explicit restart.
+        val filesDir = temporary.newFolder("model_shared_cancel_install")
+        val cacheDir = temporary.newFolder("model_shared_cancel_cache")
+        val full = DownloadIntegrityTest.ggufBytes(version = 3, tensorCount = 5L, kvCount = 9L, extraBytes = 300_000)
+        val dao = FakeDownloadRecordDao()
+        val runs = DownloadRuns()
+        val installEntered = CountDownLatch(1)
+        val releaseInstall = CountDownLatch(1)
+        val installExited = CountDownLatch(1)
+        val context = mockk<Context>().apply {
+            every { this@apply.filesDir } returns filesDir
+            every { this@apply.cacheDir } returns cacheDir
+        }
+        val store = mockk<SharedGgufStore>()
+        every { store.hasGrant() } returns true
+        coEvery { store.installVerifiedFile(any(), any(), any(), any()) } coAnswers {
+            installEntered.countDown()
+            try {
+                releaseInstall.await(10, TimeUnit.SECONDS)
+                val checkActive = arg<() -> Unit>(3)
+                checkActive.invoke()
+                mockk()
+            } finally {
+                installExited.countDown()
+            }
+        }
+        val manager = ModelDownloadManager(
+            engineHostFactory = testEngineHostFactory(dao = dao, runs = runs),
+            context = context,
+            client = rangeClient(full),
+            freeStorageMb = { 10_000L },
+            expectedBytesForTier = { full.size.toLong() },
+            expectedSha256ForTier = { sha256Hex(full) },
+            sharedStore = store,
+            isNetworkMetered = { false },
+        )
+        manager.downloadShared(GgufTier.LITE)
+        assertTrue("install never entered", installEntered.await(10, TimeUnit.SECONDS))
+        manager.cancel()
+        releaseInstall.countDown()
+        assertTrue("install never exited", installExited.await(10, TimeUnit.SECONDS))
+        val terminal = awaitSharedTerminal(manager)
+        assertTrue("Expected Cancelled, got $terminal", terminal is DownloadState.Cancelled)
+        val row = runBlocking { dao.byKind(DownloadRecord.KIND_MODEL) }.single()
+        assertEquals(DownloadStatus.COMPLETED, row.status)
+        assertTrue("verified temp file must survive for an explicit restart", File(row.destination).exists())
     }
 
     @Test fun `downloadShared adopts a pre-LA-P2 tmp as the part`() {

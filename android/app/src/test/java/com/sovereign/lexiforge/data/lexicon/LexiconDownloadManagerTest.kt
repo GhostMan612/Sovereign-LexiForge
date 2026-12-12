@@ -5,11 +5,14 @@ package com.sovereign.lexiforge.data.lexicon
 
 import android.content.Context
 import app.cash.turbine.test
+import com.sovereign.lexiforge.ai.download.DownloadRecord
 import com.sovereign.lexiforge.ai.download.DownloadRetryPolicy
+import com.sovereign.lexiforge.ai.download.FakeDownloadRecordDao
 import com.sovereign.lexiforge.ai.download.testEngineHostFactory
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okhttp3.Interceptor
 import okhttp3.ResponseBody
@@ -1156,6 +1159,74 @@ class LexiconDownloadManagerTest {
                     releaseStream.countDown()
                 }
             }
+        }
+        repo.invalidate()
+    }
+
+    @Test fun `pause during startup keeps the row paused and never hits the network`() = runTest {
+        // Cancel-intent residual: pause() used to read job/id under separate
+        // locks and record nothing when the row id was not yet published, so
+        // a pause in the startup window was dropped and the row later
+        // resurfaced as a QUEUED zombie on reattach. Deterministic gate: the
+        // fake DAO blocks its first byDestination call (inside
+        // controller.start, on the IO thread) until the test has issued
+        // pause(), which must land in pausePending and be honoured by the
+        // onRowReady callback before the runner is scheduled.
+        val filesDir = temporary.newFolder("files_pause_startup")
+        createLexiconDb(File(filesDir, "lexicon.db"), tag = "good-seed")
+        val repo = LexiconRepository(mockContext(filesDir), jdbcSqliteOpener())
+
+        val candidate = temporary.newFile("pause.db")
+        createLexiconDb(candidate, tag = "pause-new")
+        val gzBytes = gzipFileBytes(candidate)
+
+        val daoEntered = CountDownLatch(1)
+        val releaseDao = CountDownLatch(1)
+        val gatedDao = object : FakeDownloadRecordDao() {
+            override suspend fun byDestination(destination: String): List<DownloadRecord> {
+                daoEntered.countDown()
+                releaseDao.await(10, TimeUnit.SECONDS)
+                return super.byDestination(destination)
+            }
+        }
+
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(Buffer().write(gzBytes)))
+            val manager = LexiconDownloadManager(
+                engineHostFactory = testEngineHostFactory(dao = gatedDao),
+                context = mockContext(filesDir),
+                repository = repo,
+                tierSpecs = mapOf(
+                    LexiconTier.SLIM to LexiconSourceSpec(
+                        assetUrl = server.url("/lexicon_slim.db.gz").toString(),
+                        expectedCompressedBytes = gzBytes.size.toLong(),
+                        expectedSha256 = sha256(gzBytes),
+                        requiredFreeMb = LexiconTier.SLIM.requiredFreeMb,
+                    ),
+                ),
+                downloadScope = backgroundScope,
+            )
+            val job = manager.downloadAsync(LexiconTier.SLIM)
+            runCurrent()
+            assertTrue("start never reached the DAO gate", daoEntered.await(10, TimeUnit.SECONDS))
+            manager.pause()
+            releaseDao.countDown()
+            job.join()
+            runCurrent()
+            assertEquals(0, server.requestCount)
+            assertEquals("good-seed", repo.readMeta()["profile"])
+            assertTrue(
+                "Expected Cancelled state after startup pause, got ${manager.state.value}",
+                manager.state.value is LexiconDownloadState.Cancelled,
+            )
+
+            // The pending pause was for that generation only: an explicit
+            // fresh start downloads normally.
+            val retry = manager.downloadAsync(LexiconTier.SLIM)
+            retry.join()
+            runCurrent()
+            assertEquals("pause-new", repo.readMeta()["profile"])
+            assertEquals(1, server.requestCount)
         }
         repo.invalidate()
     }

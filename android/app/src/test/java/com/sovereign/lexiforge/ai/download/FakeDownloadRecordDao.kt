@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-class FakeDownloadRecordDao : DownloadRecordDao {
+open class FakeDownloadRecordDao : DownloadRecordDao {
     private val lock = Mutex()
     private val rows = MutableStateFlow<Map<String, DownloadRecord>>(emptyMap())
 

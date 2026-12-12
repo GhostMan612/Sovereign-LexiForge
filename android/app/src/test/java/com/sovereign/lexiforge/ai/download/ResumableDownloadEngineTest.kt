@@ -133,6 +133,23 @@ class ResumableDownloadEngineTest {
     }
 
     @Test
+    fun `adopt honours a durable stop mark and does not complete`() = runTest {
+        // Cancel-intent residual: a runner registering after the user's stop
+        // starts stopped (durable mark) — adopt must not complete from the
+        // pre-existing verified file, or the cancel is silently outrun.
+        val dest = tempFolder.newFile("file.bin")
+        dest.writeBytes(content)
+        val server = FakeRangeServer(content)
+        dao.insertDownload(row(dest))
+        runs.stop("dl-1")
+        val outcome = runEngine(engine(server))
+        assertEquals(ResumableDownloadEngine.Outcome.RESCHEDULE, outcome)
+        assertEquals(DownloadStatus.QUEUED, dao.getDownload("dl-1")!!.status)
+        assertEquals(0, server.requests)
+        assertEquals(content.toList(), dest.readBytes().toList())
+    }
+
+    @Test
     fun `adopt with a bad SHA downloads fresh and replaces the file`() = runTest {
         val dest = tempFolder.newFile("file.bin")
         dest.writeBytes(ByteArray(content.size) { 0x41 })

@@ -196,6 +196,27 @@ class DownloadControllerTest {
     }
 
     @Test
+    fun `cancel and deleteRecord clear the durable stop mark`() = runTest {
+        val dest = tempFolder.newFile("file.bin").also { it.delete() }
+        val server = FakeRangeServer(content)
+        val ctrl = controller(server)
+        val id = ctrl.start(request(dest))
+        runs.stop(id)
+        assertTrue(runs.isStopped(id))
+        ctrl.cancel(id)
+        assertEquals(DownloadStatus.CANCELLED, dao.getDownload(id)!!.status)
+        assertFalse(runs.isStopped(id))
+
+        val dest2 = tempFolder.newFile("file2.bin").also { it.delete() }
+        val id2 = ctrl.start(request(dest2))
+        runs.stop(id2)
+        assertTrue(runs.isStopped(id2))
+        ctrl.deleteRecord(id2)
+        assertEquals(null, dao.getDownload(id2))
+        assertFalse(runs.isStopped(id2))
+    }
+
+    @Test
     fun `retry after a failure requeues and completes`() = runTest {
         val dest = tempFolder.newFile("file.bin").also { it.delete() }
         val server = FakeRangeServer(content, failFirst = 1, failCode = 404)

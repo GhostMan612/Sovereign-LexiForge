@@ -221,11 +221,23 @@ class LexiconDownloadManager(
      * [downloadAsync], so a stale flag can never cancel a fresh download.
      */
     private var cancelPending = false
+    /**
+     * Pause counterpart of [cancelPending]: a pause() that lands while the
+     * job is still starting (row not yet published) records here and the
+     * start callback in [downloadSpec] honors it as soon as the row exists,
+     * before the runner is scheduled. Guarded by [jobLock]; cleared only
+     * when a NEW job actually starts in [downloadAsync].
+     */
+    private var pausePending = false
     /** Row ids with a claiming observer. A foreground download may
      * co-observe a row a reattach observer claimed (see
      * [observeUntilTerminal]) — the claim only records who marks a
      * failure reported. */
     private val observedIds = mutableSetOf<String>()
+    /** Reattach install jobs launched detached by [reattachPending].
+     * Guarded by jobLock; cancel()/pause() cancel them so a reattach-driven
+     * install cannot land after the user stopped the download. */
+    private val reattachJobs = mutableSetOf<Job>()
 
     /**
      * Starts a download on the app-scoped job; survives sheet dismissal and rotation.
@@ -237,11 +249,15 @@ class LexiconDownloadManager(
      */
     fun downloadAsync(tier: LexiconTier): Job {
         synchronized(jobLock) {
-            // Turn 4: a new generation starts with no pending cancel (see
-            // [cancelPending] — a cancel recorded for the previous
-            // generation must not cancel this one).
-            cancelPending = false
             currentJob?.takeIf { it.isActive }?.let { return it }
+            // Turn 4: a new generation starts with no pending cancel/pause
+            // (see [cancelPending]/[pausePending] — a stop recorded for the
+            // previous generation must not cancel this one). Cleared only
+            // here, past the coalesce return above: clearing before it would
+            // erase a pending stop recorded for the still-active job when a
+            // second downloadAsync tap lands during its startup window.
+            cancelPending = false
+            pausePending = false
             // LAZY start: the job must be registered as current BEFORE its
             // body runs, or its first publish (via publishIfCurrent) would
             // be suppressed as "not current" on a fast (mock) client.
@@ -318,11 +334,16 @@ class LexiconDownloadManager(
         // callback honors it). A split read could miss both.
         val job: Job?
         val id: String?
+        val reattachSnapshot: List<Job>
         synchronized(jobLock) {
             job = currentJob
             id = currentDownloadId
             if (id == null && job != null && job.isActive) cancelPending = true
+            reattachSnapshot = reattachJobs.toList()
         }
+        // Reattach installs are detached from the foreground job; cancel them
+        // too so no reattach-driven swap lands after this cancel.
+        reattachSnapshot.forEach { it.cancel() }
         if (job == null) return
         // Synchronous stop first: the async controller.cancel below may land after a held response arrives.
         stopEngineNow(id)
@@ -339,8 +360,22 @@ class LexiconDownloadManager(
 
     /** P4: pause the in-flight download — the `.part` is kept for resume via [resume]. */
     fun pause() {
-        val job = synchronized(jobLock) { currentJob } ?: return
-        val id = synchronized(jobLock) { currentDownloadId }
+        // Mirror [cancel]: read the id/job and record a pending pause
+        // atomically under jobLock, so a pause during the startup window
+        // (row not yet published) is honored by the start callback instead
+        // of being dropped and leaving a QUEUED zombie row that resurrects
+        // on the next reattach.
+        val job: Job?
+        val id: String?
+        val reattachSnapshot: List<Job>
+        synchronized(jobLock) {
+            job = currentJob
+            id = currentDownloadId
+            if (id == null && job != null && job.isActive) pausePending = true
+            reattachSnapshot = reattachJobs.toList()
+        }
+        reattachSnapshot.forEach { it.cancel() }
+        if (job == null) return
         // Synchronous stop first, same race as [cancel].
         stopEngineNow(id)
         if (id != null) downloadScope.launch { runCatching { controller.pause(id) } }
@@ -435,6 +470,10 @@ class LexiconDownloadManager(
                                 cancelPending = false
                                 stopEngineNow(rowId)
                                 downloadScope.launch { runCatching { controller.cancel(rowId) } }
+                            } else if (pausePending) {
+                                pausePending = false
+                                stopEngineNow(rowId)
+                                downloadScope.launch { runCatching { controller.pause(rowId) } }
                             }
                         }
                     },
@@ -607,7 +646,8 @@ class LexiconDownloadManager(
             controller.onFailedEmitted(row.id)
         }
         result.live.forEach { row ->
-            downloadScope.launch {
+            val launched = downloadScope.launch {
+                val jobContext = coroutineContext
                 runCatching {
                     val completed = observeUntilTerminal(row.id) { _, _ -> }
                     val tier = LexiconTier.valueOf(completed.ownerKey)
@@ -619,11 +659,19 @@ class LexiconDownloadManager(
                             compressedFile = destination,
                             spec = spec,
                             onProgress = {},
-                            checkActive = {},
+                            // Real cancellation gate (was disarmed {}): a
+                            // user cancel/pause cancels this tracked job, and
+                            // the gunzip/swap machinery aborts instead of
+                            // installing after the transport already committed.
+                            checkActive = { jobContext.ensureActive() },
                         )
                     }
                     controller.deleteRecord(completed.id)
                 }
+            }
+            synchronized(jobLock) { reattachJobs += launched }
+            launched.invokeOnCompletion {
+                synchronized(jobLock) { reattachJobs -= launched }
             }
         }
     }
