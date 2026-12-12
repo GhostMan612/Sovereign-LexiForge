@@ -1,17 +1,20 @@
-# REPO_STATE — Sovereign-LexiForge (updated 8 Dec 2026)
+# REPO_STATE — Sovereign-LexiForge (updated 12 Dec 2026)
 
 Offline Android etymology app (Kotlin, GGUF local-AI engine, ETL-built
-lexicon). State as of 8 Dec 2026, after the fleet-order reconciliation
-Turn 4 (Glenn, 8 Dec ~02:18 CST: "fully reconcile, fix as much
-as you can, merge green PRs, spec the rest; code work, not docs-only").
+lexicon). State as of 12 Dec 2026, after the post-Turn-5 session
+(8–12 Dec): H7 CI build/lint job, download cancel-residuals, Windows
+test parity, Room schema commit, mic-FGS removal, lexicon scan batch,
+CI flake hardening, and the first device verification of a post-Dec-5
+build — which caught a launch crash loop (see Post-Turn-5 below).
 
 ## Head
-- **Main:** `d60d97ad` — "C2-B22: licensing + multimedia chunk 1 —
-  LC/MC/MM rows (rebase onto main 4331b410) (#208)" (8 Dec 2026,
-  14:46:29Z / ~08:46 CST).
-- **Default branch:** `main`. Main CI (etl-tests + android-unit-tests)
-  green on the head (Turn-4 merge run verified each head green before
-  merging; see the Turn-4 merge table below).
+- **Main:** `006e3306` — "fix(studio): run PRAGMA block via query() in
+  Room onOpen (device crash loop) (#241)" (12 Dec 2026). This refresh
+  commit sits directly on top; per the Turn-5 convention it names its
+  parent head.
+- **Default branch:** `main`. Main CI green on the head with all three
+  jobs (`etl-tests`, `android-unit-tests`, `android-build-and-lint`
+  since #232).
 
 ## Reconciliation runs (6–8 Dec 2026, under the standing mandate)
 Main `b567d13` → `1f78dccf` (6–7 Dec) → `efb3940d` (#178 Python 10-pack
@@ -121,6 +124,36 @@ commits. The full Turn-4 log was re-verified live against main on
   laptop crew: Lexicon pause() startup race, cancel during the single
   renameTo syscall, pre-cancel commit via reattach observer, one mark
   leak.
+- **Post-Turn-5 session (8–12 Dec):** #228 CI Python 3.11→3.12 + #210
+  numpy 2.5.5 merged; #230 Logseq backlinks (L3); #233 splash-theme
+  revert; #234 license attributions; #232 H7 `android-build-and-lint`
+  job (assembleDebug incl. native CMake/llama.cpp FetchContent build,
+  lintDebug, assembleDebugAndroidTest, lint artifact upload) — its
+  local pre-flight immediately found two real breakages unit-test-only
+  CI had merged green: `CMakeLists.txt` unparseable since the LC-P7
+  SPDX sweep (#88, `//` comments) and 6 lint errors (fixed:
+  RUN_USER_INITIATED_JOBS, `tools:targetApi`, targeted NewApi
+  suppressions); #235 download cancel-intent residuals (lexicon
+  pausePending, adopt stop gate, move-window recheck, install-phase
+  checkActive gates, reattach tracking, stop-mark leak); #236
+  SharedGgufStore staged publish + capped index reads + writeIndex
+  restore; #237 mic FGS REMOVED under ratified foreground-only scope
+  (P15 note addendum — the service leaked after every turn and
+  `onPause` defeated it anyway); #238/#240 CI flake hardening
+  (awaitTerminal 5s→30s; Robolectric android-all pre-warm via the
+  Google Maven mirror after repo1 HTTP 429 killed a main run); #239
+  lexicon scan batch (indexed fan-out range net replacing the
+  UPPER-LIKE scan, clamped limits, quarantine `invalidateLocked`, NFC
+  gaps across app/Studio/ETL); #231 Windows parity (engine
+  `Files.move` replace, ETL utf-8 + close-before-unlink in prod
+  builders, Room `schemas/1.json` committed — identity hash
+  `99fdb916…` identical to Dec 5 across the Room 2.6.1→2.8.5 bump);
+  #241 studio PRAGMA callback crash-loop found by WO-3 device
+  verification (execSQL on row-returning pragmas; Robolectric shadows
+  masked it) — first device installs of post-Dec-5 code: Moto + BLU
+  launch/splash/backlinks/voice/settings/download end-to-end verified,
+  all user data preserved (BLU lexicon now Slim 175,679 words via the
+  download smoke test).
 - **Turn 3, verified already-closed / no-PR (no PR):** B08 (0 rows
   buildable; 15 closed on live main) and B11 (0 rows buildable; 6
   closed; GX-m15 16 KB gate wiring is B05, workflow-scope). B01
@@ -137,7 +170,7 @@ commits. The full Turn-4 log was re-verified live against main on
   B05 (ci.yml, 31 rows) is workflow-scope — Glenn's browser/laptop
   apply, not a VM PR.
 
-## Current pins (verified on live main d60d97ad, 8 Dec ~08:51 CST)
+## Current pins (verified on live main 006e3306, 12 Dec 2026)
 - Room **2.8.5**, Kotlin **2.2.10**, KSP **2.2.10-2.0.2**,
   AGP **8.7.3**, Compose BOM **2025.01.00**, NDK **27.0.12077973**,
   coroutines **1.11.0** (bumped 1.9.0→1.11.0 by #216, Turn 4),
@@ -147,8 +180,10 @@ commits. The full Turn-4 log was re-verified live against main on
   via the live tree).
   llama.cpp pinned by full commit SHA `b1b770d90d94cad9e9ea5b993bdbc383a522fb28`
   (`CMakeLists.txt:19`); fetch-shape proof is the laptop assembleDebug leg.
-- `android/app/schemas/1.json` still does NOT exist on main
-  (404, verified live — exportSchema=true is on; K6 laptop step open).
+- `android/app/schemas/1.json` COMMITTED on main since #231 (identity hash
+  `99fdb9161e89dd9578c7c2027e68ef65` at `006e3306` — identical to the Dec 5
+  generated hash across the Room 2.6.1→2.8.5 bump; K6 commit half done,
+  MigrationTestHelper/upgrade test still owed before any v2 bump).
 - Main still NOT branch-protected (404, verified live 8 Dec 2026).
 - GGUF canonical: Documents/.Sovereign_GGUFs (verified Turn 1, no drift,
   D1–D14 all spot-checked). Open decision: catalog still lists Qwen2.5
@@ -159,9 +194,7 @@ commits. The full Turn-4 log was re-verified live against main on
 - **Brain re-check (Turn 4, verified live 8 Dec):**
   NEEDS-UPDATE, zero placements. Drive 65 items = 64 sets + 1 zip,
   byte-identical to Turn 1. 38 Drive sets not on main; none belongs.
-  LX-5 pins closed (see above). LX-4a CI half still open (ci.yml has
-  only etl-tests + android-unit-tests, no `check_16kb` step;
-  workflow-scope). QA D15 ledger adopted as spec in
+  LX-5 pins closed (see above). LX-4a CI half still open (ci.yml now also runs `android-build-and-lint` since #232 but still no `check_16kb` step; workflow-scope). QA D15 ledger adopted as spec in
   `docs/qa/README.md`, still unpopulated (`docs/qa/runs/` holds only
   `.gitkeep`). Local AI book still stale, held (Ollama 11434 vs 11450,
   nomic 384d vs 768d, n_threads 4 vs 2; no corrected version on Drive).
@@ -182,15 +215,20 @@ commits. The full Turn-4 log was re-verified live against main on
   startup race, cancel during the single renameTo syscall, pre-cancel
   commit via reattach observer, one mark leak.
 
-## Open pull requests: 11 (heads verified live 8 Dec ~08:51 CST)
+## Open pull requests: 2 (verified live 12 Dec 2026)
 | PR | What | State |
 |----|------|-------|
-| #215 | Dependabot: benchmark 1.2.4→1.5.0 | Non-draft, head `bf377aac` (rebased by the parallel Turn-5 worker during this refresh — was `b84dbc54` at 08:51 CST, moved 14:50:45Z; mergeable clean). Turn-5 re-run + merge is that worker's job — **do NOT touch**. If it merges after this refresh is placed, this file is one step stale on that item only; the next refresh catches up. |
-| #223 | Spec: Robolectric-safe approach for X-m16 startup persona I/O off Main (decision-grade) | Draft, head `a0220e9e`. Root cause corrected: file race, not Robolectric incompatibility (sweepStaleTempFiles deletes persona/*.tmp mid-atomicWrite → NoSuchFileException → onCreate throws; also exists on a real device on first launch after install/Clear Data). Options A lazy-after-startup holder, B remove the race + re-apply deferred pattern RECOMMENDED, C measure and close. Glenn's call. NOT merged. |
-| #198 | C2-B07: startup persona/settings I/O off Main (X-m16) | Draft, head `b870be80`, mergeable clean / UNSTABLE. Comment-only documentation; 0 rows built. The P9-deferred pattern was attempted and REVERTED — it broke CI (every Application-touching Robolectric test failed, `NoSuchFileException`; 3/3 behavioral runs red). Do NOT re-attempt the deferred pattern for `PersonaMemoryStore` or the DataStore first read during `Application.onCreate`. X-m16 stays open for a Robolectric-safe approach (laptop/Glenn's call). Do NOT merge. |
-| #165 | docs(state): VM state handoff — REPO_STATE refresh + audit/REA/GGUF state | Draft, do NOT merge (explicit instruction). Head `69055267`, branch `docs/state-handoff-2026-12-07`. **Dormant/stale:** created_at == updated_at == 2026-12-08T01:09:02Z (zero activity since creation), no commits since 01:06 CST 8 Dec, its REPO_STATE names main `1f78dccf` (7 Dec), branch is 54 behind / 1 ahead of live main (diverged). This Turn-5 refresh supersedes only its REPO_STATE portion; #165 itself is untouched and stays open. |
+| #223 | Spec: Robolectric-safe approach for X-m16 startup persona I/O off Main (decision-grade) | Draft, head `a0220e9e`. Root cause corrected: file race, not Robolectric incompatibility (sweepStaleTempFiles deletes persona/*.tmp mid-atomicWrite → NoSuchFileException → onCreate throws). The 8 Dec audit proved the non-deferred main path never hits it today (sweep runs sequentially before first store touch) — the hazard is latent if deferred construction lands without removing the sweep. Options A lazy-after-startup holder, B remove the race + re-apply deferred pattern RECOMMENDED, C measure and close. Glenn's call. NOT merged. |
 | #100 | LV-P1 license & SBOM gate (staging doc) | Draft, head `2714b7df`. CI green on head at last check; gated on Glenn's D3 call (adoption order) + browser/laptop apply of the workflow file. Do not touch. |
-| #206–#213 | Dependabot bumps (7 remaining, all non-draft, held) | #206 setup-python 5→7 (`0ebeb733`); #207 gradle/actions 4→6 (`8f8c2866`); #209 android-actions/setup-android 3→4 (`aa7960e4`); #210 numpy 2.4.6→2.5.5 (`caa0ffdc` — needs Python ≥3.12 vs older CI Python; Glenn's call: bump CI Python or pin numpy ≤2.4.6); #211 actions/checkout 4→7 (`3b9807e9`); #212 com.android.application 8.7.3→9.5.3 (`4da56f74`) — **major bump touching the deliberate AGP pin; evaluate, don't blind-merge** (needs Gradle 9.6.0 vs current 8.9; Glenn's call on the PB-M2 cascade); #213 setup-java 4→6 (`c18bebed`). #214, #216, #217 merged in Turn 4. Check CI on each head; merge the green+clean minor/patch bumps under the standing rule; hold the majors for Glenn's call. |
+
+Closed since Turn 5: #215 merged (benchmark 1.5.0); Dependabot
+#206/#207/#209/#211/#213 merged 8 Dec (after branch updates; #211 needed a
+local ci.yml conflict resolution), #210 merged behind #228's Python 3.12
+bump, #212 closed-deferred (AGP 9.x/Gradle 9.6 → dedicated major-upgrade
+PR); #198 closed 12 Dec (broken deferred pattern, superseded by #223);
+#165 closed 12 Dec (superseded by main REPO_STATE refreshes). Merged
+8–12 Dec also: #228, #230, #232, #233, #234, #235, #236, #237, #238, #239,
+#240, #241 (see Post-Turn-5 session above).
 
 ## Open issues: 0
 No open issues (verified live — the issues endpoint returns only the
@@ -202,10 +240,9 @@ open PRs, no non-PR issues).
   commercial distribution); D3 LV-P1 adoption order; OE-D5
   phonetics-dedupe rebuild/re-release (Option A recommended); R2
   onStop-release of the GGUF engine (Option A recommended); BG-D1
-  vehicle pick (evaluation recommends UDT); BG-P6 durable half (K6
-  gate + reboot-survival call); SE-T2 D7 (commission a fresh SE-T2
+  vehicle pick (evaluation recommends UDT); BG-P6 durable half (schema JSON committed #231; reboot-survival call remains); SE-T2 D7 (commission a fresh SE-T2
   track or explicitly defer — never re-create the removed track);
-  MM-P1 + AU-P1 ratification; GGUF catalog vs spec §1 (recommendation
+  MM-P1 ratification (AU-P1 DONE: foreground-only ratified, mic FGS removed #237); GGUF catalog vs spec §1 (recommendation
   1 or 3, see above); lexicon no-callTimeout rationale (keep vs
   reverse); model-client callTimeout (one-liner if wanted, with
   DownloadRetryPolicy verification owed); JVM shuffle route (S12 —
@@ -214,34 +251,36 @@ open PRs, no non-PR issues).
   (needs qualified review); D8 AboutLibraries order; D10
   SBOM-per-release order (gated on D3/#100); D11 monetization shape
   (gates PB-P9/PB-P10; interacts with LC-D1); KG D1 sqlite-vec+RRF;
-  P15 / AU-P1 background listening ((a) foreground-only + scope note
-  — ratify and close); SW-D1/D2/D3, OE-M3, R6, S7, MC-9, P13, R3
+  SW-D1/D2/D3, OE-M3, R6, S7, MC-9, P13, R3
   (ratify only, built); PF-M11 onStop release (R2 spec — Glenn's
-  decision); D3 Room migration options (PF-m14, SQ-m5, SQ-m12
-  remainder); KG-M8 db_size_bytes hard cap number (needs Glenn's
+  decision); D3 Room migration infra for the NEXT version bump (v1 schema JSON committed #231, hash unchanged across Room 2.6.1→2.8.5; MigrationTestHelper/upgrade test still owed); KG-M8 db_size_bytes hard cap number (needs Glenn's
   release-size number); SE-M3 key custody + export design (SQLCipher
   needs key-custody design + migration); PB-P2 release gate +
-  PB-D1/PB-D2/PB-D4; Dependabot AGP 9.5.3 major bump (#212 —
-  evaluate, don't blind-merge).
-- **Turn 5 queue (VM-doable):** (1) #215 — benchmark re-run + merge,
-  owned by the parallel Turn-5 worker (do NOT touch); (2) evaluate
-  Dependabot #206–#213 (see table; #210 numpy and #212 AGP are
-  Glenn's calls); (3) #223 / X-m16 — Glenn's call on options A/B/C
-  (deferred pattern proven broken; do NOT re-attempt); (4) #198 —
-  stays open, unbuildable, do NOT merge; (5) final VM-doable sweep
-  (Turn 5). Audits #24–#30 sweep DONE in Turn 4 (#225; #25 BU-M1
-  still open; #29 4 items moot — D15 resolved by #83's Phase 3
-  override, do not relitigate; Tier-3 specs in
-  turn-4/audits-24-30/TRIAGE-24-30.md).
+  PB-D1/PB-D2/PB-D4; AGP 9.x/Gradle 9.6 dedicated major-upgrade PR (#212 closed-deferred 8 Dec; not a Dependabot bump).
+- **Post-Turn-5 queue status (12 Dec):** DONE — #215 merged; Dependabot
+  #206–#213 resolved (#210 behind #228's Python 3.12; #212
+  closed-deferred); #198/#165 closed as superseded. Remaining:
+  WO-5 X-m16 (Glenn's pick from #223; spec recommends Option B);
+  WO-6 OE-D5 dedupe rebuild (Glenn's Option A go-ahead); WO-7 workflow
+  applies (GC-P1 trigger patch + asset-pin weekly check + LX-4a 16 KB
+  gate wiring); device legs in the laptop spec below. Audits #24–#30
+  sweep DONE in Turn 4 (#225; #25 BU-M1 still open; #29 4 items moot —
+  D15 resolved by #83's Phase 3 override, do not relitigate; Tier-3
+  specs in turn-4/audits-24-30/TRIAGE-24-30.md).
 - **Laptop / local-model spec:** `audit-2026-12-04/laptop-reconciliation-spec-2026-12-05.md`
   §10 (7 Dec 2026 addendum) — device legs, laptop-only builds, and
-  workflow applies. Device legs include GGUF D1–D9, #58 §2.1 native
-  assemble/device check, K6 `schemas/1.json` commit + Moto G PRAGMA
-  read, AU-P2 legs, BG-P1 shedding ladder, BG-P3 device leg, S9 first
-  smoke.sh + am-kill runs, mic FGS device leg (new, Turn 3 B09).
-  Workflow applies (Glenn's browser / workflow-scoped token) remain
-  the single biggest unblocker, including the GC-P1 trigger fix, the
-  SE-P2 16 KB readelf gate (LX-4a CI half), B05 ci.yml (31 rows), and
+  workflow applies. Device legs done: #58 §2.1 native assemble/device check (H7 #232 +
+  WO-3 device verification 12 Dec), K6 `schemas/1.json` commit (#231)
+  + Moto G PRAGMA read (WO-3 — found and fixed the studio PRAGMA
+  crash-loop #241), mic FGS leg MOOT (service removed #237). Still
+  open: GGUF D1–D9, AU-P2 legs, BG-P1 shedding ladder, BG-P3 device
+  leg, S9 first smoke.sh + am-kill runs. 
+  Workflow applies remaining (Glenn's browser / workflow-scoped token, or
+  an authorized PR per the H7 precedent): the GC-P1 trigger fix
+  (`docs/specs/gc-p1-ci-trigger.patch`, applies cleanly), the weekly
+  asset-pin check from the untracked `.github/workflows/ci-workflow.patch`
+  (its assemble/lint half was subsumed by H7 #232), the SE-P2 16 KB
+  readelf gate (LX-4a CI half), the B05 ci.yml remainder (31 rows), and
   GX-m15 16 KB gate wiring.
 - **Next wave's backlog:** the C2 bulk backlog (342 rows, 128 major /
   209 minor / 5 process) grouped into 20 file-first batch PRs in
