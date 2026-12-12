@@ -58,7 +58,15 @@ abstract class StudioDatabase : RoomDatabase() {
         fun studioCallback(): RoomDatabase.Callback = object : RoomDatabase.Callback() {
             override fun onOpen(db: SupportSQLiteDatabase) {
                 super.onOpen(db)
-                PRAGMA_STATEMENTS.forEach { db.execSQL(it) }
+                // Every PRAGMA setter returns a row (the new value), and the
+                // framework SQLite driver rejects result-returning statements
+                // via execSQL ("Queries can be performed using SQLiteDatabase
+                // query or rawQuery methods only") — crashed every launch on
+                // device while Robolectric/JVM shadows accepted execSQL.
+                // query() executes the pragma and returns its result row.
+                PRAGMA_STATEMENTS.forEach { statement ->
+                    db.query(statement).use { cursor -> cursor.moveToFirst() }
+                }
             }
         }
 
