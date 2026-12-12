@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai
+import org.junit.runner.RunWith
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -16,6 +17,7 @@ import org.junit.Test
  * free-space reading only run on a device (see
  * docs/shared-gguf-store-device-checks.md).
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class MissingModelScanTest {
 
     /** Moto G 2025 profile: 4 GB total, 2 GB available. */

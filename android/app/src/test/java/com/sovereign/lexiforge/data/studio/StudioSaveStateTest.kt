@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.data.studio
+import org.junit.runner.RunWith
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,6 +15,7 @@ import org.junit.Test
  * collections (`StudioCollectionSaveState`). Pure JVM: the machine is plain
  * Kotlin, no Room, no Robolectric.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class StudioSaveStateTest {
 
     @Test

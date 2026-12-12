@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.voice
+import org.junit.runner.RunWith
 
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -25,6 +26,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class AndroidVoiceInputEngineTest {
 
     @Test fun `mapSpeechError produces human-readable copy without raw STT error code`() {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai.download
+import org.junit.runner.RunWith
 
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
@@ -26,6 +27,7 @@ import java.security.MessageDigest
  * (DownloadRetryPolicyTest) — an engine-level stall needs a body whose
  * read() blocks, which would block the test dispatcher.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class ResumableDownloadEngineTest {
 
     @get:Rule

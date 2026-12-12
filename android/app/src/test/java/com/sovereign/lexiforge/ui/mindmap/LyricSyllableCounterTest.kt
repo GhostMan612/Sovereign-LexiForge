@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ui.mindmap
+import org.junit.runner.RunWith
 
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.Locale
 
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class LyricSyllableCounterTest {
     @Test fun `dictionary syllables are not word counts`() {
         val counts = mapOf("melancholy" to 4, "petrichor" to 3)

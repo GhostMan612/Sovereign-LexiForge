@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai
+import org.junit.runner.RunWith
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -9,6 +10,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** C2-B14 (MB-m5): the secret scrubber for model-bound prompt assembly. */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class SecretScrubberTest {
     @Test fun `ordinary tool output passes through untouched`() {
         val text = "ok: melancholy (adj, 4 syl): a gloomy mood | etym: From Greek melas, black, and khole, bile."

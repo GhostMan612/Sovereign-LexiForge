@@ -60,8 +60,8 @@ import java.io.IOException
  * through), so cancelling it would poison every later instance, which
  * would be born with a cancelled scope.
  */
-@RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
+@RunWith(RobolectricTestRunner::class)
 class AiSettingsTest {
     private lateinit var context: Context
     private val secrets = mockk<ApiKeyStore>()

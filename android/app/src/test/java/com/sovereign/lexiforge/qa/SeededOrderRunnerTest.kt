@@ -66,6 +66,25 @@ class SeededOrderRunnerTest {
         assertEquals(baseOrder(), orderWithSeed("not-a-number"))
     }
 
+    @Test fun `delegating runner shuffles only when a seed is set`() {
+        // Negative control first: no seed => delegate order untouched.
+        System.clearProperty(SeededOrderRunner.SEED_PROPERTY)
+        val plain = DelegatingSeededOrderRunner(Fixture::class.java)
+        val plainOrder = plain.description.children.map { it.methodName }
+        assertEquals(baseOrder(), plainOrder)
+
+        // Seeded: a permutation of the base order (execution follows the
+        // description children, which run() permutes in place).
+        System.setProperty(SeededOrderRunner.SEED_PROPERTY, "42")
+        try {
+            val seeded = DelegatingSeededOrderRunner(Fixture::class.java)
+            val seededOrder = seeded.description.children.map { it.methodName }.sorted()
+            assertEquals(baseOrder().sorted(), seededOrder)
+        } finally {
+            System.clearProperty(SeededOrderRunner.SEED_PROPERTY)
+        }
+    }
+
     @Test fun `seed property name is the documented one`() {
         // The Gradle Test-task plumbing and the spec doc both name this
         // property; if it ever changes, all three must change together.

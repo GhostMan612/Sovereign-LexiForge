@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge
+import org.junit.runner.RunWith
 
 import app.cash.turbine.test
 import com.sovereign.lexiforge.ai.NavigationEvent
@@ -25,6 +26,7 @@ import org.junit.Test
  * test (CI run 47744248339, 2 failures).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class NavigationEventBusTest {
 
     @Test fun `emit delivers the event to a subscriber`() = runTest {

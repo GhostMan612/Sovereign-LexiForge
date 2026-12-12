@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai
+import org.junit.runner.RunWith
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -12,6 +13,7 @@ import org.junit.Test
  * models.json index: lenient parse (never throws on hostile input), merge
  * keyed by SHA-256 last-writer-wins, upsert, markVerified, round-trip.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class SharedModelIndexTest {
 
     private val shaA = "a".repeat(64)

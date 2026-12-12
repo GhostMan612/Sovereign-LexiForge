@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ui.theme
+import org.junit.runner.RunWith
 
 import org.junit.Assert.*
 import org.junit.Test
@@ -10,6 +11,7 @@ import java.nio.ByteBuffer
 import javax.xml.parsers.DocumentBuilderFactory
 
 /** Checks the committed resources, not the optional unpacked source directory. */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class AssetPackResourcesTest {
     private val main = listOf(
         File("src/main"), File("app/src/main"), File("android/app/src/main"),

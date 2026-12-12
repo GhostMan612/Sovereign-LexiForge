@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai
+import org.junit.runner.RunWith
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -10,6 +11,7 @@ import org.junit.Test
 import java.security.InvalidKeyException
 import java.security.UnrecoverableKeyException
 
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class KeystoreRecoveryTest {
     @Test fun `invalidated key recovers once and retries`() {
         var recovered = false

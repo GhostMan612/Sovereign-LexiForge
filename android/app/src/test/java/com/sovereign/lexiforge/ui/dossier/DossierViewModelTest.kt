@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ui.dossier
+import org.junit.runner.RunWith
 
 import app.cash.turbine.test
 import android.app.Application
@@ -46,6 +47,7 @@ import java.io.File
 import java.sql.DriverManager
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class DossierViewModelTest {
     @get:Rule val temporary = TemporaryFolder()
 

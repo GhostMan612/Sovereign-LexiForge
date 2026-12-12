@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ui.settings
+import org.junit.runner.RunWith
 
 import com.sovereign.lexiforge.ai.AiConfig
 import com.sovereign.lexiforge.ai.AiEngineMode
@@ -9,6 +10,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /** SW-l9: a mode-chip tap must not silently apply or discard unapplied text drafts. */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class SettingsDraftTest {
     private val saved = AiConfig(
         engineMode = AiEngineMode.OFFLINE_FAST_PATH,

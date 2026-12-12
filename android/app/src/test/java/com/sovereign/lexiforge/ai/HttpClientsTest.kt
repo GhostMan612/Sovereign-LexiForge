@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Glenn Lee Clark IV
 // SPDX-License-Identifier: MIT
 package com.sovereign.lexiforge.ai
+import org.junit.runner.RunWith
 
 import java.io.File
 import java.io.FileInputStream
@@ -45,6 +46,7 @@ import org.junit.rules.TemporaryFolder
  * never match the production pins; what they assert is the
  * interceptor that lives on [HttpClients.shared].
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class HttpClientsTest {
 
     @get:Rule

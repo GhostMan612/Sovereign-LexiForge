@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ui.dossier
+import org.junit.runner.RunWith
 
 import com.sovereign.lexiforge.data.lexicon.WordDossier
 import com.sovereign.lexiforge.data.lexicon.WordSense
@@ -11,6 +12,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class DossierSpeechFormatterTest {
     private fun sampleDossier(
         senses: List<WordSense> = listOf(

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai
+import org.junit.runner.RunWith
 
 import com.sovereign.lexiforge.data.lexicon.EtymologyNode
 import com.sovereign.lexiforge.data.lexicon.EtymologyNodeId
@@ -41,6 +42,7 @@ import java.io.File
  * for the six domain tools — never the reply prose, so a wording change
  * does not break the eval.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class ToolSelectionGoldenTest {
     @get:Rule val temporary = TemporaryFolder()
     private val lexicon = mockk<LexiconRepository>()

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai
+import org.junit.runner.RunWith
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -13,6 +14,7 @@ import org.junit.Test
  * half — required/enum failures stay hand-rolled in the registry with
  * their specific codes, so this file pins only what the validator owns.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class ToolArgValidatorTest {
     private val lookupSpec = ToolSpec(
         "lookup_word", "Look up a word",

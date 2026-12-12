@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai
+import org.junit.runner.RunWith
 
 import com.sovereign.lexiforge.data.lexicon.EtymologyNode
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
@@ -31,6 +32,7 @@ import org.junit.Test
  *   LEXIFORGE_CLOUD_KEY=... LEXIFORGE_CLOUD_MODEL=gpt-4o-mini ./gradlew testDebugUnitTest
  * The offline test suite never contacts the network.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class CloudModeLiveTest {
     @Test
     fun `cloud engine dispatches grounded tools`() = runBlocking {

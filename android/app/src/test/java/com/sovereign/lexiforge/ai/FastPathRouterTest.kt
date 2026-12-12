@@ -29,6 +29,7 @@ import org.junit.runners.Parameterized
 import org.junit.runners.Parameterized.Parameters
 import java.io.File
 
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class FastPathRouterTest {
     @get:Rule val temporary = TemporaryFolder()
     private val lexicon = mockk<LexiconRepository>()

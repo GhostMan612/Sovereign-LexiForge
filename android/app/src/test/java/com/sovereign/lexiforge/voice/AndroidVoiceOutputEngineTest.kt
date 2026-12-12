@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.voice
+import org.junit.runner.RunWith
 
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
@@ -20,6 +21,7 @@ import org.junit.Test
 import java.util.Locale
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class AndroidVoiceOutputEngineTest {
     private val tts = mockk<TextToSpeech>(relaxed = true)
     private val focus = mockk<SpeechFocus>(relaxed = true)

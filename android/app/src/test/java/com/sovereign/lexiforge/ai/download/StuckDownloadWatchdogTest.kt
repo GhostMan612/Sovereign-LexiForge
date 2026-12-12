@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai.download
+import org.junit.runner.RunWith
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.TestScope
@@ -24,6 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * (QuickDic's `checkStuckDownload`, adapted — see StuckDownloadWatchdog).
  * Pure decision matrix first, then the controller sweep that applies it.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class StuckDownloadWatchdogTest {
 
     @get:Rule

@@ -27,8 +27,8 @@ import org.robolectric.annotation.Config
  * fallback, and the unique (url, lang) upsert. Robolectric + in-memory
  * Room, the same shape as DownloadDatabaseTest / StudioDaoJvmTest.
  */
-@RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
+@RunWith(RobolectricTestRunner::class)
 class OfflineCacheDatabaseTest {
 
     @get:Rule val temporary = TemporaryFolder()

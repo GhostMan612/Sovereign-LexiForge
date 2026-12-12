@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai
+import org.junit.runner.RunWith
 
 import com.sovereign.lexiforge.data.lexicon.LexiconRepository
 import com.sovereign.lexiforge.voice.VoiceOutputEngine
@@ -31,6 +32,7 @@ import org.junit.Test
  * use — with a mocked lexicon: selection is pure intent matching, so no
  * case may depend on a lexicon lookup.
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class AiOrchestratorGoldenTest {
     private val lexicon = mockk<LexiconRepository>()
     private val voice = mockk<VoiceOutputEngine>(relaxed = true)

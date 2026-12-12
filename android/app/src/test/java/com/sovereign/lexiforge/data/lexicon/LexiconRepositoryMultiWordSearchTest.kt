@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.data.lexicon
+import org.junit.runner.RunWith
 
 import android.content.Context
 import io.mockk.every
@@ -27,6 +28,7 @@ import org.junit.rules.TemporaryFolder
  * - sadness (3): "sadness sorrow combined"
  * - melancholy (4): "a deep sadness"
  */
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class LexiconRepositoryMultiWordSearchTest {
     @get:Rule val temporary = TemporaryFolder()
 

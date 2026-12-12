@@ -35,8 +35,8 @@ import kotlin.random.Random
  *
  * Same Robolectric config as StudioDaoJvmTest (`@Config(sdk = [34])`).
  */
-@RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
+@RunWith(RobolectricTestRunner::class)
 class StudioDeterminismTest {
     private lateinit var db: StudioDatabase
     private lateinit var dao: StudioDao

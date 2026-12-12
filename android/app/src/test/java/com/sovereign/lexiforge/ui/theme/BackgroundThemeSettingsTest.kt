@@ -38,8 +38,8 @@ import java.io.IOException
  * DataStore delegate singleton is reset in [setUp] via
  * [resetSettingsDataStore].
  */
-@RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
+@RunWith(RobolectricTestRunner::class)
 class BackgroundThemeSettingsTest {
     private lateinit var context: Context
     private val secrets = mockk<ApiKeyStore>()

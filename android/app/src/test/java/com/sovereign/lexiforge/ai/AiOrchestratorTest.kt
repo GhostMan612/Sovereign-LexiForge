@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai
+import org.junit.runner.RunWith
 
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -24,6 +25,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import org.json.JSONObject
 
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class AiOrchestratorTest {
     @get:Rule val temporary = TemporaryFolder()
 

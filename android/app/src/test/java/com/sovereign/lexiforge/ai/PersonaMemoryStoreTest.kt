@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.ai
+import org.junit.runner.RunWith
 
 import java.io.File
 import java.util.concurrent.Executors
@@ -10,6 +11,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class PersonaMemoryStoreTest {
     @get:Rule val temporary = TemporaryFolder()
     private fun directory() = File(temporary.root, "persona")

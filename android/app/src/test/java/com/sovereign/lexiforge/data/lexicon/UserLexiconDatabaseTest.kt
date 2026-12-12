@@ -24,8 +24,8 @@ import org.robolectric.annotation.Config
  * (criterion 9), and no leakage between words. Robolectric +
  * in-memory Room, the same shape as OfflineCacheDatabaseTest.
  */
-@RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
+@RunWith(RobolectricTestRunner::class)
 class UserLexiconDatabaseTest {
 
     private lateinit var db: UserLexiconDatabase

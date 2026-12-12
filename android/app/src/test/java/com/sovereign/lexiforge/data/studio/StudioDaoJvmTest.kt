@@ -36,8 +36,8 @@ import org.robolectric.annotation.Config
  * `@Config(sdk = [34])` matches the spike test: the tests exercise
  * Room/SQLite, not framework behaviour.
  */
-@RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
+@RunWith(RobolectricTestRunner::class)
 class StudioDaoJvmTest {
     private lateinit var db: StudioDatabase
     private lateinit var dao: StudioDao

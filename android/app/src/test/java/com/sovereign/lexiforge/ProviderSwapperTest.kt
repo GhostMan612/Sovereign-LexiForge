@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge
+import org.junit.runner.RunWith
 
 import com.sovereign.lexiforge.ai.LlmProvider
 import com.sovereign.lexiforge.ai.LlmResponse
@@ -16,6 +17,7 @@ import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class ProviderSwapperTest {
     private class FakeProvider(
         override val providerName: String,

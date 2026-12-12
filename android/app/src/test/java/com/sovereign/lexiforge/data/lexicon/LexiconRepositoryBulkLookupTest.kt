@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.data.lexicon
+import org.junit.runner.RunWith
 
 import android.content.Context
 import io.mockk.every
@@ -14,6 +15,7 @@ import java.io.File
 import java.sql.DriverManager
 import java.util.Locale
 
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class LexiconRepositoryBulkLookupTest {
     @get:Rule val temporary = TemporaryFolder()
 

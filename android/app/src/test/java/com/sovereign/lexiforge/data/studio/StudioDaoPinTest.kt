@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 package com.sovereign.lexiforge.data.studio
+import org.junit.runner.RunWith
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -83,6 +84,7 @@ private class FakeStudioDao : StudioDao {
     override suspend fun deleteNode(nodeId: MapNodeId) { nodes.removeAll { it.id == nodeId } }
 }
 
+@RunWith(com.sovereign.lexiforge.qa.DelegatingSeededOrderRunner::class)
 class StudioDaoPinTest {
     @Test fun `pinning the same word twice creates one node and one seed edge`() = runBlocking {
         val dao = FakeStudioDao()
