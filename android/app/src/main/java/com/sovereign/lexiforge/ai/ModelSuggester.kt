@@ -82,7 +82,9 @@ object ModelSuggester {
      * recommendation and waits for a tap. If nothing fits, say so plainly.
      */
     fun suggest(candidates: List<ModelCandidate>, profile: DeviceProfile): Suggestion {
-        val fitting = candidates.filter { fits(it, profile) }
+        // LC-D1: shelved tiers (offered = false) are never suggested, even
+        // when a verified file is already present on an 8GB+ device.
+        val fitting = candidates.filter { it.tier?.offered != false && fits(it, profile) }
         val presentVerified = fitting.filter { it.present && it.verified }
         if (presentVerified.isNotEmpty()) {
             val best = presentVerified.maxWithOrNull(

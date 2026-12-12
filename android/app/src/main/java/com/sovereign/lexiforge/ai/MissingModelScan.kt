@@ -70,7 +70,8 @@ object MissingModelScan {
     ): List<MissingModel> {
         val byFile = inventory.associateBy { it.file }
         val candidates = GgufTier.catalogCandidates().associateBy { it.tier }
-        return catalog.mapNotNull { tier ->
+        // Shelved tiers (offered = false, LC-D1) are never reported missing.
+        return catalog.filter { it.offered }.mapNotNull { tier ->
             val candidate = candidates[tier] ?: return@mapNotNull null
             val present = byFile[tier.fileName]
             val reason = when {
