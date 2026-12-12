@@ -27,7 +27,8 @@ slow-moving facts.
   PDFs + `README.md` (24 `##` sections).
 - Pins verified live on main `efb3940d`
   (`android/gradle/libs.versions.toml`): Room **2.8.5**, Kotlin
-  **2.2.10**, KSP **2.2.10-2.0.2**, AGP **8.7.3**, Compose BOM
+  **2.2.10**, KSP **2.2.10-2.0.2**, AGP **9.5.3** (Gradle 9.9.4),
+  Compose BOM
   **2025.01.00**; `versionName` **0.2.0-alpha**, targetSdk 35,
   minSdk 26 (per `docs/REPO_STATE.md` on main — re-verify before
   citing in a gate, it was verified on `83246c76`).

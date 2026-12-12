@@ -20,7 +20,7 @@
 
 plugins {
     alias(libs.plugins.agp.test)
-    alias(libs.plugins.kotlin.android)
+    // AGP 9 built-in Kotlin: org.jetbrains.kotlin.android must not be applied.
     // NOTE: do NOT apply the androidx.benchmark plugin here — it supports
     // only android library modules (CI: "The androidx.benchmark plugin
     // currently supports only android library modules... to run
@@ -58,8 +58,12 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
+}
+
+// AGP 9 built-in Kotlin: replaces android.kotlinOptions.jvmTarget.
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 

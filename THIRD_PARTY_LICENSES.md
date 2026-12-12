@@ -75,7 +75,7 @@ bit-identical by construction.
 
 ## 3. Android / Kotlin dependencies (Gradle, `android/app/build.gradle.kts`)
 
-All Apache-2.0 unless stated. Build plugins (AGP 8.7.3, Kotlin 2.2.10,
+All Apache-2.0 unless stated. Build plugins (AGP 9.5.3, Kotlin 2.2.10,
 KSP 2.2.10-2.0.2) are Apache-2.0.
 
 | Dependency | Version | License |

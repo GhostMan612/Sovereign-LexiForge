@@ -8,7 +8,9 @@
 
 plugins {
     alias(libs.plugins.agp)
-    alias(libs.plugins.kotlin.android)
+    // AGP 9 has built-in Kotlin support: applying org.jetbrains.kotlin.android
+    // here now fails ("extension 'kotlin' already registered"). KGP still
+    // provides the Compose compiler plugin and KSP.
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
     // PF-5: Baseline Profile Gradle plugin — adds :app:generateBaselineProfile
@@ -100,9 +102,8 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
+    // AGP 9 built-in Kotlin: android.kotlinOptions is gone; the Kotlin
+    // compiler options live in the kotlin {} extension (below).
     buildFeatures {
         compose = true
         buildConfig = true
@@ -129,6 +130,14 @@ android {
             path = file("src/main/cpp/CMakeLists.txt")
             version = libs.versions.cmake.get()
         }
+    }
+}
+
+// AGP 9 built-in Kotlin: the Kotlin compiler options that used to live in
+// android.kotlinOptions. jvmTarget stays 17, matching compileOptions.
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 
