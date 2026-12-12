@@ -342,11 +342,15 @@ class LexiForgeApp : Application() {
         // crashes startup; a failed recovery just means the user re-picks
         // when they next open the model screen.
         runCatching { sharedGgufStore.recoverGrantIfNeeded() }
-        // MC-8 (MC-m13): sweep stale temp files once at startup, before
-        // any manager exists to (lazily) sweep its own. The sweep is a
-        // pure companion function on LexiconDownloadManager — no manager
-        // instance, no download state involved.
-        LexiconDownloadManager.sweepStaleTempFiles(filesDir)
+        // MC-8 (MC-m13) + BG-P6: sweep the bundled-seed temp once at startup,
+        // before the repository can install a seed and before any manager
+        // exists. Only that temp is swept here: the lexicon download temps
+        // (`lexicon.db.gz.download` / `lexicon.db.download`) are swept by
+        // LexiconDownloadManager's reattach pass with a keep-set of files
+        // durable download rows still reference, so a reboot between
+        // transport commit and install can no longer destroy a verified
+        // download (device finding, BLU 12 Dec).
+        LexiconDownloadManager.sweepBundledSeedTemp(filesDir)
         lexiconRepo = LexiconRepository(this)
         studioDb = StudioDatabase.getInstance(this)
         // DP-m9: record which SQLite the app is actually running —

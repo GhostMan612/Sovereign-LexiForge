@@ -60,3 +60,25 @@ destination name -- so the sweep destroys the only copy of the verified bytes.
   resumes from `.part` or installs from the surviving destination, and the
   installed lexicon reaches 933,629 words. Re-run this leg script; it is the
   acceptance evidence.
+
+## Implementation (12 Dec 2026)
+
+Built as `fix/bg-p6-sweep-ordering`:
+
+- The sweep is keep-set-scoped: `sweepStaleTempFiles(filesDir, keep)` never
+  deletes a file a durable row references (QUEUED/RUNNING/PAUSED/COMPLETED);
+  `lexicon.db.tmp` is always swept. It runs inside
+  `LexiconDownloadManager.reattachPending`, after reading `downloads.db` on
+  the IO coroutine; the manager's unconditional init deletes are gone. The
+  synchronous app-startup sweep now only removes the bundled-seed temp.
+- `reattachPending` resolves COMPLETED rows explicitly (they are not part of
+  `reattachAll`'s live set): install when the destination exists, delete the
+  row when it is gone, fail the row with a surfaced error when the install
+  fails. The install re-checks the destination under the download lock.
+
+Device acceptance (BLU B160V `7040016025040287`, 12 Dec): Full download
+started, rebooted with the compressed destination at exactly 361,238,273
+bytes and the gunzip in progress (18.6 MB). After reboot + unlock, the `.gz`
+had survived the sweep, reattach installed it, and a fresh app start showed
+`words: 933629` in Settings. The stuck "Downloading 0%" state did not recur,
+the row was deleted, and logcat had no crashes.
