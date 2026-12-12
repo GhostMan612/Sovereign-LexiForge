@@ -5,7 +5,8 @@
 // version remains in this file.
 plugins {
     alias(libs.plugins.agp) apply false
-    alias(libs.plugins.kotlin.android) apply false
+    // AGP 9 built-in Kotlin: org.jetbrains.kotlin.android is NOT applied or
+    // resolved anywhere (it conflicts with AGP's own kotlin extension).
     alias(libs.plugins.kotlin.compose) apply false
     alias(libs.plugins.ksp) apply false
 }
