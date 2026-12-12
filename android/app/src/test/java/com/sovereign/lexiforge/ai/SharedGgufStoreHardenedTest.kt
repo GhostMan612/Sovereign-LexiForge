@@ -3,11 +3,17 @@
 
 package com.sovereign.lexiforge.ai
 
+import androidx.documentfile.provider.DocumentFile
+import io.mockk.every
+import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
+import java.io.InputStream
 import java.time.Instant
 
 /**
@@ -315,5 +321,63 @@ class SharedGgufStoreHardenedTest {
         val byKey = merged.leases.associateBy { it.packageName to it.file }
         assertEquals("2026-12-07T00:00:00Z", byKey["com.sovereign.lexiforge" to "a.gguf"]?.lastOpen)
         assertEquals("2026-12-06T00:00:00Z", byKey["com.huntingdog" to "b.gguf"]?.lastOpen)
+    }
+
+    // ---- Staged install + capped index reads (cancel-residuals follow-up) ----
+
+    @Test
+    fun `readCapped returns small content and null past the cap without draining the stream`() {
+        assertEquals(
+            "abc",
+            String(SharedGgufStore.readCapped("abc".byteInputStream(), 8)!!, Charsets.UTF_8),
+        )
+        val total = 20_000_000
+        var readTotal = 0
+        val generating = object : InputStream() {
+            override fun read(): Int {
+                readTotal++
+                return if (readTotal <= total) 0 else -1
+            }
+        }
+        assertNull(SharedGgufStore.readCapped(generating, 1_000_000))
+        // Bounded: stopped within one chunk past the cap, never drained.
+        assertTrue(readTotal <= 1_000_000 + 8192)
+        assertTrue(readTotal < total)
+    }
+
+    @Test
+    fun `publishStaged deletes the existing file only immediately before the rename`() {
+        val events = mutableListOf<String>()
+        val existing = mockk<DocumentFile>()
+        every { existing.isFile } returns true
+        every { existing.delete() } answers { events += "delete-existing"; true }
+        val published = mockk<DocumentFile>()
+        val staged = mockk<DocumentFile>()
+        every { staged.renameTo("model.gguf") } answers { events += "rename"; true }
+        val folder = mockk<DocumentFile>()
+        every { folder.findFile("model.gguf") } returnsMany listOf(existing, published)
+
+        val result = SharedGgufStore.publishStaged(folder, staged, "model.gguf")
+
+        assertEquals(listOf("delete-existing", "rename"), events)
+        assertSame(published, result)
+    }
+
+    @Test
+    fun `publishStaged throws when the rename fails`() {
+        val existing = mockk<DocumentFile>()
+        every { existing.isFile } returns true
+        every { existing.delete() } returns true
+        val staged = mockk<DocumentFile>()
+        every { staged.renameTo("model.gguf") } returns false
+        val folder = mockk<DocumentFile>()
+        every { folder.findFile("model.gguf") } returns existing
+
+        try {
+            SharedGgufStore.publishStaged(folder, staged, "model.gguf")
+            fail("expected IllegalStateException")
+        } catch (expected: IllegalStateException) {
+            assertEquals("Could not publish model.gguf in the shared folder", expected.message)
+        }
     }
 }

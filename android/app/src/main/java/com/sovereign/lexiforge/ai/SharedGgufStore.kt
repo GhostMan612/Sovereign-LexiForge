@@ -12,6 +12,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.sovereign.lexiforge.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -67,6 +68,47 @@ class SharedGgufStore(
         private const val KEY_ROOT_MOVED_PREFIX = "root_migration_moved_"
         private const val KEY_DECLINED_PREFIX = "migration_declined_version_"
         private const val KEY_CONFIRM_UNKNOWN_PREFIX = "confirm_unknown_"
+
+        /**
+         * Hard cap for `models.json` reads: the index is a handful of KB for
+         * any realistic library, and the shared folder is untrusted input —
+         * an oversized/hostile index file must not be slurped into memory
+         * unbounded (OOM on every scan/open). [readCapped] returns null past
+         * the cap and callers fall back to an empty index.
+         */
+        const val MAX_INDEX_BYTES = 8 * 1024 * 1024
+
+        /** Reads [input] fully iff it is at most [maxBytes] bytes; returns
+         * null as soon as the cap is exceeded (bounded memory, stream not
+         * drained). Pure — JVM-testable without a DocumentsProvider. */
+        fun readCapped(input: InputStream, maxBytes: Int): ByteArray? {
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) return null
+                out.write(buffer, 0, read)
+            }
+            return out.toByteArray()
+        }
+
+        /**
+         * Publishes an already-copied-and-verified staged file over
+         * [destName]: the previously installed file is deleted only here, at
+         * publish time, immediately before the rename — never before the
+         * staged copy has verified. Returns the published document.
+         */
+        fun publishStaged(folder: DocumentFile, staged: DocumentFile, destName: String): DocumentFile {
+            val existing = folder.findFile(destName)
+            if (existing != null && existing.isFile) {
+                existing.delete()
+            }
+            check(staged.renameTo(destName)) { "Could not publish $destName in the shared folder" }
+            return folder.findFile(destName) ?: staged
+        }
 
         /** Authority of the system external-storage documents provider. */
         const val DOCUMENTS_PROVIDER_AUTHORITY = "com.android.externalstorage.documents"
@@ -299,15 +341,26 @@ class SharedGgufStore(
     fun readIndex(): SharedModelIndex {
         val folder = sharedFolder() ?: return SharedModelIndex.empty(packageName)
         val indexFile = folder.findFile(SharedModelIndex.INDEX_FILE_NAME) ?: return SharedModelIndex.empty(packageName)
-        val text = runCatching {
-            appContext.contentResolver.openInputStream(indexFile.uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+        // Capped read: an oversized/hostile models.json in the (untrusted)
+        // shared folder must not OOM every scan/open caller — past the cap
+        // the index reads as empty and the next writeIndex rebuilds it.
+        val bytes = runCatching {
+            appContext.contentResolver.openInputStream(indexFile.uri)?.use { readCapped(it, MAX_INDEX_BYTES) }
         }.getOrNull() ?: return SharedModelIndex.empty(packageName)
-        return SharedModelIndex.parse(text)
+        return SharedModelIndex.parse(bytes.toString(Charsets.UTF_8))
     }
 
-    /** Atomic write (temp + rename) per spec §7. */
+    /** Atomic write (temp + rename) per spec §7. The previous index bytes
+     * are snapshotted (capped) before the delete-then-rename publish, and
+     * restored best-effort if the rename fails, so a failed publish cannot
+     * leave the folder with no index at all. */
     fun writeIndex(index: SharedModelIndex) {
         val folder = sharedFolder() ?: throw IllegalStateException("Shared model folder is not set up")
+        val previousBytes = folder.findFile(SharedModelIndex.INDEX_FILE_NAME)?.let { existing ->
+            runCatching {
+                appContext.contentResolver.openInputStream(existing.uri)?.use { readCapped(it, MAX_INDEX_BYTES) }
+            }.getOrNull()
+        }
         val tmpName = "${SharedModelIndex.INDEX_FILE_NAME}.tmp"
         folder.findFile(tmpName)?.delete()
         val tmp = folder.createFile("application/json", tmpName)
@@ -319,6 +372,16 @@ class SharedGgufStore(
             } ?: throw IllegalStateException("Could not write ${SharedModelIndex.INDEX_FILE_NAME}")
             folder.findFile(SharedModelIndex.INDEX_FILE_NAME)?.delete()
             if (!tmp.renameTo(SharedModelIndex.INDEX_FILE_NAME)) {
+                if (previousBytes != null) {
+                    runCatching {
+                        folder.createFile("application/json", SharedModelIndex.INDEX_FILE_NAME)?.let { restored ->
+                            appContext.contentResolver.openOutputStream(restored.uri)?.use { out ->
+                                out.write(previousBytes)
+                                out.flush()
+                            }
+                        }
+                    }
+                }
                 throw IllegalStateException("Could not publish ${SharedModelIndex.INDEX_FILE_NAME}")
             }
         } catch (e: Exception) {
@@ -562,6 +625,40 @@ class SharedGgufStore(
     // ---- Download landing (spec §7) ----
 
     /**
+     * Copies [writeBody] into a staging file in the shared folder, verifies
+     * its SHA-256, then publishes it over [destName] via [publishStaged].
+     * The previously installed file is deleted only at publish time — after
+     * the copy has verified — so a failed or cancelled copy leaves it
+     * untouched. A failed publish leaves the staging file for the next
+     * attempt to sweep (see the `findFile(stagedName)?.delete()` below).
+     */
+    private fun copyToStaged(
+        folder: DocumentFile,
+        destName: String,
+        expectedSha256: String,
+        checkActive: () -> Unit = {},
+        writeBody: (OutputStream) -> Unit,
+    ): DocumentFile {
+        checkActive()
+        val stagedName = "$destName.install-tmp"
+        folder.findFile(stagedName)?.delete()
+        val staged = folder.createFile("application/octet-stream", stagedName)
+            ?: throw IllegalStateException("Could not create staging file for $destName")
+        try {
+            appContext.contentResolver.openOutputStream(staged.uri)?.use { out -> writeBody(out) }
+                ?: throw IllegalStateException("Could not write $destName")
+            val copySha = sha256Of(staged.uri)
+            require(copySha.equals(expectedSha256, ignoreCase = true)) {
+                "SHA-256 mismatch after copying $destName into the shared folder"
+            }
+        } catch (e: Exception) {
+            runCatching { staged.delete() }
+            throw e
+        }
+        return publishStaged(folder, staged, destName)
+    }
+
+    /**
      * Install an already-verified temp file into the shared folder: copy in
      * via ContentResolver, hash the copy, delete the temp, append the index
      * entry. On any failure the partial shared file is removed and the temp
@@ -587,21 +684,12 @@ class SharedGgufStore(
                     tempFile.delete()
                     return@withContext modelInfoFor(existing, tier)
                 }
-                existing.delete()
+                // Differing existing file: left in place until the staged
+                // replacement has copied + verified (copyToStaged publishes
+                // over it atomically-ish at the end).
             }
-            val created = folder.createFile("application/octet-stream", tier.fileName)
-                ?: throw IllegalStateException("Could not create ${tier.fileName} in the shared folder")
-            try {
-                appContext.contentResolver.openOutputStream(created.uri)?.use { out ->
-                    tempFile.inputStream().use { input -> copyStream(input, out, checkActive) }
-                } ?: throw IllegalStateException("Could not write ${tier.fileName}")
-                val copySha = sha256Of(created.uri)
-                require(copySha.equals(sha256, ignoreCase = true)) {
-                    "SHA-256 mismatch after copying ${tier.fileName} into the shared folder"
-                }
-            } catch (e: Exception) {
-                runCatching { created.delete() }
-                throw e
+            val published = copyToStaged(folder, tier.fileName, sha256, checkActive) { out ->
+                tempFile.inputStream().use { input -> copyStream(input, out, checkActive) }
             }
             tempFile.delete()
             val entry = SharedModelEntry(
@@ -617,7 +705,7 @@ class SharedGgufStore(
                 verifiedAt = SharedModelIndex.nowIso(),
             )
             writeIndex(SharedModelIndex.upsert(readIndex(), entry, packageName))
-            modelInfoFor(created, tier)
+            modelInfoFor(published, tier)
         }
 
     private fun modelInfoFor(file: DocumentFile, tier: GgufTier?): ModelInfo {
@@ -685,21 +773,11 @@ class SharedGgufStore(
                 prefs.edit().putBoolean(KEY_MOVED_PREFIX + legacy.file.name, true).apply()
                 return@withContext modelInfoFor(existing, GgufTier.fromFileName(legacy.file.name))
             }
-            existing.delete()
+            // Differing existing file: replaced only at publish time, after
+            // the staged copy verifies (copyToStaged).
         }
-        val created = folder.createFile("application/octet-stream", legacy.file.name)
-            ?: throw IllegalStateException("Could not create ${legacy.file.name} in the shared folder")
-        try {
-            appContext.contentResolver.openOutputStream(created.uri)?.use { out ->
-                legacy.file.inputStream().use { input -> copyStream(input, out) }
-            } ?: throw IllegalStateException("Could not write ${legacy.file.name}")
-            val copySha = sha256Of(created.uri)
-            require(copySha.equals(sha, ignoreCase = true)) {
-                "SHA-256 mismatch after migrating ${legacy.file.name}"
-            }
-        } catch (e: Exception) {
-            runCatching { created.delete() }
-            throw e
+        val published = copyToStaged(folder, legacy.file.name, sha) { out ->
+            legacy.file.inputStream().use { input -> copyStream(input, out) }
         }
         legacy.file.delete()
         prefs.edit().putBoolean(KEY_MOVED_PREFIX + legacy.file.name, true).apply()
@@ -717,7 +795,7 @@ class SharedGgufStore(
             verifiedAt = SharedModelIndex.nowIso(),
         )
         writeIndex(SharedModelIndex.upsert(readIndex(), entry, packageName))
-        modelInfoFor(created, tier)
+        modelInfoFor(published, tier)
     }
 
     /** True when this file was already moved out of the storage-root folder (never re-migrated). */
@@ -790,23 +868,13 @@ class SharedGgufStore(
                 prefs.edit().putBoolean(KEY_ROOT_MOVED_PREFIX + name, true).apply()
                 return modelInfoFor(existing, GgufTier.fromFileName(name))
             }
-            existing.delete()
+            // Differing existing file: replaced only at publish time, after
+            // the staged copy verifies (copyToStaged).
         }
-        val created = folder.createFile("application/octet-stream", name)
-            ?: throw IllegalStateException("Could not create $name in the shared folder")
-        try {
-            appContext.contentResolver.openOutputStream(created.uri)?.use { out ->
-                appContext.contentResolver.openInputStream(src.uri)?.use { input ->
-                    copyStream(input, out)
-                } ?: throw IllegalStateException("Could not read $name from the storage-root folder")
-            } ?: throw IllegalStateException("Could not write $name")
-            val copySha = sha256Of(created.uri)
-            require(copySha.equals(sha, ignoreCase = true)) {
-                "SHA-256 mismatch after migrating $name"
-            }
-        } catch (e: Exception) {
-            runCatching { created.delete() }
-            throw e
+        val published = copyToStaged(folder, name, sha) { out ->
+            appContext.contentResolver.openInputStream(src.uri)?.use { input ->
+                copyStream(input, out)
+            } ?: throw IllegalStateException("Could not read $name from the storage-root folder")
         }
         src.delete()
         prefs.edit().putBoolean(KEY_ROOT_MOVED_PREFIX + name, true).apply()
@@ -824,7 +892,7 @@ class SharedGgufStore(
             verifiedAt = SharedModelIndex.nowIso(),
         )
         writeIndex(SharedModelIndex.upsert(readIndex(), entry, packageName))
-        return modelInfoFor(created, tier)
+        return modelInfoFor(published, tier)
     }
 
     // ---- Unknown-file confirmation (spec §11) ----
