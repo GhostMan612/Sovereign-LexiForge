@@ -10,7 +10,9 @@ import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -203,6 +205,38 @@ class LexiconRepositoryQuarantineTest {
             assertTrue(message.contains("starter lexicon was restored"))
             // The starter seed is what is served now.
             assertEquals("10", repository.readMeta()["word_count"])
+        } finally {
+            repository.invalidate()
+        }
+    }
+
+    @Test fun `quarantine drops the cached token index built from the old DB`() {
+        val filesDir = temporary.newFolder()
+        val dbFile = File(filesDir, "lexicon.db")
+        buildValidDb(dbFile)
+        val seedFile = File(filesDir, "seed.db").also { buildValidDb(it) }
+        val attempts = mutableListOf<Int>()
+        val repository = repository(
+            contextWithSeed(filesDir, seedFile),
+            countingOpener(failOpens = 2, openAttempts = attempts),
+        )
+        try {
+            // Seed a stale snapshot as a long-lived process would hold after
+            // serving queries from the installed DB (the field is private;
+            // reflection is the only way to stage this without going through
+            // a successful open first, which would consume the failure count).
+            val sentinel = SortedTokenIndex(listOf(SortedTokenEntry("sentinel", "sentinel")), "test-rules")
+            val field = LexiconRepository::class.java.getDeclaredField("cachedTokenIndex")
+            field.isAccessible = true
+            field.set(repository, sentinel)
+            assertSame(sentinel, repository.tokenIndex())
+
+            assertTrue(repository.isReady())
+
+            // Quarantine + seed reinstall must drop the stale snapshot; the
+            // rebuilt index reflects the restored seed (10 distinct tokens).
+            assertNotSame(sentinel, repository.tokenIndex())
+            assertEquals(10, repository.tokenIndex().size)
         } finally {
             repository.invalidate()
         }

@@ -30,8 +30,9 @@ import org.junit.rules.TemporaryFolder
  * - [lookupSyllableCounts] returns early on empty/blank-only input and
  *   chunks at [LexiconRepository.MAX_BULK_LOOKUP_WORDS] (500), so 601
  *   distinct words still resolve the one known word;
- * - [findRhymes] binds `limit` into `LIMIT ?`: 0 returns nothing, -1 is
- *   SQLite's "no limit" and returns every match, and a syllable count no
+ * - [findRhymes] guards `limit <= 0` up front (0 and -1 return nothing —
+ *   never SQLite's "no limit") and clamps positive limits to
+ *   [LexiconRepository.MAX_RHYME_LIMIT], and a syllable count no
  *   word has returns nothing;
  * - [reverseSearch] guards `limit <= 0` and blank queries up front, and
  *   its FTS path finds the sense text;
@@ -183,12 +184,13 @@ class LexiconRepositoryBoundaryTest {
         assertEquals(mapOf("cordial" to 2), chunked)
     }
 
-    @Test fun `findRhymes limit 0 is empty, limit -1 is unlimited, unknown syllables are empty`() = withRepo { repo ->
+    @Test fun `findRhymes limit 0 and negative are empty, huge limits clamp, unknown syllables are empty`() = withRepo { repo ->
         val rhymes = repo.findRhymes("cordial")
         assertEquals(listOf("fragile"), rhymes.map { it.lemma })
         assertEquals(RhymeTier.TAIL, rhymes.single().tier)
         assertTrue(repo.findRhymes("cordial", limit = 0).isEmpty())
-        assertEquals(listOf("fragile"), repo.findRhymes("cordial", limit = -1).map { it.lemma })
+        assertTrue(repo.findRhymes("cordial", limit = -1).isEmpty())
+        assertEquals(listOf("fragile"), repo.findRhymes("cordial", limit = Int.MAX_VALUE).map { it.lemma })
         assertTrue(repo.findRhymes("cordial", syllables = 99).isEmpty())
         assertEquals(listOf("fragile"), repo.findRhymes("cordial", syllables = 2).map { it.lemma })
         assertTrue(repo.findRhymes("nonexistent").isEmpty())
