@@ -90,6 +90,17 @@ internal class ProviderSwapper(private val scope: CoroutineScope) {
     }
 
     /**
+     * R2: release the active GGUF engine's native heap in the background
+     * without retiring the provider (next turn reloads lazily). Async on
+     * IO: the close can wait out a cancelled in-flight generation and must
+     * never stall Main. No-op for non-GGUF providers.
+     */
+    fun releaseActiveEngine() {
+        val current = active as? LocalGgufLlmProvider ?: return
+        scope.launch(Dispatchers.IO) { runCatching { current.releaseEngine() } }
+    }
+
+    /**
      * Synchronous variant for [LexiForgeApp.onTerminate]: the close runs on
      * the caller's thread before the scope is cancelled, so it cannot be
      * dropped by the cancellation that follows (SW-j8: the old launch-then-
@@ -540,9 +551,16 @@ class LexiForgeApp : Application() {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
         ) {
-            providerSwapper.closeActive()
+            // R2 (grill decision 12 Dec 2026): release the engine heap
+            // WITHOUT retiring the provider — the next turn reloads lazily.
+            // (Previously closeActive() retired it, silently killing onboard
+            // AI until the next configureAi().)
+            providerSwapper.releaseActiveEngine()
         }
     }
+
+    /** R2: release the GGUF engine while backgrounded (see [ProviderSwapper.releaseActiveEngine]). */
+    fun releaseEngineInBackground() = providerSwapper.releaseActiveEngine()
 
     override fun onTerminate() {
         // Synchronous close first: appScope.cancel() below would drop the

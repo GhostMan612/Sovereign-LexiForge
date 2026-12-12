@@ -193,6 +193,15 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    override fun onStop() {
+        super.onStop()
+        // R2 (grill decision 12 Dec 2026): the activity is backgrounded —
+        // release the GGUF engine heap; the next voice turn reloads lazily.
+        // onPause has already stopped any live turn, so no generation is
+        // in flight; the release itself runs async on IO.
+        (application as? LexiForgeApp)?.releaseEngineInBackground()
+    }
+
     override fun onDestroy() {
         jankTracker.detach()
         super.onDestroy()

@@ -353,6 +353,26 @@ class LocalGgufLlmProviderTest {
     private fun mockContext(folderName: String = "files"): Context =
         mockk<Context>().apply { every { this@apply.filesDir } returns temporary.newFolder(folderName) }
 
+    @Test fun `R2 releaseEngine is a safe no-op without native and keeps the provider usable`() = runTest {
+        val provider = LocalGgufLlmProvider(mockContext("files_release"))
+        // JVM: nativeAvailable is false, so release must return immediately
+        // without touching generation state — the provider stays usable and
+        // the next turn (which reloads natively on device) is unaffected.
+        provider.releaseEngine()
+        assertEquals(LocalGgufLlmProvider.NO_GENERATION_KEY, provider.inFlightGenerationKey())
+
+        // With a generation in flight, release must not clear its key: the
+        // generation still owns its identity until endGeneration runs. On
+        // the JVM the native cancel/close are no-ops, so the key survives.
+        provider.withGenerationLock {
+            val key = provider.beginGeneration()
+            provider.releaseEngine()
+            assertEquals(key, provider.inFlightGenerationKey())
+            provider.endGeneration(key)
+        }
+        assertEquals(LocalGgufLlmProvider.NO_GENERATION_KEY, provider.inFlightGenerationKey())
+    }
+
     @Test fun `M4 generations through the lock never overlap`() = runTest {
         val provider = LocalGgufLlmProvider(mockContext())
         val inFlight = AtomicInteger(0)
