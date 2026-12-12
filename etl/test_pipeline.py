@@ -604,6 +604,44 @@ def test_finalize_db_passes_integrity_and_foreign_key_checks(tmp_path):
     conn.close()
 
 
+def test_ingest_kaikki_duplicate_entries_do_not_duplicate_senses(tmp_path):
+    # OE-D5: Kaikki repeats (lemma, pos) entries; the used word row is
+    # INSERT OR IGNORE first-wins, but senses were re-inserted under the
+    # same sense_order on every repeat (shipped slim carried 18,293 excess
+    # sense rows). Duplicates must ingest exactly once.
+    entry = {
+        "lang_code": "en",
+        "word": "heart",
+        "pos": "noun",
+        "senses": [{"glosses": ["A muscular organ that pumps blood."]}],
+    }
+    kaikki = tmp_path / "dup.jsonl"
+    kaikki.write_text(json.dumps(entry) + "\n" + json.dumps(entry) + "\n", encoding="utf-8")
+    conn = sqlite3.connect(tmp_path / "dup.db")
+    conn.executescript((pipeline.HERE / "schema.sql").read_text(encoding="utf-8"))
+    lemma_to_ids, _stats = builder.ingest_kaikki(conn, kaikki, lambda _: 100)
+    assert conn.execute("SELECT COUNT(*) FROM words").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM senses").fetchone()[0] == 1
+    assert lemma_to_ids == {"heart": [1]}
+    conn.close()
+
+
+def test_ingest_cmudict_duplicate_ids_do_not_duplicate_phonetics(tmp_path):
+    # OE-D5: a duplicated id in lemma_to_ids fan-out-inserted identical
+    # phonetics rows (14,017 excess in the shipped assets). The UNIQUE
+    # (word_id, pron_variant) + INSERT OR IGNORE must keep exactly one.
+    cmu = tmp_path / "cmudict.dict"
+    cmu.write_text("HELLO  HH AH0 L OW1\n", encoding="utf-8")
+    conn = _b02_conn(tmp_path, "dup_phon.db")
+    conn.execute(
+        "INSERT INTO words (id, lemma, lemma_lower, pos) VALUES (1, 'hello', 'hello', 'noun')"
+    )
+    conn.commit()
+    builder.ingest_cmudict(conn, cmu, {"hello": [1, 1]})
+    assert conn.execute("SELECT COUNT(*) FROM phonetics").fetchone()[0] == 1
+    conn.close()
+
+
 def test_finalize_db_writes_embedding_lock_and_size(tmp_path):
     # KG-m5: the no-embeddings lock; KG-M8: the artifact size at finalize.
     db_path = tmp_path / "meta.db"

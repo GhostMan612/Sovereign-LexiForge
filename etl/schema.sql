@@ -72,7 +72,10 @@ CREATE TABLE senses (
     sense_order INTEGER NOT NULL,
     definition TEXT NOT NULL,
     tags TEXT,                          -- pipe-delimited: "archaic|poetic|slang"
-    example TEXT
+    example TEXT,
+    -- OE-D5: one row per (word, sense position). Duplicate Kaikki entries
+    -- for the same (lemma, pos) previously re-inserted identical senses.
+    UNIQUE(word_id, sense_order)
 );
 
 CREATE TABLE phonetics (
@@ -85,7 +88,10 @@ CREATE TABLE phonetics (
     vowel_skeleton TEXT NOT NULL,       -- all vowels, e.g. "EH AH AA IY"
     tail_vowels TEXT NOT NULL,          -- last 2 vowels, e.g. "AA IY" (slant/assonance)
     consonant_tail TEXT NOT NULL,       -- trailing consonants after last vowel
-    onset TEXT NOT NULL                 -- leading consonants before first vowel (alliteration)
+    onset TEXT NOT NULL,                -- leading consonants before first vowel (alliteration)
+    -- OE-D5: one pronunciation per (word, variant). Duplicate ids in
+    -- lemma_to_ids previously fan-out-inserted identical rows.
+    UNIQUE(word_id, pron_variant)
 );
 
 CREATE TABLE ontology_edges (
