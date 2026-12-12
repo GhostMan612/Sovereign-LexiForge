@@ -693,13 +693,17 @@ def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn, page_lim
     pending_wikt_edges: list[tuple[int, str, str]] = []
     pending_doublets: list[tuple[int, str]] = []
     pending_senses: list[tuple[int, int, str, str | None, str | None]] = []
+    # OE-D5: word ids already fully ingested from an earlier entry for the
+    # same (lemma, pos) — Kaikki repeats such entries, and re-processing
+    # them duplicated senses (and, via lemma_to_ids, phonetics).
+    seen_word_ids: set[int] = set()
 
     def flush_pending() -> None:
         # PF-M16: senses also go out in executemany batches now, not one
         # execute() per sense (up to 8 per word on a full build).
         if pending_senses:
             cur.executemany(
-                "INSERT INTO senses (word_id, sense_order, definition, tags, example) "
+                "INSERT OR IGNORE INTO senses (word_id, sense_order, definition, tags, example) "
                 "VALUES (?, ?, ?, ?, ?)",
                 pending_senses,
             )
@@ -808,8 +812,18 @@ def ingest_kaikki(conn: sqlite3.Connection, kaikki_path: Path, freq_fn, page_lim
             )
             cur.execute("SELECT id FROM words WHERE lemma_lower = ? AND pos = ?", (lemma.lower(), pos))
             word_id = cur.fetchone()[0]
-            lemma_to_ids.setdefault(lemma.lower(), []).append(word_id)
+            word_ids = lemma_to_ids.setdefault(lemma.lower(), [])
+            if word_id not in word_ids:
+                word_ids.append(word_id)
             stats["words"] += 1
+            if word_id in seen_word_ids:
+                # OE-D5: duplicate Kaikki entry for an already-ingested
+                # (lemma, pos) — first occurrence wins (the words row itself
+                # is INSERT OR IGNORE first-wins), so skip its senses/edges/
+                # templates instead of duplicating them under the same
+                # sense_order values.
+                continue
+            seen_word_ids.add(word_id)
 
             # SW-l3: senses are capped at MAX_SENSES_PER_WORD per word.
             # Kaikki entries for common words carry far more senses than
@@ -971,7 +985,7 @@ def ingest_cmudict(conn: sqlite3.Connection, cmu_path: Path, lemma_to_ids: dict[
     def flush_phonetics() -> None:
         if pending_phonetics:
             cur.executemany(
-                """INSERT INTO phonetics
+                """INSERT OR IGNORE INTO phonetics
                    (word_id, pron_variant, arpabet, rhyme_key_primary, rhyme_key_tail,
                     vowel_skeleton, tail_vowels, consonant_tail, onset)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
@@ -1807,7 +1821,9 @@ def _insert_word_entry(
     if row is None:
         return None
     word_id = row[0]
-    ctx["lemma_to_ids"].setdefault(lemma.lower(), []).append(word_id)
+    staged_ids = ctx["lemma_to_ids"].setdefault(lemma.lower(), [])
+    if word_id not in staged_ids:
+        staged_ids.append(word_id)
     # A word can arrive from several inputs (e.g. Kaikki + a split
     # Wiktionary section): continue sense_order past the senses already
     # stored instead of restarting at 0 and colliding with them.

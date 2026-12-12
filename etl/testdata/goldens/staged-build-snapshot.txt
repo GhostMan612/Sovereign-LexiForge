@@ -1,4 +1,4 @@
-meta|db_size_bytes|176128
+meta|db_size_bytes|184320
 meta|embedding_dims|0
 meta|embedding_model|none
 meta|etl_license:kaikki|CC BY-SA 4.0 + GFDL 1.3
