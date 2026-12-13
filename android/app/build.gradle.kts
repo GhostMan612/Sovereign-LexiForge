@@ -29,7 +29,11 @@ ksp {
 android {
     // Android Gradle requires dot-separated lowercase namespace; project name is SovereignLexiForge
     namespace = "com.sovereign.lexiforge"
-    compileSdk = 35
+    // SE-M3: sqlcipher-android 4.21.0 requires compileSdk 36 (its AAR
+    // metadata). targetSdk stays 35: this is a compile-time SDK only, no
+    // runtime behavior change. CI must install platforms;android-36 too
+    // (.github/workflows/ci.yml, Glenn-applied) or the build there fails.
+    compileSdk = 36
     ndkVersion = libs.versions.ndk.get()
 
     defaultConfig {
@@ -200,6 +204,12 @@ dependencies {
 
     // Lexicon only: OEM SQLite often omits FTS5. Room's studio.db keeps its own driver.
     implementation(libs.sqlite.bundled)
+
+    // SE-M3: SQLCipher encrypts studio.db at rest (user-authored maps, lyrics,
+    // pins). The key is random, wrapped by Android Keystore, never on disk in
+    // plaintext. See docs/decisions/se-m3-key-custody-design.md and
+    // data/studio/StudioDatabaseKeyManager.kt.
+    implementation(libs.sqlcipher.android)
 
     // Coroutines & JSON
     implementation(libs.coroutines.android)
