@@ -42,7 +42,7 @@ jobs:
           packages: platform-tools
       - uses: gradle/actions/setup-gradle@v6
       - name: Install pinned Android toolchain
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
+        run: sdkmanager "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
       # Robolectric fetches its android-all artifacts from Maven Central at
       # test runtime; one transient IOException there fails every Robolectric
       # test in the class. Pre-seed ~/.m2 (with retries) so the test run
@@ -99,7 +99,7 @@ jobs:
           packages: platform-tools
       - uses: gradle/actions/setup-gradle@v6
       - name: Install pinned Android toolchain
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
+        run: sdkmanager "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
       - name: Assemble, lint, and compile androidTest
         run: ./gradlew :app:assembleDebug :app:lintDebug :app:assembleDebugAndroidTest :microbenchmark:compileReleaseAndroidTestKotlin :macrobenchmark:compileBenchmarkReleaseKotlin --stacktrace
         working-directory: android

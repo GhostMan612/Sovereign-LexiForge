@@ -1,7 +1,10 @@
 # SE-M3 — SQLCipher key custody & export design
 
-**Status:** DESIGN ONLY (grill decision 12 Dec 2026: design key custody
-first, defer the build). No code ships with this document. **Scope:**
+**Status:** IMPLEMENTED 12 Dec 2026 (grill decision 12 Dec 2026: design key
+custody first, then build). The build is `StudioDatabaseKeyManager` (key
+lifecycle), `StudioDatabaseCrypto` (plaintext→encrypted file
+transformation) and the SQLCipher open path in `StudioDatabase`, proven
+on-device by `StudioDatabaseEncryptionTest`. **Scope:**
 encrypting `studio.db` (user maps, lyrics, pins) with SQLCipher, and the
 key lifecycle around it. The lexicon stays a read-only shipped asset;
 this is about the one Room database holding user-authored content.
