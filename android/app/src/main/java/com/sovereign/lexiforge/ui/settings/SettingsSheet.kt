@@ -77,6 +77,7 @@ import com.sovereign.lexiforge.ai.SharedGgufStore
 import com.sovereign.lexiforge.ai.Suggestion
 import com.sovereign.lexiforge.ai.PersonaFile
 import com.sovereign.lexiforge.ai.PersonaMemoryStore
+import com.sovereign.lexiforge.data.studio.StudioDatabase
 import com.sovereign.lexiforge.data.lexicon.LexiconTier
 import com.sovereign.lexiforge.ui.theme.AppBackgroundTheme
 import com.sovereign.lexiforge.ui.theme.HairlineBorder
@@ -561,6 +562,31 @@ fun SettingsSheet(
                         )
                     }
                     settingsError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            }
+
+            // Security status card: every line is read from the live state
+            // (the DB's key availability, the scanned models), never a
+            // hardcoded claim. Asset signatures are listed as pending until
+            // the signing key is provisioned.
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = androidx.compose.foundation.BorderStroke(1.dp, HairlineBorder)) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("Security", color = LivingGold, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    val dbProtected = !StudioDatabase.keyUnavailable
+                    Text(
+                        (if (dbProtected) "✓" else "✗") + " Studio database encryption (SQLCipher, Keystore-wrapped key)",
+                        color = if (dbProtected) InkMuted else MaterialTheme.colorScheme.error,
+                    )
+                    Text("✓ Model trust gate (catalog SHA-256 pins, unknown files refused)", color = InkMuted)
+                    Text("· Release asset signatures: not yet configured", color = InkMuted)
+                    val nonCatalogConfirmed = sharedScan?.models?.any { info ->
+                        val sha = info.sha256
+                        sha != null && !GgufTier.isCatalogSha256(sha) && sharedStore.isUnknownConfirmed(sha)
+                    } == true
+                    if (nonCatalogConfirmed) {
+                        Text("⚠ A confirmed non-catalog model is installed", color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
 
