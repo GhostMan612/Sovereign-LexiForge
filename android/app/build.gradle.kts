@@ -40,10 +40,12 @@ android {
         applicationId = "com.sovereign.lexiforge"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        // S8 fold: 0.1.0-alpha -> 0.2.0-alpha to match the v0.2.0-alpha data
-        // releases (docs/releases/v0.2.0-alpha.md).
-        versionName = "0.2.0-alpha"
+        versionCode = 2
+        // Security hardening wave (13 Dec 2026): SQLCipher studio.db,
+        // GGUF trust gate, provenance badge, Security card. Tag
+        // v0.2.1-alpha (decision 13 Dec 2026; 0.1.1-security did not fit
+        // the 0.2.x line). Notes: docs/releases/v0.2.1-alpha.md.
+        versionName = "0.2.1-alpha"
 
         // TQ-m7 removed this as dead config; the sqlite-vec spike's on-device
         // instrumentation proof re-adds it with a real androidTest source set
