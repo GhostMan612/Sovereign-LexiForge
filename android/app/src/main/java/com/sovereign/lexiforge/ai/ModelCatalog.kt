@@ -73,6 +73,14 @@ enum class GgufTier(
             values().firstOrNull { it.fileName.equals(name, ignoreCase = true) }
 
         /**
+         * Whether [sha256] is any catalog tier's pinned hash. Used to keep the
+         * "not a catalog model" warning honest: a file is catalog-known by its
+         * content hash, not by its file name.
+         */
+        fun isCatalogSha256(sha256: String): Boolean =
+            values().any { it.expectedSha256.equals(sha256, ignoreCase = true) }
+
+        /**
          * Shared-store scan/suggest (spec §6, §12): the catalog's tiers as
          * download candidates — present files come from the shared-folder
          * scan ([SharedGgufStore.scan]) and are passed in as [present].

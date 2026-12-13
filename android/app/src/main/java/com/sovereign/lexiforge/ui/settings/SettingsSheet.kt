@@ -693,12 +693,24 @@ fun SettingsSheet(
                                         modifier = Modifier.weight(1f),
                                     )
                                     val sha = info.sha256
-                                    val isUnknown = GgufTier.fromFileName(info.file) == null &&
-                                        sha != null && !sharedStore.isUnknownConfirmed(sha)
-                                    if (isUnknown && sha != null) {
+                                    val tierNamed = GgufTier.fromFileName(info.file) != null
+                                    val catalogKnown = sha != null && GgufTier.isCatalogSha256(sha)
+                                    val confirmedUnknown = sha != null && !tierNamed && !catalogKnown &&
+                                        sharedStore.isUnknownConfirmed(sha)
+                                    if (sha != null && !tierNamed && !catalogKnown && !confirmedUnknown) {
                                         TextButton(onClick = { unknownToConfirm = info.file to sha }) {
                                             Text("Confirm")
                                         }
+                                    }
+                                    if (confirmedUnknown) {
+                                        // Persistent provenance warning: the user confirmed this
+                                        // hash once, but it is still not a catalog model. Stays
+                                        // for as long as the file and the confirmation exist.
+                                        Text(
+                                            "⚠ not a catalog model",
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.padding(start = 8.dp),
+                                        )
                                     }
                                     // D13: the delete is guard-checked —
                                     // a live lease blocks it with a prompt,
