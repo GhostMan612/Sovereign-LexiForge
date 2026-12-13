@@ -27,6 +27,31 @@ import java.util.concurrent.atomic.AtomicInteger
 class LocalGgufLlmProviderTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    @Test fun `legacy model trust gate refuses unknown and mismatched files`() {
+        val dir = temporary.newFolder("legacy_trust")
+        val file = File(dir, "tier.gguf").apply { writeBytes(ByteArray(64) { it.toByte() }) }
+        val sha = java.security.MessageDigest.getInstance("SHA-256").digest(file.readBytes())
+            .joinToString("") { "%02x".format(it) }
+        assertTrue(
+            LocalGgufLlmProvider.evaluateLegacyTrust(file, sha)
+                is LocalGgufLlmProvider.LegacyTrust.Verified,
+        )
+        assertTrue(
+            LocalGgufLlmProvider.evaluateLegacyTrust(file, "00".repeat(32))
+                is LocalGgufLlmProvider.LegacyTrust.Mismatch,
+        )
+        // No catalog pin: never trusted (the shared folder is where Settings
+        // can confirm an unknown hash).
+        assertTrue(
+            LocalGgufLlmProvider.evaluateLegacyTrust(file, null)
+                is LocalGgufLlmProvider.LegacyTrust.RefusedUnknown,
+        )
+        assertTrue(
+            LocalGgufLlmProvider.evaluateLegacyTrust(File(dir, "missing.gguf"), sha)
+                is LocalGgufLlmProvider.LegacyTrust.Unreadable,
+        )
+    }
+
     @Test fun `saved Soul is in system prefix but Intent and Memory only alter context`() {
         val store = PersonaMemoryStore(File(temporary.root, "persona"))
         store.saveFile(PersonaFile.SOUL, "You are a terse, curious Greek-root wordsmith.")
