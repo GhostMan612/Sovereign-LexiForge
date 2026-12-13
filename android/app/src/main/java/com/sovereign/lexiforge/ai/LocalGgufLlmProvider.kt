@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.sovereign.lexiforge.data.lexicon.DownloadIntegrity
 import com.sovereign.lexiforge.util.PerfTrace
 import org.json.JSONObject
 import java.io.File
@@ -56,12 +57,27 @@ class LocalGgufLlmProvider(
     private var heldModelPfd: ParcelFileDescriptor? = null
     private var heldModelFile: String? = null
 
+    /**
+     * Legacy-path trust cache (name:size:mtime -> SHA-256). Re-hashing a
+     * multi-GB GGUF on every turn would make a verified model unusable, and
+     * the key makes a replaced file re-verify instead of inheriting trust.
+     */
+    private val legacyVerified = mutableMapOf<String, String>()
+
     /** A model resolved to a loadable path — legacy file or shared-folder fd. */
     sealed interface ResolvedModel {
         val displayName: String
         val path: String
         data class Legacy(override val path: String, override val displayName: String) : ResolvedModel
         data class Shared(override val path: String, override val displayName: String, val sha256: String?) : ResolvedModel
+    }
+
+    /** Decision for one legacy model file, before caching/logging. */
+    sealed interface LegacyTrust {
+        data class Verified(val sha256: String) : LegacyTrust
+        data class RefusedUnknown(val sha256: String) : LegacyTrust
+        data class Mismatch(val expected: String, val actual: String) : LegacyTrust
+        data object Unreadable : LegacyTrust
     }
 
     private val _isLoading = MutableStateFlow(false)
@@ -181,7 +197,49 @@ class LocalGgufLlmProvider(
             if (chosen != null) return verifyAndOpenShared(store, chosen)
         }
         val selected = selectModelFile(modelInfo(), selectedModel, recommendedTier) ?: return null
-        return ResolvedModel.Legacy(File(modelDir, selected).absolutePath, selected)
+        val legacyFile = File(modelDir, selected)
+        verifyLegacyModelFile(legacyFile)
+        return ResolvedModel.Legacy(legacyFile.absolutePath, selected)
+    }
+
+    /**
+     * GGUF trust gate for the legacy filesDir/models path (the shared path
+     * has its own gate in [verifyAndOpenShared]). Catalog-pinned files must
+     * match their SHA-256; a file no catalog knows is refused - it can go to
+     * the shared folder, where Settings confirms it per hash. Verified files
+     * are cached for the process. Never loads an unverified model.
+     */
+    private fun verifyLegacyModelFile(file: File) {
+        val expected = GgufTier.fromFileName(file.name)?.expectedSha256
+        val cacheKey = "${file.name}:${file.length()}:${file.lastModified()}"
+        synchronized(legacyVerified) { legacyVerified[cacheKey] }?.let { cached ->
+            if (expected == null || !cached.equals(expected, ignoreCase = true)) {
+                throw OnDeviceAiException("Model failed verification: ${file.name}. It will not be loaded.")
+            }
+            return
+        }
+        when (val trust = evaluateLegacyTrust(file, expected)) {
+            is LegacyTrust.Verified -> {
+                synchronized(legacyVerified) { legacyVerified[cacheKey] = trust.sha256 }
+                onDebugLog?.invoke("model_trust file=${file.name} sha256=${trust.sha256} decision=verified")
+            }
+            is LegacyTrust.RefusedUnknown -> {
+                onDebugLog?.invoke("model_trust file=${file.name} sha256=${trust.sha256} decision=refused-unknown")
+                throw OnDeviceAiException(
+                    "Model ${file.name} is not a known catalog model (SHA-256 ${trust.sha256}). " +
+                        "It will not be loaded. Move it to the shared models folder and confirm it in Settings → Models.",
+                )
+            }
+            is LegacyTrust.Mismatch -> {
+                onDebugLog?.invoke("model_trust file=${file.name} sha256=${trust.actual} decision=refused-mismatch")
+                throw OnDeviceAiException(
+                    "Model failed verification: ${file.name} does not match the expected SHA-256. It will not be loaded.",
+                )
+            }
+            LegacyTrust.Unreadable -> throw OnDeviceAiException(
+                "Model failed verification: ${file.name} could not be read for hashing.",
+            )
+        }
     }
 
     /**
@@ -441,6 +499,21 @@ class LocalGgufLlmProvider(
                 mb <= 800 -> GgufTier.LITE
                 mb <= 1600 -> GgufTier.BALANCED
                 else -> GgufTier.PRO
+            }
+        }
+
+        /**
+         * GGUF trust policy for the legacy path: a catalog pin is
+         * authoritative, an unknown file is never trusted. Pure so the
+         * policy is unit-testable without the native engine.
+         */
+        internal fun evaluateLegacyTrust(file: File, expectedSha256: String?): LegacyTrust {
+            val actual = runCatching { DownloadIntegrity.sha256Hex(file) }.getOrNull()
+                ?: return LegacyTrust.Unreadable
+            return when {
+                expectedSha256 == null -> LegacyTrust.RefusedUnknown(actual)
+                actual.equals(expectedSha256, ignoreCase = true) -> LegacyTrust.Verified(actual)
+                else -> LegacyTrust.Mismatch(expectedSha256, actual)
             }
         }
 
