@@ -22,5 +22,5 @@ transformers==5.27.0
 peft==0.22.0
 trl==1.19.0
 datasets==5.2.0
-bitsandbytes==0.50.2
+bitsandbytes==0.51.0
 accelerate==1.16.0
