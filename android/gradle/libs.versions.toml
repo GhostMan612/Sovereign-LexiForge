@@ -72,7 +72,7 @@ test-runner = "1.7.0"
 # the app"). uiautomator 2.3.0 / profileinstaller 1.3.1 are the current
 # stable releases; CI resolution is the check.
 uiautomator = "2.3.0"
-profileinstaller = "1.3.1"
+profileinstaller = "1.4.1"
 
 [libraries]
 compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "compose-bom" }
