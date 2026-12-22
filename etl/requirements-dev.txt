@@ -26,4 +26,4 @@ pytest-randomly==5.1.0
 # (etl/test_property_queries.py). Pinned per the SW-l14 method: fresh resolve
 # against Python 3.11 (what CI runs) — 6.170.33 is what that resolve yields;
 # wheel metadata declares Requires-Python >=3.11 (cp311 wheel verified).
-hypothesis==6.170.33
+hypothesis==6.177.1
